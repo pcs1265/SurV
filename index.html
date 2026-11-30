@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d16">
+  <title>성간 항로 · 행성 관측</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="src/main.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><strong>성간 항로</strong><small>INTERSTELLAR ATLAS</small></div></div>
+    <div class="top-location"><span></span> 행성 관측</div>
+    <div class="top-system"><span class="signal" aria-hidden="true"></span> ORION SYSTEM</div>
+  </header>
+
+  <main class="layout">
+    <aside class="catalog" aria-labelledby="catalog-title">
+      <div class="catalog-heading">
+        <div class="eyebrow">SYSTEM CATALOG</div>
+        <h1 id="catalog-title">오리온 항성계</h1>
+        <p>관측 가능 행성 <span id="planet-count"></span></p>
+      </div>
+      <div class="planet-list" id="planet-list" role="group" aria-label="관측할 행성 선택"></div>
+    </aside>
+
+    <section class="viewer" aria-labelledby="viewer-title">
+      <canvas id="stars" class="stars" aria-hidden="true"></canvas>
+      <div class="viewer-grid" aria-hidden="true"></div>
+      <div class="viewer-heading">
+        <div class="eyebrow"><span class="live-dot"></span> ORBITAL VIEW</div>
+        <h2 id="viewer-title"></h2>
+        <p id="viewer-subtitle"></p>
+      </div>
+      <div class="stage" id="stage">
+        <div class="orbit orbit-outer" aria-hidden="true"></div>
+        <div class="orbit orbit-inner" aria-hidden="true"></div>
+        <span class="orbit-axis" aria-hidden="true"></span>
+        <canvas id="planet" tabindex="0" role="img" aria-label="행성 지형" aria-describedby="viewer-help"></canvas>
+      </div>
+      <div class="viewer-footer">
+        <p id="viewer-help">드래그 또는 방향키로 회전 · 스크롤로 확대</p>
+        <div class="controls" role="group" aria-label="관측 화면 조작">
+          <button type="button" id="zoom-out" aria-label="축소" title="축소">−</button>
+          <output id="zoom-value" aria-label="확대 비율">100%</output>
+          <button type="button" id="zoom-in" aria-label="확대" title="확대">+</button>
+          <button type="button" id="auto-spin" class="control-wide" aria-pressed="true" title="자동 회전 전환"><span class="rotation-icon" aria-hidden="true">↻</span><span>자동 회전</span></button>
+          <button type="button" id="reset-view" class="control-wide" title="시점 초기화"><span aria-hidden="true">⌖</span><span>초기화</span></button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="readout" aria-labelledby="readout-title">
+      <div class="eyebrow">PLANET DATA</div>
+      <h2 id="readout-title">행성 정보</h2>
+      <div id="planet-details" aria-live="polite"></div>
+    </aside>
+  </main>
+  <footer class="statusbar"><span><i class="live-dot"></i> 관측 시스템 온라인</span><span>오리온 항성계 <b> / </b> <span id="status-planet"></span></span></footer>
+</body>
+</html>
