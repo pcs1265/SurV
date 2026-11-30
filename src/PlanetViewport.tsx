@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { maxZoom, minZoom, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
 import type { mountViewport } from './viewport-controls';
 
-export function PlanetViewport({ selection, modalOpen }: {
+export function PlanetViewport({ selection, modalOpen, canvas }: {
   selection: { planet: Planet };
   modalOpen: boolean;
+  canvas: RefObject<HTMLCanvasElement | null>;
 }) {
   const { planet } = selection;
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [autoSpin, setAutoSpin] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [zoom, setZoom] = useState(1);
@@ -33,7 +34,7 @@ export function PlanetViewport({ selection, modalOpen }: {
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, setZoom);
+      viewport.current = mountViewport(target, input.current!, setZoom);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -45,7 +46,7 @@ export function PlanetViewport({ selection, modalOpen }: {
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, []);
+  }, [canvas]);
 
   useEffect(() => {
     if (mounted) viewport.current?.setPlanet(selection.planet);
@@ -62,13 +63,9 @@ export function PlanetViewport({ selection, modalOpen }: {
         <h1 id="viewer-title">{planet.name}</h1>
         <p id="viewer-subtitle">{planet.type}</p>
       </div>
-      <div className="stage">
-        <div className="orbit orbit-outer" aria-hidden="true" />
-        <div className="orbit orbit-inner" aria-hidden="true" />
-        <div className="orbit orbit-tilted" aria-hidden="true" />
-        <span className="orbit-axis" aria-hidden="true" />
-        <canvas ref={canvas} id="planet" tabIndex={controlsEnabled ? 0 : -1} role="img"
-          aria-label={`${planet.name} 행성 지형`} aria-describedby="viewer-help" hidden={!available} />
+      <div className="stage" id="planet-view">
+        <div ref={input} className="planet-input" tabIndex={controlsEnabled ? 0 : -1} role="img"
+          aria-label={`${planet.name} 행성 지형`} aria-describedby="viewer-help" hidden={!controlsEnabled} />
         {!controlsEnabled && (
           <div className="planet-fallback">
             <img src={thumbnails[planet.id]} alt={`${planet.name} 행성`} />

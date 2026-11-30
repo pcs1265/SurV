@@ -1,0 +1,67 @@
+import { BufferGeometry, Float32BufferAttribute, PerspectiveCamera, Points, Scene, ShaderMaterial } from 'three';
+
+const fieldOfView = 48;
+
+export function createStarField() {
+  const scene = new Scene();
+  const camera = new PerspectiveCamera(fieldOfView, 1, 1, 150);
+  const positions: number[] = [];
+  const magnitudes: number[] = [];
+  const frustumSlope = Math.tan(fieldOfView * Math.PI / 360);
+  let seed = 671;
+
+  function random() {
+    seed = seed * 48271 % 2147483647;
+    return seed / 2147483647;
+  }
+
+  for (let i = 0; i < 290; i++) {
+    const depth = 18 + random() * 112;
+    const halfHeight = depth * frustumSlope;
+    positions.push((random() * 2 - 1) * halfHeight, (random() * 2 - 1) * halfHeight, -depth);
+    magnitudes.push(random());
+  }
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('magnitude', new Float32BufferAttribute(magnitudes, 1));
+  const material = new ShaderMaterial({
+    uniforms: { pixelRatio: { value: 1 } },
+    vertexShader: /* glsl */ `
+      attribute float magnitude;
+      uniform float pixelRatio;
+      varying float brightness;
+      void main() {
+        brightness = 0.18 + pow(magnitude, 1.6) * 0.76;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = pixelRatio * (1.25 + pow(magnitude, 4.0) * 2.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying float brightness;
+      void main() {
+        float fade = 1.0 - smoothstep(0.12, 0.5, length(gl_PointCoord - 0.5));
+        gl_FragColor = vec4(0.74, 0.82, 1.0, brightness * fade);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
+  const stars = new Points(geometry, material);
+  scene.add(stars);
+
+  return {
+    scene,
+    camera,
+    resize(width: number, height: number, pixelRatio: number) {
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      stars.scale.x = camera.aspect;
+      material.uniforms.pixelRatio.value = pixelRatio;
+    },
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+    },
+  };
+}

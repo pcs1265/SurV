@@ -1,5 +1,5 @@
 import {
-  DataTexture, LinearFilter, Mesh, OrthographicCamera, RepeatWrapping, Scene,
+  DataTexture, Group, LinearFilter, Mesh, OrthographicCamera, RepeatWrapping, Scene,
   ShaderMaterial, SphereGeometry, Vector3, WebGLRenderer,
 } from 'three';
 import type { Planet } from './planets';
@@ -7,10 +7,13 @@ import {
   atmosphereRadius, atmosphereShader, cloudShader, sun, surfaceShader, vertexShader,
 } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
+import { createStarField } from './star-field';
 
 export function createPlanetRenderer(canvas: HTMLCanvasElement) {
   const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
   const scene = new Scene();
+  const sky = createStarField();
+  renderer.autoClear = false;
   const camera = new OrthographicCamera(-1, 1, 1, -1, .1, 12);
   camera.position.z = 4;
   const sunlight = new Vector3(...sun);
@@ -48,9 +51,15 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
   const surface = new Mesh(surfaceGeometry, surfaceMaterial);
   const clouds = new Mesh(cloudGeometry, cloudMaterial);
   const atmosphere = new Mesh(atmosphereGeometry, atmosphereMaterial);
+  const planetGroup = new Group();
   clouds.renderOrder = 1;
   atmosphere.renderOrder = 2;
-  scene.add(surface, clouds, atmosphere);
+  planetGroup.add(surface, clouds, atmosphere);
+  scene.add(planetGroup);
+
+  let viewportWidth = 0;
+  let viewportHeight = 0;
+  let pixelRatio = 0;
 
   return {
     setPlanet(planet: Planet) {
@@ -71,20 +80,34 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
       atmosphereMaterial.uniforms.molecular.value = planet.scattering.molecular;
       atmosphereMaterial.uniforms.aerosol.value = planet.scattering.aerosol;
     },
-    resize(width: number, height: number) {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-      renderer.setSize(width, height, false);
-      const diameter = Math.min(width * .76, height * .79);
-      camera.left = -width / diameter;
-      camera.right = width / diameter;
-      camera.top = height / diameter;
-      camera.bottom = -height / diameter;
+    layout(canvasBounds: DOMRectReadOnly, stageBounds: DOMRectReadOnly) {
+      const width = Math.max(1, Math.round(canvasBounds.width));
+      const height = Math.max(1, Math.round(canvasBounds.height));
+      const density = Math.min(window.devicePixelRatio || 1, 1.5);
+      if (width !== viewportWidth || height !== viewportHeight || density !== pixelRatio) {
+        viewportWidth = width;
+        viewportHeight = height;
+        pixelRatio = density;
+        renderer.setPixelRatio(density);
+        renderer.setSize(width, height, false);
+        sky.resize(width, height, density);
+      }
+      const pixelsPerUnit = Math.max(1, Math.min(stageBounds.width * .76, stageBounds.height * .79) / 2);
+      const centerX = stageBounds.left + stageBounds.width / 2 - canvasBounds.left;
+      const centerY = stageBounds.top + stageBounds.height / 2 - canvasBounds.top;
+      camera.left = -centerX / pixelsPerUnit;
+      camera.right = (width - centerX) / pixelsPerUnit;
+      camera.top = centerY / pixelsPerUnit;
+      camera.bottom = (centerY - height) / pixelsPerUnit;
+      camera.updateProjectionMatrix();
     },
     draw(longitude: number, latitude: number, zoom: number) {
       surface.rotation.set(-latitude, longitude, 0, 'XYZ');
       clouds.rotation.set(-latitude, longitude * 1.045, 0, 'XYZ');
-      camera.zoom = zoom;
-      camera.updateProjectionMatrix();
+      planetGroup.scale.setScalar(zoom);
+      renderer.clear();
+      renderer.render(sky.scene, sky.camera);
+      renderer.clearDepth();
       renderer.render(scene, camera);
     },
     dispose() {
@@ -95,6 +118,7 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
       surfaceMaterial.dispose();
       cloudMaterial.dispose();
       atmosphereMaterial.dispose();
+      sky.dispose();
       renderer.dispose();
     },
   };

@@ -1,6 +1,5 @@
-import { useRef, useState, type CSSProperties } from 'react';
+import { useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
-import { Stars } from './Stars';
 import { planets, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
 
@@ -30,18 +29,21 @@ export function App() {
   const [selection, setSelection] = useState({ planet: planets[0] });
   const [modalOpen, setModalOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const space = useRef<HTMLCanvasElement>(null);
   const { planet } = selection;
 
   return (
     <>
+      <div className="space-background" aria-hidden="true">
+        <canvas ref={space} id="space-canvas" />
+      </div>
       <header className="topbar">
         <div className="brand"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></div>
         <div className="system"><span className="live-dot" aria-hidden="true" /> 오리온 항성계</div>
       </header>
 
-      <main className="game" style={{ '--planet-glow': `${planet.atmosphere}28` } as CSSProperties}>
-        <Stars />
-        <PlanetViewport selection={selection} modalOpen={modalOpen} />
+      <main className="game">
+        <PlanetViewport selection={selection} modalOpen={modalOpen} canvas={space} />
         <section className="dock" aria-labelledby="catalog-title">
           <div className="dock-heading">
             <h2 id="catalog-title">행성 선택 <span>{planets.length}개</span></h2>

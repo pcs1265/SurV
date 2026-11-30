@@ -4,8 +4,8 @@ import { clamp, zoomBy, type Planet } from './planets';
 const startLongitude = .43;
 const startLatitude = .21;
 
-export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) => void) {
-  const stage = canvas.parentElement!;
+export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, onZoom: (zoom: number) => void) {
+  const stage = input.parentElement!;
   const renderer = createPlanetRenderer(canvas);
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -19,6 +19,7 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
   let ready = false;
   let frame = 0;
   let lastRender: number | undefined;
+  let layoutDirty = true;
 
   function invalidate() {
     if (ready && !frame) frame = requestAnimationFrame(draw);
@@ -26,6 +27,10 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
 
   function draw(time: number) {
     frame = 0;
+    if (layoutDirty) {
+      renderer.layout(canvas.getBoundingClientRect(), stage.getBoundingClientRect());
+      layoutDirty = false;
+    }
     const spinning = autoSpin && !paused && !pointers.size;
     if (spinning && lastRender !== undefined) {
       longitude = (longitude + Math.min(time - lastRender, 100) * .00016) % (2 * Math.PI);
@@ -55,7 +60,7 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
     return Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
   }
 
-  canvas.addEventListener('wheel', event => {
+  input.addEventListener('wheel', event => {
     if (event.ctrlKey || !event.deltaY) return;
     const next = zoomBy(zoom, event.deltaY > 0 ? -.05 : .05);
     if (next === zoom) return;
@@ -63,17 +68,17 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
     updateZoom(next);
   }, { passive: false, signal });
 
-  canvas.addEventListener('pointerdown', event => {
+  input.addEventListener('pointerdown', event => {
     if (pointers.size >= 2 || event.button !== 0) return;
     const existing = pointers.values().next().value;
     if (existing && (event.pointerType !== 'touch' || existing.type !== 'touch')) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
-    canvas.setPointerCapture(event.pointerId);
+    input.setPointerCapture(event.pointerId);
     if (pointers.size === 2) pinch = { distance: pinchDistance(), zoom };
-    canvas.classList.add('dragging');
+    input.classList.add('dragging');
   }, { signal });
 
-  canvas.addEventListener('pointermove', event => {
+  input.addEventListener('pointermove', event => {
     const point = pointers.get(event.pointerId);
     if (!point) return;
     const dx = event.clientX - point.x;
@@ -84,7 +89,7 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
       updateZoom(zoomBy(0, pinch.zoom * pinchDistance() / pinch.distance));
       return;
     }
-    const sensitivity = 3 / Math.max(1, Math.min(canvas.clientWidth, canvas.clientHeight));
+    const sensitivity = 3 / Math.max(1, Math.min(input.clientWidth, input.clientHeight));
     longitude -= dx * sensitivity;
     latitude = clamp(latitude - dy * sensitivity, -1.45, 1.45);
     invalidate();
@@ -95,15 +100,15 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
     pinch = undefined;
     if (pointers.size) return;
     lastRender = undefined;
-    canvas.classList.remove('dragging');
+    input.classList.remove('dragging');
     invalidate();
   }
 
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
-    canvas.addEventListener(event, releasePointer, { signal });
+    input.addEventListener(event, releasePointer, { signal });
   }
 
-  canvas.addEventListener('keydown', event => {
+  input.addEventListener('keydown', event => {
     switch (event.key) {
       case 'ArrowLeft': longitude -= .16; break;
       case 'ArrowRight': longitude += .16; break;
@@ -116,15 +121,15 @@ export function mountViewport(canvas: HTMLCanvasElement, onZoom: (zoom: number) 
   }, { signal });
 
   canvas.addEventListener('webglcontextrestored', invalidate, { signal });
-  const observer = new ResizeObserver(() => {
-    const width = Math.max(1, stage.clientWidth);
-    const height = Math.max(1, stage.clientHeight);
-    renderer.resize(width, height);
-    const orbit = Math.min(width * .83, height * .86);
-    stage.style.setProperty('--orbit-size', `${orbit}px`);
+  function updateLayout() {
+    layoutDirty = true;
     invalidate();
-  });
+  }
+  const observer = new ResizeObserver(updateLayout);
+  observer.observe(canvas);
   observer.observe(stage);
+  window.addEventListener('resize', updateLayout, { passive: true, signal });
+  window.addEventListener('scroll', updateLayout, { passive: true, signal });
 
   return {
     setPlanet(planet: Planet) {
