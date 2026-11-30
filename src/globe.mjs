@@ -1,4 +1,5 @@
 import { clamp } from './planets.mjs';
+import { atmosphereRadius, sunDot, traceAtmosphere } from './atmosphere.mjs';
 
 const TAU = 2 * Math.PI;
 const textureWidth = 768;
@@ -107,40 +108,77 @@ export function createGlobe(surface) {
   const context = surface.getContext('2d');
   const size = surface.width;
   const frame = context.createImageData(size, size);
-  const samples = [];
+  const surfaceSamples = [];
+  const atmosphereSamples = [];
   for (let row = 0; row < size; row++) {
-    const y = (row + .5) * 2 / size - 1;
+    const y = ((row + .5) * 2 / size - 1) * atmosphereRadius;
     for (let column = 0; column < size; column++) {
-      const x = (column + .5) * 2 / size - 1;
-      const depth = 1 - x * x - y * y;
-      if (depth < 0) continue;
-      const z = Math.sqrt(depth);
-      const sun = Math.max(0, -.53 * x - .48 * y + .70 * z);
-      samples.push({
-        offset: (row * size + column) * 4, x, y, z,
-        light: .13 + .97 * sun,
-        rim: (1 - z) ** 3 * (.12 + sun * .77),
-        alpha: Math.min(255, depth * size * 85),
-      });
+      const x = ((column + .5) * 2 / size - 1) * atmosphereRadius;
+      const radiusSquared = x * x + y * y;
+      if (radiusSquared >= atmosphereRadius ** 2) continue;
+      const offset = (row * size + column) * 4;
+      const front = Math.sqrt(atmosphereRadius ** 2 - radiusSquared);
+      const isSurface = radiusSquared < 1;
+      const z = isSurface ? Math.sqrt(1 - radiusSquared) : -front;
+      const scattering = traceAtmosphere(x, y, front, z);
+      atmosphereSamples.push({ offset, isSurface, ...scattering });
+      if (!isSurface) continue;
+      const sun = Math.max(0, sunDot(x, y, z));
+      const light = .075 + 1.02 * sun ** .83;
+      const twilight = (1 - clamp(sun / .45, 0, 1)) ** 2 * clamp(sun / .1, 0, 1);
+      surfaceSamples.push({ offset, x, y, z, light, twilight });
     }
   }
 
-  return function render(texture, atmosphere, longitude, latitude) {
+  const scatteringColors = new Float32Array(frame.data.length);
+  let previousPlanet;
+
+  function bakeAtmosphere(planet) {
+    const color = [1, 3, 5].map((index) => parseInt(planet.atmosphere.slice(index, index + 2), 16));
+    const { molecular, aerosol } = planet.scattering;
+    const [r, g, b] = color;
+    for (const { offset, isSurface, red, green, blue, haze, viewColumn } of atmosphereSamples) {
+      const dust = haze * aerosol;
+      const glowR = red * molecular * r + dust * mix(r, 255, .36);
+      const glowG = green * molecular * g + dust * mix(g, 236, .36);
+      const glowB = blue * molecular * b + dust * mix(b, 210, .36);
+      if (isSurface) {
+        scatteringColors[offset] = glowR;
+        scatteringColors[offset + 1] = glowG;
+        scatteringColors[offset + 2] = glowB;
+        scatteringColors[offset + 3] = Math.exp(-(molecular * .57 + aerosol * .32) * viewColumn);
+      } else {
+        // The canvas expects straight alpha. Keep the faint glow transparent over the stars.
+        const opacity = Math.min(.94, Math.max(glowR, glowG, glowB) / 235);
+        const unpremultiply = opacity ? 1 / opacity : 0;
+        frame.data[offset] = glowR * unpremultiply;
+        frame.data[offset + 1] = glowG * unpremultiply;
+        frame.data[offset + 2] = glowB * unpremultiply;
+        frame.data[offset + 3] = opacity * 255;
+      }
+    }
+  }
+
+  return function render(texture, planet, longitude, latitude) {
+    if (planet !== previousPlanet) {
+      bakeAtmosphere(planet);
+      previousPlanet = planet;
+    }
     const tilt = Math.sin(latitude);
     const upright = Math.cos(latitude);
-    const color = [1, 3, 5].map((index) => parseInt(atmosphere.slice(index, index + 2), 16));
     const shift = longitude / TAU;
-    for (const { offset, x, y, z, light, rim, alpha } of samples) {
+    for (const { offset, x, y, z, light, twilight } of surfaceSamples) {
       const rotatedY = clamp(y * upright + z * tilt, -1, 1);
       const rotatedZ = z * upright - y * tilt;
       const u = Math.atan2(x, rotatedZ) / TAU + shift;
       const column = Math.floor((u - Math.floor(u)) * textureWidth);
       const row = Math.round((Math.asin(rotatedY) / Math.PI + .5) * (textureHeight - 1));
       const source = (row * textureWidth + column) * 3;
-      frame.data[offset] = texture[source] * light + color[0] * rim;
-      frame.data[offset + 1] = texture[source + 1] * light + color[1] * rim;
-      frame.data[offset + 2] = texture[source + 2] * light + color[2] * rim;
-      frame.data[offset + 3] = alpha;
+      const transmission = light * scatteringColors[offset + 3];
+      frame.data[offset] = texture[source] * transmission + scatteringColors[offset];
+      frame.data[offset + 1] = texture[source + 1] * transmission * (1 - .15 * twilight) + scatteringColors[offset + 1];
+      frame.data[offset + 2] = texture[source + 2] * transmission * (1 - .34 * twilight) + scatteringColors[offset + 2];
+      frame.data[offset + 3] = 255;
     }
     context.putImageData(frame, 0, 0);
   };

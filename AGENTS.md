@@ -7,13 +7,14 @@
 - `src/main.mjs` connects planet selection, viewer controls, and UI updates.
 - `src/planets.mjs` holds the fictional planet catalog and zoom limits.
 - `src/globe.mjs` generates the textures and renders the globes.
+- `src/atmosphere.mjs` calculates how sunlight scatters through each rendered globe's atmosphere.
 - `assets/noto-sans-kr.woff2` contains a self-hosted subset of Noto Sans KR covering the current Korean UI and planet catalog. Its license is at `assets/OFL-NotoSansKR.txt`.
 
 ## Build, Test, and Development Commands
 
 Run `python3 -m http.server 8000 --bind 127.0.0.1` from the repository root with Python 3, then open `http://127.0.0.1:8000/` in a modern browser. No dependency installation or build is needed.
 
-With Node.js installed, run `node --check src/main.mjs`, `node --check src/planets.mjs`, and `node --check src/globe.mjs` from the repository root to check JavaScript syntax.
+With Node.js installed, run `node --check src/main.mjs`, `node --check src/planets.mjs`, `node --check src/globe.mjs`, and `node --check src/atmosphere.mjs` from the repository root to check JavaScript syntax.
 
 ## Coding Style and Naming
 

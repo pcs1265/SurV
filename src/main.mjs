@@ -1,4 +1,5 @@
 import { createGlobe, createTexture } from './globe.mjs';
+import { atmosphereRadius } from './atmosphere.mjs';
 import { clamp, maxZoom, minZoom, planets, zoomBy } from './planets.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -97,8 +98,8 @@ function draw(time) {
     if (spinning) longitude += Math.min(elapsed, 100) * .00016;
     lastRender = time;
     needsRender = false;
-    const diameter = Math.min(canvas.width * .76, canvas.height * .79) * zoom;
-    renderGlobe(getTexture(selection), selection.atmosphere, longitude, latitude);
+    const diameter = Math.min(canvas.width * .76, canvas.height * .79) * zoom * atmosphereRadius;
+    renderGlobe(getTexture(selection), selection, longitude, latitude);
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(surface, (canvas.width - diameter) / 2, (canvas.height - diameter) / 2, diameter, diameter);
   }
@@ -156,7 +157,7 @@ for (const planet of planets) {
   const thumbnail = document.createElement('canvas');
   thumbnail.width = thumbnail.height = 86;
   thumbnail.setAttribute('aria-hidden', 'true');
-  createGlobe(thumbnail)(getTexture(planet), planet.atmosphere, startLongitude, startLatitude);
+  createGlobe(thumbnail)(getTexture(planet), planet, startLongitude, startLatitude);
   const label = document.createElement('span');
   appendText(label, 'strong', planet.name);
   appendText(label, 'small', planet.type);
