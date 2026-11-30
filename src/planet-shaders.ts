@@ -88,8 +88,12 @@ export const atmosphereShader = /* glsl */ `
     vec3 rays = vec3(0.0);
     float haze = 0.0;
     float airglow = 0.0;
-    float rayleighPhase = 0.75 * (1.0 + sun.z * sun.z);
-    float miePhase = 0.64 / pow(1.36 - 1.2 * sun.z, 1.5);
+    // Sun points toward the light, so incoming photons travel in the opposite direction.
+    float scatteringCosine = -sun.z;
+    float rayleighPhase = 0.75 * (1.0 + scatteringCosine * scatteringCosine);
+    const float anisotropy = 0.45;
+    float miePhase = (1.0 - anisotropy * anisotropy)
+      / pow(1.0 + anisotropy * anisotropy - 2.0 * anisotropy * scatteringCosine, 1.5);
 
     for (int index = 0; index < 16; index++) {
       float z = front - (float(index) + 0.5) * stepSize;
@@ -134,6 +138,13 @@ export const atmosphereShader = /* glsl */ `
     glow += airglow * (0.18 + 0.027 * molecular)
       * mix(pigment, vec3(0.10, 0.32, 0.70), 0.65);
     float brightest = max(glow.r, max(glow.g, glow.b));
+    // Compress only the highlights, preserving the hue of the brightest limb pixels.
+    const float highlightStart = 0.56;
+    if (brightest > highlightStart) {
+      float mappedPeak = highlightStart + 0.30 * (1.0 - exp(-(brightest - highlightStart) / 0.30));
+      glow *= mappedPeak / brightest;
+      brightest = mappedPeak;
+    }
     float extinction = surfaceCoverage * (1.0 - exp(-(molecular * 0.57 + aerosol * 0.32) * column));
     float alpha = clamp(max(extinction, brightest / 0.92), 0.0, 0.94);
     gl_FragColor = vec4(glow / max(alpha, 0.0001), alpha);
