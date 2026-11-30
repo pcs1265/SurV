@@ -25,7 +25,7 @@ Use TypeScript and keep data and rendering independent of React. Use PascalCase 
 
 ## Testing
 
-There is currently no automated test runner. For a manual smoke check, choose each planet and check that its globe, name, and information update together. Test drag, arrow keys, wheel, two-finger zoom, automatic rotation, and reset. On a narrow viewport, confirm all four cards fit and the details dialog can open and close. With WebGL disabled, confirm the selected planet's preview and information remain available. Check the production build before deployment.
+There is currently no automated test runner. For a manual smoke check, choose each planet and check that its globe, name, and information update together. Drag left and right to orbit the planet and check that the star field and apparent illumination move with the viewpoint. Check the warm twilight and faint atmosphere on the night side, then test arrow keys, wheel, two-finger zoom, automatic rotation, and reset. On a narrow viewport, confirm all four cards fit and the details dialog can open and close. With WebGL disabled, confirm the selected planet's preview and information remain available. Check the production build before deployment.
 
 ## Commits and Pull Requests
 

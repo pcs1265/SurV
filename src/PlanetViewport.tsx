@@ -74,7 +74,7 @@ export function PlanetViewport({ selection, modalOpen, canvas }: {
         )}
       </div>
       <div className="viewer-footer">
-        <p id="viewer-help" className="visually-hidden">드래그나 방향키로 회전하고 두 손가락을 벌리거나 스크롤해 확대합니다.</p>
+        <p id="viewer-help" className="visually-hidden">드래그나 방향키로 행성 주위를 둘러보고, 두 손가락을 벌리거나 스크롤해 확대합니다.</p>
         <div className="controls" role="group" aria-label="관측 화면 조작">
           <button type="button" className="icon-button" aria-label="자동 회전" aria-pressed={autoSpin}
             title="자동 회전" disabled={!controlsEnabled} onClick={() => setAutoSpin(value => !value)}>

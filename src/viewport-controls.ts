@@ -90,7 +90,7 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
       return;
     }
     const sensitivity = 3 / Math.max(1, Math.min(input.clientWidth, input.clientHeight));
-    longitude -= dx * sensitivity;
+    longitude += dx * sensitivity;
     latitude = clamp(latitude - dy * sensitivity, -1.45, 1.45);
     invalidate();
   }, { signal });

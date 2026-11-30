@@ -7,7 +7,6 @@ export function createStarField() {
   const camera = new PerspectiveCamera(fieldOfView, 1, 1, 150);
   const positions: number[] = [];
   const magnitudes: number[] = [];
-  const frustumSlope = Math.tan(fieldOfView * Math.PI / 360);
   let seed = 671;
 
   function random() {
@@ -15,10 +14,12 @@ export function createStarField() {
     return seed / 2147483647;
   }
 
-  for (let i = 0; i < 290; i++) {
-    const depth = 18 + random() * 112;
-    const halfHeight = depth * frustumSlope;
-    positions.push((random() * 2 - 1) * halfHeight, (random() * 2 - 1) * halfHeight, -depth);
+  for (let i = 0; i < 5600; i++) {
+    const radius = 55 + random() * 75;
+    const height = random() * 2 - 1;
+    const azimuth = random() * 2 * Math.PI;
+    const horizontal = radius * Math.sqrt(1 - height * height);
+    positions.push(Math.cos(azimuth) * horizontal, radius * height, Math.sin(azimuth) * horizontal);
     magnitudes.push(random());
   }
 
@@ -56,7 +57,6 @@ export function createStarField() {
     resize(width: number, height: number, pixelRatio: number) {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      stars.scale.x = camera.aspect;
       material.uniforms.pixelRatio.value = pixelRatio;
     },
     dispose() {

@@ -1,5 +1,5 @@
 import {
-  DataTexture, Group, LinearFilter, Mesh, OrthographicCamera, RepeatWrapping, Scene,
+  DataTexture, LinearFilter, Mesh, OrthographicCamera, RepeatWrapping, Scene,
   ShaderMaterial, SphereGeometry, Vector3, WebGLRenderer,
 } from 'three';
 import type { Planet } from './planets';
@@ -15,8 +15,10 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
   const sky = createStarField();
   renderer.autoClear = false;
   const camera = new OrthographicCamera(-1, 1, 1, -1, .1, 12);
-  camera.position.z = 4;
   const sunlight = new Vector3(...sun);
+  const sunlightInView = new Vector3();
+  const planetCenter = new Vector3();
+  const orbitRadius = 4;
   const textures = new Map<string, DataTexture>();
   const terrain = { value: null as DataTexture | null };
 
@@ -38,7 +40,7 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
   });
   const atmosphereMaterial = new ShaderMaterial({
     uniforms: {
-      sun: { value: sunlight }, radius: { value: atmosphereRadius },
+      sun: { value: sunlightInView }, radius: { value: atmosphereRadius },
       pigment: { value: new Vector3() }, molecular: { value: 0 }, aerosol: { value: 0 },
     },
     vertexShader,
@@ -51,15 +53,14 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
   const surface = new Mesh(surfaceGeometry, surfaceMaterial);
   const clouds = new Mesh(cloudGeometry, cloudMaterial);
   const atmosphere = new Mesh(atmosphereGeometry, atmosphereMaterial);
-  const planetGroup = new Group();
   clouds.renderOrder = 1;
   atmosphere.renderOrder = 2;
-  planetGroup.add(surface, clouds, atmosphere);
-  scene.add(planetGroup);
+  scene.add(surface, clouds, atmosphere);
 
   let viewportWidth = 0;
   let viewportHeight = 0;
   let pixelRatio = 0;
+  let framing = { left: -1, right: 1, top: 1, bottom: -1 };
 
   return {
     setPlanet(planet: Planet) {
@@ -95,16 +96,30 @@ export function createPlanetRenderer(canvas: HTMLCanvasElement) {
       const pixelsPerUnit = Math.max(1, Math.min(stageBounds.width * .76, stageBounds.height * .79) / 2);
       const centerX = stageBounds.left + stageBounds.width / 2 - canvasBounds.left;
       const centerY = stageBounds.top + stageBounds.height / 2 - canvasBounds.top;
-      camera.left = -centerX / pixelsPerUnit;
-      camera.right = (width - centerX) / pixelsPerUnit;
-      camera.top = centerY / pixelsPerUnit;
-      camera.bottom = (centerY - height) / pixelsPerUnit;
-      camera.updateProjectionMatrix();
+      framing = {
+        left: -centerX / pixelsPerUnit,
+        right: (width - centerX) / pixelsPerUnit,
+        top: centerY / pixelsPerUnit,
+        bottom: (centerY - height) / pixelsPerUnit,
+      };
     },
     draw(longitude: number, latitude: number, zoom: number) {
-      surface.rotation.set(-latitude, longitude, 0, 'XYZ');
-      clouds.rotation.set(-latitude, longitude * 1.045, 0, 'XYZ');
-      planetGroup.scale.setScalar(zoom);
+      const horizontalRadius = orbitRadius * Math.cos(latitude);
+      camera.position.set(
+        -horizontalRadius * Math.sin(longitude),
+        -orbitRadius * Math.sin(latitude),
+        horizontalRadius * Math.cos(longitude),
+      );
+      camera.lookAt(planetCenter);
+      camera.updateMatrixWorld();
+      sunlightInView.copy(sunlight).transformDirection(camera.matrixWorldInverse);
+      sky.camera.quaternion.copy(camera.quaternion);
+
+      camera.left = framing.left / zoom;
+      camera.right = framing.right / zoom;
+      camera.top = framing.top / zoom;
+      camera.bottom = framing.bottom / zoom;
+      camera.updateProjectionMatrix();
       renderer.clear();
       renderer.render(sky.scene, sky.camera);
       renderer.clearDepth();
