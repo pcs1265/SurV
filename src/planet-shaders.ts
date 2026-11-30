@@ -126,7 +126,7 @@ export const atmosphereShader = /* glsl */ `
     float horizon = (tangentSun + 0.045 + 0.28 * max(sun.z, 0.0)) / 0.16;
     float heightFromLimb = (projectedRadius - 1.009) / 0.021;
     float twilightArc = exp(-horizon * horizon - heightFromLimb * heightFromLimb);
-    float twilightStrength = (0.15 + 0.032 * molecular + 0.019 * aerosol)
+    float twilightStrength = (0.23 + 0.050 * molecular + 0.029 * aerosol)
       * mix(1.0, 0.62, smoothstep(0.42, 0.96, sun.z));
     glow *= 1.0 - 0.50 * twilightArc;
     glow += twilightArc * twilightStrength
