@@ -1,4 +1,23 @@
-export const planets = [
+export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice';
+
+export interface Planet {
+  id: string;
+  name: string;
+  code: string;
+  type: string;
+  terrain: Terrain;
+  seed: number;
+  atmosphere: string;
+  scattering: { molecular: number; aerosol: number };
+  description: string;
+  gravity: string;
+  temperature: string;
+  air: string;
+  day: string;
+  resources: string[];
+}
+
+export const planets: Planet[] = [
   {
     id: 'selene', name: '셀레네', code: 'ORI-01', type: '지구형 행성', terrain: 'ocean', seed: 18,
     atmosphere: '#65bcff', scattering: { molecular: 4.6, aerosol: 1.2 },
@@ -28,8 +47,8 @@ export const planets = [
 export const minZoom = 0.7;
 export const maxZoom = 1.8;
 
-export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function zoomBy(zoom, difference) {
+export function zoomBy(zoom: number, difference: number) {
   return clamp(Math.round((zoom + difference) * 100) / 100, minZoom, maxZoom);
 }
