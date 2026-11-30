@@ -1,0 +1,205 @@
+import {
+  DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera,
+  PerspectiveCamera, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer,
+} from 'three';
+import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
+import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
+import { createTexture, textureHeight, textureWidth } from './terrain';
+import { createStarField } from './star-field';
+
+const rgbWavelengths = [680, 550, 440] as const;
+
+function spectralCoefficient(depth: number, height: number, exponent: number) {
+  return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
+}
+
+function setOptics(uniforms: ReturnType<typeof opticalUniforms>, optics?: AtmosphereOptics) {
+  const { molecules, aerosols, absorption, airglow } = optics ?? {};
+  uniforms.atmosphereRadius.value = 1 + (optics?.height ?? 0);
+  uniforms.scaleHeights.value.set(molecules?.scaleHeight ?? 1, aerosols?.scaleHeight ?? 1, absorption?.scaleHeight ?? 1);
+  uniforms.molecularCoefficient.value.copy(spectralCoefficient(molecules?.opticalDepth550 ?? 0, molecules?.scaleHeight ?? 1, 4));
+  uniforms.aerosolExtinction.value.copy(spectralCoefficient(aerosols?.opticalDepth550 ?? 0, aerosols?.scaleHeight ?? 1, aerosols?.angstromExponent ?? 0));
+  uniforms.aerosolScattering.value.set(...(aerosols?.singleScatteringAlbedo ?? [0, 0, 0])).multiply(uniforms.aerosolExtinction.value);
+  uniforms.aerosolAsymmetry.value.set(...(aerosols?.asymmetry ?? [0, 0, 0]));
+  uniforms.absorptionCoefficient.value.set(...(absorption?.opticalDepth ?? [0, 0, 0])).divideScalar(absorption?.scaleHeight ?? 1);
+  uniforms.emission.value.set(...(airglow?.emission ?? [0, 0, 0]));
+  uniforms.emissionLayer.value.set(airglow?.altitude ?? 0, airglow?.width ?? 1);
+}
+
+function opticalUniforms() {
+  return {
+    bodyRadius: { value: 1 },
+    centerInView: { value: new Vector3() },
+    perspective: { value: false },
+    atmosphereRadius: { value: 1 },
+    sunDirection: { value: new Vector3() },
+    sunlight: { value: new Vector3() },
+    solarAngularRadius: { value: 0.005 },
+    scaleHeights: { value: new Vector3() },
+    molecularCoefficient: { value: new Vector3() },
+    aerosolExtinction: { value: new Vector3() },
+    aerosolScattering: { value: new Vector3() },
+    aerosolAsymmetry: { value: new Vector3() },
+    absorptionCoefficient: { value: new Vector3() },
+    emission: { value: new Vector3() },
+    emissionLayer: { value: new Vector2() },
+  };
+}
+
+function createPlanetMesh(geometry: SphereGeometry) {
+  const optics = opticalUniforms();
+  const terrain = { value: null as DataTexture | null };
+  const cloudAltitude = { value: 0 };
+  const viewToBody = { value: new Matrix3() };
+  const surfaceMaterial = new ShaderMaterial({
+    uniforms: { ...optics, terrain, cloudAltitude, viewToBody },
+    vertexShader,
+    fragmentShader: surfaceShader,
+  });
+  const atmosphereMaterial = new ShaderMaterial({
+    uniforms: optics,
+    vertexShader,
+    fragmentShader: atmosphereShader,
+    transparent: true,
+    depthWrite: false,
+  });
+  const atmosphere = new Mesh(geometry, atmosphereMaterial);
+  const group = new Group();
+  group.add(new Mesh(geometry, surfaceMaterial), atmosphere);
+  const rotation = new Euler();
+  const transform = new Matrix4();
+
+  return {
+    group,
+    update(planet: ScenePlanet, texture: DataTexture) {
+      group.position.set(...planet.position);
+      group.scale.setScalar(planet.radius);
+      const angles: Vec3 = planet.rotation ?? [0, 0, 0];
+      group.setRotationFromEuler(rotation.set(...angles));
+      group.updateMatrixWorld(true);
+      optics.bodyRadius.value = planet.radius;
+      terrain.value = texture;
+      cloudAltitude.value = planet.appearance.cloudAltitude ?? 0;
+      setOptics(optics, planet.appearance.atmosphere);
+      atmosphere.visible = Boolean(planet.appearance.atmosphere);
+      atmosphere.scale.setScalar(optics.atmosphereRadius.value);
+    },
+    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean) {
+      const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
+      const distance = Math.max(direction.length(), 0.0001);
+      optics.sunlight.value.set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
+      optics.solarAngularRadius.value = Math.max(0.0001, Math.asin(Math.min(1, light.radius / distance)));
+      direction.transformDirection(camera.matrixWorldInverse);
+      optics.perspective.value = perspective;
+      optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
+      transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
+      viewToBody.value.setFromMatrix4(transform);
+    },
+    dispose() {
+      surfaceMaterial.dispose();
+      atmosphereMaterial.dispose();
+      group.removeFromParent();
+    },
+  };
+}
+
+export function createSpaceRenderer(canvas: HTMLCanvasElement) {
+  const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  renderer.autoClear = false;
+  renderer.setClearColor(0x080b17, 1);
+  const scene = new Scene();
+  const sky = createStarField();
+  const geometry = new SphereGeometry(1, 80, 56);
+  const orbitCamera = new OrthographicCamera();
+  const perspectiveCamera = new PerspectiveCamera();
+  const target = new Vector3();
+  const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
+  const textures = new Map<string, DataTexture>();
+  let light: SceneLight | undefined;
+  let width = 0, height = 0, density = 0;
+
+  return {
+    setScene(world: SpaceScene) {
+      light = world.light;
+      const active = new Set<string>();
+      const inUse = new Set<string>();
+      for (const planet of world.planets) {
+        active.add(planet.id);
+        const key = `${planet.appearance.terrain}:${planet.appearance.seed}`;
+        inUse.add(key);
+        let texture = textures.get(key);
+        if (!texture) {
+          texture = new DataTexture(createTexture(planet.appearance), textureWidth, textureHeight);
+          texture.wrapS = RepeatWrapping;
+          texture.magFilter = LinearFilter;
+          texture.minFilter = LinearFilter;
+          texture.needsUpdate = true;
+          textures.set(key, texture);
+        }
+        let body = bodies.get(planet.id);
+        if (!body) {
+          body = createPlanetMesh(geometry);
+          bodies.set(planet.id, body);
+          scene.add(body.group);
+        }
+        body.update(planet, texture);
+      }
+      for (const [id, body] of bodies) {
+        if (active.has(id)) continue;
+        body.dispose();
+        bodies.delete(id);
+      }
+      for (const [key, texture] of textures) {
+        if (inUse.has(key)) continue;
+        texture.dispose();
+        textures.delete(key);
+      }
+    },
+    resize(pixelWidth: number, pixelHeight: number) {
+      const nextWidth = Math.max(1, Math.round(pixelWidth));
+      const nextHeight = Math.max(1, Math.round(pixelHeight));
+      const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5);
+      if (width === nextWidth && height === nextHeight && density === nextDensity) return;
+      width = nextWidth;
+      height = nextHeight;
+      density = nextDensity;
+      renderer.setPixelRatio(density);
+      renderer.setSize(width, height, false);
+      sky.resize(width, height, density);
+    },
+    draw(view: SpaceCamera) {
+      let camera: OrthographicCamera | PerspectiveCamera;
+      if (view.projection === 'orthographic') {
+        Object.assign(orbitCamera, view.bounds);
+        camera = orbitCamera;
+      } else {
+        perspectiveCamera.aspect = Math.max(1, width) / Math.max(1, height);
+        perspectiveCamera.fov = view.verticalFov;
+        camera = perspectiveCamera;
+      }
+      camera.near = view.near;
+      camera.far = view.far;
+      camera.position.set(...view.position);
+      camera.lookAt(target.set(...view.target));
+      camera.updateMatrixWorld();
+      camera.updateProjectionMatrix();
+      if (light) {
+        for (const body of bodies.values()) body.prepareView(camera, light, view.projection === 'perspective');
+      }
+
+      sky.camera.quaternion.copy(camera.quaternion);
+      sky.setFieldOfView(view.projection === 'perspective' ? view.verticalFov : undefined);
+      renderer.clear();
+      renderer.render(sky.scene, sky.camera);
+      renderer.clearDepth();
+      renderer.render(scene, camera);
+    },
+    dispose() {
+      for (const body of bodies.values()) body.dispose();
+      for (const texture of textures.values()) texture.dispose();
+      geometry.dispose();
+      sky.dispose();
+      renderer.dispose();
+    },
+  };
+}

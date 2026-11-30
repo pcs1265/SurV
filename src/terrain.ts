@@ -1,4 +1,5 @@
-import { clamp, type Planet } from './planets';
+import { clamp } from './planets';
+import type { PlanetAppearance } from './space-scene';
 
 const TAU = 2 * Math.PI;
 export const textureWidth = 768;
@@ -46,7 +47,7 @@ function paintPixel(buffer: Uint8Array, offset: number, low: number[], high: num
   }
 }
 
-export function createTexture(planet: Planet) {
+export function createTexture(planet: PlanetAppearance) {
   const texture = new Uint8Array(textureWidth * textureHeight * 4);
   const longitudes = Array.from({ length: textureWidth }, (_, column) => {
     const angle = column * TAU / textureWidth;
@@ -65,18 +66,17 @@ export function createTexture(planet: Planet) {
       const relief = terrainNoise(x, y, z, seed, 4.1);
       const grain = noise(x * 113, y * 113, z * 113, seed + 8);
       const clouds = terrainNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
+      texture[offset + 3] = Math.round(clamp((clouds - .52) * 3.4, 0, .83) * 255);
 
       switch (planet.terrain) {
         case 'ocean': {
           const palette = palettes.ocean;
           const land = relief > .455;
           const frost = clamp((Math.abs(y) + relief * .21 - .88) * 8, 0, 1);
-          const haze = clamp((clouds - .52) * 3.4, 0, .83);
           const low = land ? palette.grass : palette.deep;
           const high = land ? palette.stone : palette.shallow;
           const weight = land ? clamp((relief - .47) * 4.4 + grain * .16, 0, 1) : clamp((relief - .32) * 5.8, 0, .76);
           paintPixel(texture, offset, low, high, weight, palette.snow, frost);
-          texture[offset + 3] = Math.round(haze * 255);
           break;
         }
         case 'desert': {

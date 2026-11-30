@@ -1,12 +1,21 @@
-import { createPlanetRenderer } from './planet-renderer';
+import { createSpaceRenderer } from './space-renderer';
+import type { OrthographicBounds, SceneLight, Vec3 } from './space-scene';
 import { clamp, zoomBy, type Planet } from './planets';
 
 const startLongitude = .43;
 const startLatitude = .21;
+const target: Vec3 = [0, 0, 0];
+const orbitRadius = 4;
+const star: SceneLight = {
+  position: [-68, 48, Math.sqrt(10_000 - 68 ** 2 - 48 ** 2)],
+  radius: .8,
+  color: [1, 1, 1],
+  irradiance: 10_000,
+};
 
 export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, onZoom: (zoom: number) => void) {
   const stage = input.parentElement!;
-  const renderer = createPlanetRenderer(canvas);
+  const renderer = createSpaceRenderer(canvas);
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string }>();
@@ -17,6 +26,20 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   let ready = false;
   let frame = 0;
   let layoutDirty = true;
+  let bounds: OrthographicBounds = { left: -1, right: 1, top: 1, bottom: -1 };
+
+  function resize() {
+    const viewport = canvas.getBoundingClientRect();
+    const anchor = stage.getBoundingClientRect();
+    renderer.resize(viewport.width, viewport.height);
+    const pixelsPerUnit = Math.max(1, Math.min(anchor.width * .76, anchor.height * .79) / 2);
+    const x = anchor.left + anchor.width / 2 - viewport.left;
+    const y = anchor.top + anchor.height / 2 - viewport.top;
+    bounds = {
+      left: -x / pixelsPerUnit, right: (viewport.width - x) / pixelsPerUnit,
+      top: y / pixelsPerUnit, bottom: (y - viewport.height) / pixelsPerUnit,
+    };
+  }
 
   function invalidate() {
     if (ready && !frame) frame = requestAnimationFrame(draw);
@@ -25,10 +48,15 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   function draw() {
     frame = 0;
     if (layoutDirty) {
-      renderer.layout(canvas.getBoundingClientRect(), stage.getBoundingClientRect());
+      resize();
       layoutDirty = false;
     }
-    renderer.draw(longitude, latitude, zoom);
+    const horizontal = orbitRadius * Math.cos(latitude);
+    renderer.draw({
+      projection: 'orthographic', target, near: .1, far: 12,
+      position: [-horizontal * Math.sin(longitude), -orbitRadius * Math.sin(latitude), horizontal * Math.cos(longitude)],
+      bounds: { left: bounds.left / zoom, right: bounds.right / zoom, top: bounds.top / zoom, bottom: bounds.bottom / zoom },
+    });
   }
 
   function updateZoom(next: number) {
@@ -121,7 +149,7 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
 
   return {
     setPlanet(planet: Planet) {
-      renderer.setPlanet(planet);
+      renderer.setScene({ planets: [{ id: planet.id, appearance: planet.appearance, position: target, radius: 1 }], light: star });
       ready = true;
       reset();
     },

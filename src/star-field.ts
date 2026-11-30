@@ -59,6 +59,11 @@ export function createStarField() {
       camera.updateProjectionMatrix();
       material.uniforms.pixelRatio.value = pixelRatio;
     },
+    setFieldOfView(fov = fieldOfView) {
+      if (camera.fov === fov) return;
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    },
     dispose() {
       geometry.dispose();
       material.dispose();
