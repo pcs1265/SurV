@@ -5,6 +5,7 @@ const byId = (id) => document.getElementById(id);
 const canvas = byId('planet');
 const stage = byId('stage');
 const stars = byId('stars');
+const detailsDialog = byId('details-dialog');
 const context = canvas.getContext('2d');
 const surface = document.createElement('canvas');
 surface.width = surface.height = 448;
@@ -19,7 +20,8 @@ let longitude = startLongitude;
 let latitude = startLatitude;
 let zoom = 1;
 let autoSpin = !motionPreference.matches;
-let drag;
+const pointers = new Map();
+let pinch;
 let frame = null;
 let lastRender;
 let needsRender = true;
@@ -63,8 +65,10 @@ function selectPlanet(planet) {
   selection = planet;
   for (const [id, button] of cards) button.setAttribute('aria-pressed', String(id === planet.id));
   byId('viewer-title').textContent = planet.name;
-  byId('viewer-subtitle').textContent = `${planet.code}  ·  ${planet.type}`;
-  byId('status-planet').textContent = planet.code;
+  byId('planet-code').textContent = planet.code;
+  byId('viewer-subtitle').textContent = planet.type;
+  byId('readout-title').textContent = `${planet.name} · 행성 정보`;
+  stage.closest('.game').style.setProperty('--planet-glow', `${planet.atmosphere}28`);
   canvas.setAttribute('aria-label', `${planet.name} 행성 지형`);
   renderDetails(planet);
   resetView();
@@ -87,7 +91,7 @@ function fitCanvas(element) {
 
 function draw(time) {
   frame = null;
-  const spinning = autoSpin && !drag;
+  const spinning = autoSpin && pointers.size === 0 && !detailsDialog.open;
   const elapsed = lastRender === undefined ? 0 : time - lastRender;
   if (needsRender || (spinning && elapsed >= 40)) {
     if (spinning) longitude += Math.min(elapsed, 100) * .00016;
@@ -167,6 +171,18 @@ byId('zoom-out').addEventListener('click', () => updateZoom(zoomBy(zoom, -.1)));
 byId('reset-view').addEventListener('click', resetView);
 byId('auto-spin').addEventListener('click', () => setAutoSpin(!autoSpin));
 motionPreference.addEventListener('change', (event) => setAutoSpin(!event.matches));
+byId('open-details').addEventListener('click', () => detailsDialog.showModal());
+detailsDialog.addEventListener('close', () => {
+  lastRender = undefined;
+  invalidate();
+});
+detailsDialog.addEventListener('click', (event) => {
+  if (event.target !== detailsDialog) return;
+  const { left, top, right, bottom } = detailsDialog.getBoundingClientRect();
+  if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+    detailsDialog.close();
+  }
+});
 
 canvas.addEventListener('wheel', (event) => {
   if (event.ctrlKey || !event.deltaY) return;
@@ -176,30 +192,49 @@ canvas.addEventListener('wheel', (event) => {
   updateZoom(next);
 }, { passive: false });
 
+function pinchDistance() {
+  const [first, second] = pointers.values();
+  return Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
+}
+
 canvas.addEventListener('pointerdown', (event) => {
-  if (drag || event.button !== 0) return;
-  drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  canvas.setPointerCapture(drag.id);
+  if (pointers.size >= 2 || event.button !== 0) return;
+  if (pointers.size === 1 && (event.pointerType !== 'touch' || pointers.values().next().value.type !== 'touch')) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+  canvas.setPointerCapture(event.pointerId);
+  if (pointers.size === 2) pinch = { distance: pinchDistance(), zoom };
   canvas.classList.add('dragging');
 });
 
 canvas.addEventListener('pointermove', (event) => {
-  if (drag?.id !== event.pointerId) return;
-  const sensitivity = 3 / Math.min(canvas.clientWidth, canvas.clientHeight);
-  longitude -= (event.clientX - drag.x) * sensitivity;
-  latitude = clamp(latitude - (event.clientY - drag.y) * sensitivity, -1.45, 1.45);
-  drag.x = event.clientX;
-  drag.y = event.clientY;
+  const point = pointers.get(event.pointerId);
+  if (!point) return;
+  const dx = event.clientX - point.x;
+  const dy = event.clientY - point.y;
+  point.x = event.clientX;
+  point.y = event.clientY;
+  if (pinch) {
+    updateZoom(zoomBy(0, pinch.zoom * pinchDistance() / pinch.distance));
+    return;
+  }
+  const sensitivity = 3 / Math.max(1, Math.min(canvas.clientWidth, canvas.clientHeight));
+  longitude -= dx * sensitivity;
+  latitude = clamp(latitude - dy * sensitivity, -1.45, 1.45);
   invalidate();
 });
 
-canvas.addEventListener('lostpointercapture', (event) => {
-  if (drag?.id !== event.pointerId) return;
-  drag = undefined;
+function releasePointer(event) {
+  if (!pointers.delete(event.pointerId)) return;
+  pinch = undefined;
+  if (pointers.size) return;
   lastRender = undefined;
   canvas.classList.remove('dragging');
   invalidate();
-});
+}
+
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(event, releasePointer);
+}
 
 canvas.addEventListener('keydown', (event) => {
   switch (event.key) {

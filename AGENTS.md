@@ -6,7 +6,8 @@
 - `style.css` defines the game screen and responsive layout.
 - `src/main.mjs` connects planet selection, viewer controls, and UI updates.
 - `src/planets.mjs` holds the fictional planet catalog and zoom limits.
-- `src/globe.mjs` generates the textures and renders the globes. The viewer needs no external assets.
+- `src/globe.mjs` generates the textures and renders the globes.
+- `assets/noto-sans-kr.woff2` contains a self-hosted subset of Noto Sans KR covering the current Korean UI and planet catalog. Its license is at `assets/OFL-NotoSansKR.txt`.
 
 ## Build, Test, and Development Commands
 
@@ -20,7 +21,7 @@ Follow the conventions in neighboring files once source code exists. If you intr
 
 ## Testing
 
-For a manual smoke check, choose each planet and check that its globe, name, and details update together. Drag or use the arrow keys on the focused globe to rotate it. Check the zoom buttons, wheel, automatic rotation toggle, and reset. At a narrow viewport, verify that the planet list scrolls horizontally and that the rest of the page fits the viewport. There is currently no automated test runner.
+For a manual smoke check, choose each planet and check that its globe, name, and details update together. Drag or use the arrow keys on the focused globe to rotate it. Check the zoom buttons, wheel, two-finger pinch, automatic rotation toggle, and reset. At a narrow viewport, verify that all four planet cards fit and that the planet information dialog opens from the bottom and can be dismissed. There is currently no automated test runner.
 
 ## Commits and Pull Requests
 
