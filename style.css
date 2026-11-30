@@ -76,7 +76,6 @@ h1, h2, h3, p { margin: 0; }
 .controls .zoom-controls { gap: 0; background: #151d36; border: 1px solid var(--line); border-radius: 13px; }
 .zoom-controls button { height: 42px; border: 0; background: transparent; }
 .zoom-controls output { min-width: 49px; text-align: center; color: #d2dbee; font: .8125rem/1 var(--mono); }
-.controls [aria-pressed="true"] { color: var(--accent); border-color: #cafa8977; background: #26343a; }
 .controls button:disabled { opacity: .42; cursor: default; }
 .reset-icon { width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: 50%; position: relative; }
 .reset-icon::before, .reset-icon::after { content: ''; position: absolute; inset: 50% auto auto 50%; background: currentColor; transform: translate(-50%, -50%); }

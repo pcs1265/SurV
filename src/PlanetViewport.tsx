@@ -3,15 +3,13 @@ import { maxZoom, minZoom, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
 import type { mountViewport } from './viewport-controls';
 
-export function PlanetViewport({ selection, modalOpen, canvas }: {
+export function PlanetViewport({ selection, canvas }: {
   selection: { planet: Planet };
-  modalOpen: boolean;
   canvas: RefObject<HTMLCanvasElement | null>;
 }) {
   const { planet } = selection;
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
-  const [autoSpin, setAutoSpin] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [zoom, setZoom] = useState(1);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
@@ -19,17 +17,14 @@ export function PlanetViewport({ selection, modalOpen, canvas }: {
 
   useEffect(() => {
     const target = canvas.current!;
-    const media = matchMedia('(prefers-reduced-motion: reduce)');
     const listeners = new AbortController();
     const { signal } = listeners;
-    const onMotionChange = (event: MediaQueryListEvent) => setAutoSpin(!event.matches);
     const onContextLost = (event: Event) => {
       event.preventDefault();
       setAvailable(false);
     };
     const onContextRestored = () => setAvailable(true);
 
-    media.addEventListener('change', onMotionChange, { signal });
     target.addEventListener('webglcontextlost', onContextLost, { signal });
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
@@ -52,10 +47,6 @@ export function PlanetViewport({ selection, modalOpen, canvas }: {
     if (mounted) viewport.current?.setPlanet(selection.planet);
   }, [mounted, selection]);
 
-  useEffect(() => {
-    if (mounted) viewport.current?.setMotion(autoSpin, modalOpen || !available);
-  }, [mounted, autoSpin, modalOpen, available]);
-
   return (
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
@@ -76,10 +67,6 @@ export function PlanetViewport({ selection, modalOpen, canvas }: {
       <div className="viewer-footer">
         <p id="viewer-help" className="visually-hidden">드래그나 방향키로 행성 주위를 둘러보고, 두 손가락을 벌리거나 스크롤해 확대합니다.</p>
         <div className="controls" role="group" aria-label="관측 화면 조작">
-          <button type="button" className="icon-button" aria-label="자동 회전" aria-pressed={autoSpin}
-            title="자동 회전" disabled={!controlsEnabled} onClick={() => setAutoSpin(value => !value)}>
-            <span aria-hidden="true">↻</span>
-          </button>
           <div className="zoom-controls">
             <button type="button" aria-label="축소" title="축소" disabled={!controlsEnabled || zoom <= minZoom}
               onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>

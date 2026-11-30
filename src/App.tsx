@@ -27,7 +27,6 @@ function PlanetDetails({ planet }: { planet: Planet }) {
 
 export function App() {
   const [selection, setSelection] = useState({ planet: planets[0] });
-  const [modalOpen, setModalOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const space = useRef<HTMLCanvasElement>(null);
   const { planet } = selection;
@@ -43,15 +42,12 @@ export function App() {
       </header>
 
       <main className="game">
-        <PlanetViewport selection={selection} modalOpen={modalOpen} canvas={space} />
+        <PlanetViewport selection={selection} canvas={space} />
         <section className="dock" aria-labelledby="catalog-title">
           <div className="dock-heading">
             <h2 id="catalog-title">행성 선택 <span>{planets.length}개</span></h2>
             <button type="button" className="scan-button" aria-haspopup="dialog" aria-controls="details-dialog"
-              onClick={() => {
-                dialog.current?.showModal();
-                setModalOpen(true);
-              }}>
+              onClick={() => dialog.current?.showModal()}>
               <span className="scan-icon" aria-hidden="true" />행성 정보
             </button>
           </div>
@@ -68,7 +64,6 @@ export function App() {
       </main>
 
       <dialog ref={dialog} className="readout" id="details-dialog" aria-labelledby="readout-title"
-        onClose={() => setModalOpen(false)}
         onClick={event => {
           if (event.target !== event.currentTarget) return;
           const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();

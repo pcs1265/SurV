@@ -14,30 +14,21 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   let longitude = startLongitude;
   let latitude = startLatitude;
   let zoom = 1;
-  let autoSpin = false;
-  let paused = false;
   let ready = false;
   let frame = 0;
-  let lastRender: number | undefined;
   let layoutDirty = true;
 
   function invalidate() {
     if (ready && !frame) frame = requestAnimationFrame(draw);
   }
 
-  function draw(time: number) {
+  function draw() {
     frame = 0;
     if (layoutDirty) {
       renderer.layout(canvas.getBoundingClientRect(), stage.getBoundingClientRect());
       layoutDirty = false;
     }
-    const spinning = autoSpin && !paused && !pointers.size;
-    if (spinning && lastRender !== undefined) {
-      longitude = (longitude + Math.min(time - lastRender, 100) * .00016) % (2 * Math.PI);
-    }
-    lastRender = time;
     renderer.draw(longitude, latitude, zoom);
-    if (spinning) invalidate();
   }
 
   function updateZoom(next: number) {
@@ -50,7 +41,6 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   function reset() {
     longitude = startLongitude;
     latitude = startLatitude;
-    lastRender = undefined;
     updateZoom(1);
     invalidate();
   }
@@ -99,9 +89,7 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
     if (!pointers.delete(event.pointerId)) return;
     pinch = undefined;
     if (pointers.size) return;
-    lastRender = undefined;
     input.classList.remove('dragging');
-    invalidate();
   }
 
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
@@ -136,12 +124,6 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
       renderer.setPlanet(planet);
       ready = true;
       reset();
-    },
-    setMotion(spin: boolean, modalOpen: boolean) {
-      autoSpin = spin;
-      paused = modalOpen;
-      lastRender = undefined;
-      invalidate();
     },
     adjustZoom(amount: number) {
       updateZoom(zoomBy(zoom, amount));

@@ -78,6 +78,7 @@ export const atmosphereShader = /* glsl */ `
   void main() {
     vec2 xy = vView;
     float r2 = dot(xy, xy);
+    float projectedRadius = sqrt(r2);
     float front = sqrt(max(0.0, radius * radius - r2));
     float edge = max(fwidth(r2), 0.0001);
     float surfaceCoverage = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, r2);
@@ -86,7 +87,6 @@ export const atmosphereShader = /* glsl */ `
     float column = 0.0;
     vec3 rays = vec3(0.0);
     float haze = 0.0;
-    float twilight = 0.0;
     float airglow = 0.0;
     float rayleighPhase = 0.75 * (1.0 + sun.z * sun.z);
     float miePhase = 0.64 / pow(1.36 - 1.2 * sun.z, 1.5);
@@ -109,20 +109,29 @@ export const atmosphereShader = /* glsl */ `
         rays += rayDensity * transmission * rayleighPhase * sunlight;
         haze += exp(-max(0.0, altitude) / 0.021 - 1.5 * directColumn)
           * stepSize * transmission * miePhase * (1.0 - 0.65 * longPath);
-        twilight += rayDensity * transmission * longPath * sunlight.r;
       }
-      // An upper-atmosphere airglow layer remains visible inside the planet's shadow.
+      // Airglow follows the same altitude profile regardless of the Sun's direction.
       float emissionHeight = (altitude - 0.047) / 0.023;
-      airglow += exp(-emissionHeight * emissionHeight) * stepSize
-        * viewTransmission * (1.0 - 0.82 * exposure);
+      airglow += exp(-emissionHeight * emissionHeight) * stepSize * viewTransmission;
       column += rayDensity;
     }
 
     vec3 glow = rays * molecular * pigment * 0.90 + haze * aerosol
       * mix(pigment, vec3(1.0, 0.925, 0.824), 0.36);
-    glow += twilight * (1.05 * molecular + 0.85 * aerosol)
+
+    // Place the warm band on the apparent limb, where the Sun grazes the shell.
+    // Integrating this warm term through the full chord can smear it into the shadow.
+    vec2 tangentNormal = xy / max(projectedRadius, 0.0001);
+    float tangentSun = dot(tangentNormal, sun.xy);
+    float horizon = (tangentSun + 0.045 + 0.28 * max(sun.z, 0.0)) / 0.16;
+    float heightFromLimb = (projectedRadius - 1.009) / 0.021;
+    float twilightArc = exp(-horizon * horizon - heightFromLimb * heightFromLimb);
+    float twilightStrength = (0.15 + 0.032 * molecular + 0.019 * aerosol)
+      * mix(1.0, 0.62, smoothstep(0.42, 0.96, sun.z));
+    glow *= 1.0 - 0.50 * twilightArc;
+    glow += twilightArc * twilightStrength
       * mix(vec3(1.0, 0.33, 0.09), pigment, 0.12);
-    glow += airglow * (0.17 + 0.042 * molecular)
+    glow += airglow * (0.18 + 0.027 * molecular)
       * mix(pigment, vec3(0.10, 0.32, 0.70), 0.65);
     float brightest = max(glow.r, max(glow.g, glow.b));
     float extinction = surfaceCoverage * (1.0 - exp(-(molecular * 0.57 + aerosol * 0.32) * column));
