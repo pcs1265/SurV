@@ -1,5 +1,5 @@
 import {
-  DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera,
+  Color, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera,
   PerspectiveCamera, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
@@ -7,6 +7,7 @@ import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders'
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createStarField } from './star-field';
 import { createEmissiveStar } from './emissive-star';
+import { createStellarBloom } from './stellar-bloom';
 
 const rgbWavelengths = [680, 550, 440] as const;
 
@@ -107,7 +108,10 @@ function createPlanetMesh(geometry: SphereGeometry) {
 export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
   renderer.autoClear = false;
-  renderer.setClearColor(0x080b17, 1);
+  const background = new Color(0x080b17);
+  const captureBackground = background.clone().convertLinearToSRGB();
+  renderer.setClearColor(background, 1);
+  const bloom = renderer.extensions.has('EXT_color_buffer_float') ? createStellarBloom(renderer) : undefined;
   const scene = new Scene();
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
@@ -196,17 +200,24 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
 
       sky.camera.quaternion.copy(camera.quaternion);
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
-      star.update(light, camera);
+      sky.camera.updateMatrixWorld();
+      const starInFrame = star.update(light, camera, sky.camera);
+      const capture = starInFrame ? bloom : undefined;
+      star.setHdr(Boolean(capture));
+      capture?.begin(canvas.width, canvas.height);
+      renderer.setClearColor(capture ? captureBackground : background, 1);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);
       renderer.clearDepth();
       renderer.render(scene, camera);
+      capture?.present();
     },
     dispose() {
       for (const body of bodies.values()) body.dispose();
       for (const texture of textures.values()) texture.dispose();
       geometry.dispose();
       star.dispose();
+      bloom?.dispose();
       sky.dispose();
       renderer.dispose();
     },
