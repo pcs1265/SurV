@@ -4,6 +4,7 @@ import { mapMaxZoom, mapMinZoom } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { systemHref } from './navigation';
 import { PlanetPreview } from './PlanetPreview';
+import { MapGestureHelp } from './MapGestureHelp';
 import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
 export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
@@ -17,7 +18,6 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
-  const [rotating, setRotating] = useState(false);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
@@ -147,20 +147,13 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
             onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
           <button type="button" aria-label="확대" title="확대" disabled={!orbitEnabled || zoom >= upperZoom}
             onClick={() => viewport.current?.adjustZoom(.1)}>+</button>
-          {mapControls && (
-            <button type="button" className="map-rotate" aria-label="궤도 지도 회전 모드" aria-pressed={rotating}
-              disabled={!orbitEnabled} onClick={() => {
-                setRotating(!rotating);
-                viewport.current?.setMapRotation(!rotating);
-              }}>회전</button>
-          )}
           <button type="button" className="icon-button" aria-label="시점 초기화" title="시점 초기화"
             disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
             <span className="reset-icon" aria-hidden="true" />
           </button>
         </div>
         <p id="viewer-help" className="viewer-help">
-          드래그로 {mapControls && !rotating ? '위치 조절' : '회전'} · 스크롤 또는 두 손가락으로 확대
+          {mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
         </p>
       </div>
     </section>

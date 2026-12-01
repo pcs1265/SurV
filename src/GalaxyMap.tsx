@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { distanceFromOrion, galaxyRadius, seededRandom, spiralPosition, systems, type StarSystem } from './galaxy';
 import { systemHref } from './navigation';
+import { MapGestureHelp } from './MapGestureHelp';
 import { clamp } from './planets';
-import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPoint, mapWheelFactor, transformMap } from './map-motion';
+import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { Vec3 } from './space-scene';
 
 const initialCamera = { yaw: -.24, pitch: .69, ...initialMapFraming };
@@ -34,10 +35,10 @@ export function GalaxyMap({ active, selected, onSelect }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const field = useRef<HTMLDivElement>(null);
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pointers = useRef(new Map<number, { x: number; y: number; type: string }>());
+  const pinchStart = useRef<(ReturnType<typeof mapPinch> & { camera: typeof initialCamera }) | null>(null);
   const [camera, setCamera] = useState(initialCamera);
   const [dragging, setDragging] = useState(false);
-  const [rotating, setRotating] = useState(false);
   const [bounds, setBounds] = useState({ width: 1, height: 1 });
   const [query, setQuery] = useState('');
   const search = query.trim().toLowerCase();
@@ -66,6 +67,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
       observer.disconnect();
       element.removeEventListener('wheel', wheel);
       pointers.current.clear();
+      pinchStart.current = null;
     };
   }, [active]);
 
@@ -136,8 +138,8 @@ export function GalaxyMap({ active, selected, onSelect }: {
     if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey) return;
     const pan = arrowPan(event.key);
     if (pan) {
-      if (rotating || event.shiftKey) rotate(-pan.x * 1.55, -pan.y * 1.22);
-      else setCamera(previous => transformMap(previous, 1, undefined, pan));
+      if (event.shiftKey) setCamera(previous => transformMap(previous, 1, undefined, pan));
+      else rotate(-pan.x * 1.55, -pan.y * 1.22);
     } else if (event.key === '+' || event.key === '=') zoom(1.2);
     else if (event.key === '-') zoom(1 / 1.2);
     else if (event.key === 'Home') setCamera(initialCamera);
@@ -147,8 +149,13 @@ export function GalaxyMap({ active, selected, onSelect }: {
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
     const marker = (event.target as HTMLElement).closest('button');
-    if ((event.button !== 0 && event.button !== 2) || pointers.current.size >= 2) return;
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const existing = pointers.current.values().next().value;
+    if ((event.button !== 0 && event.button !== 2) || pointers.current.size >= 2
+      || (existing && (event.pointerType !== 'touch' || existing.type !== 'touch'))) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+    if (pointers.current.size === 2) {
+      pinchStart.current = { ...mapPinch(event.currentTarget, pointers.current.values()), camera };
+    }
     if (!marker) {
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
@@ -164,24 +171,22 @@ export function GalaxyMap({ active, selected, onSelect }: {
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
     }
-    if (pointers.current.size === 2) {
-      const other = [...pointers.current.entries()].find(([id]) => id !== event.pointerId)![1];
-      const previous = Math.hypot(point.x - other.x, point.y - other.y);
-      const next = Math.hypot(event.clientX - other.x, event.clientY - other.y);
-      const from = mapPoint(event.currentTarget, (point.x + other.x) / 2, (point.y + other.y) / 2);
-      const to = mapPoint(event.currentTarget, (event.clientX + other.x) / 2, (event.clientY + other.y) / 2);
-      setCamera(previousCamera => transformMap(previousCamera, Math.max(1, next) / Math.max(1, previous), from, to));
-    } else if (rotating || event.shiftKey || event.buttons === 2) {
-      rotate((event.clientX - point.x) * .007, (event.clientY - point.y) * .006);
-    } else {
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: point.type });
+    const pinch = pinchStart.current;
+    if (pinch) {
+      const { midpoint, distance } = mapPinch(event.currentTarget, pointers.current.values());
+      setCamera(transformMap(pinch.camera, distance / pinch.distance, pinch.midpoint, midpoint));
+    } else if (event.shiftKey || event.buttons === 2) {
       const pan = { x: (event.clientX - point.x) / width, y: (event.clientY - point.y) / height };
       setCamera(previous => transformMap(previous, 1, undefined, pan));
+    } else {
+      rotate((event.clientX - point.x) * .007, (event.clientY - point.y) * .006);
     }
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
   }
 
   function onPointerEnd(event: PointerEvent<HTMLDivElement>) {
-    pointers.current.delete(event.pointerId);
+    if (!pointers.current.delete(event.pointerId)) return;
+    pinchStart.current = null;
     if (!pointers.current.size) setDragging(false);
   }
 
@@ -221,12 +226,10 @@ export function GalaxyMap({ active, selected, onSelect }: {
             </div>
           </div>
           <div className="galaxy-tools">
-            <p id="galaxy-help">드래그로 {rotating ? '회전' : '위치 조절'} · 스크롤 또는 두 손가락으로 확대</p>
+            <p id="galaxy-help"><MapGestureHelp /></p>
             <div className="controls" role="group" aria-label="은하 지도 조작">
               <button type="button" aria-label="은하 지도 축소" disabled={camera.zoom <= mapMinZoom} onClick={() => zoom(1 / 1.2)}>−</button>
               <button type="button" aria-label="은하 지도 확대" disabled={camera.zoom >= mapMaxZoom} onClick={() => zoom(1.2)}>+</button>
-              <button type="button" className="map-rotate" aria-label="은하 지도 회전 모드" aria-pressed={rotating}
-                onClick={() => setRotating(value => !value)}>회전</button>
               <button type="button" aria-label="은하 지도 초기화" onClick={() => setCamera(initialCamera)}>
                 <span className="reset-icon" aria-hidden="true" />
               </button>

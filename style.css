@@ -137,8 +137,6 @@ h1, h2, h3, p { margin: 0; }
     opacity 160ms ease, transform 180ms var(--ease-out), box-shadow 180ms ease;
 }
 .controls button:active:not(:disabled), .icon-button:active { transform: scale(.94); }
-.controls .map-rotate { font-size: .8125rem; font-weight: 750; }
-.controls .map-rotate[aria-pressed="true"] { color: var(--accent); border-color: #cafa8980; background: #202d31; }
 .controls button:disabled { opacity: .42; cursor: default; }
 .play-icon { width: 0; height: 0; margin-left: 3px; border-block: 7px solid transparent; border-left: 11px solid currentColor; }
 .pause-icon { width: 12px; height: 14px; border-inline: 3px solid currentColor; }
@@ -392,4 +390,13 @@ h1, h2, h3, p { margin: 0; }
   .brand strong { display: none; }
   .main-nav a { padding-inline: 7px; }
   .galaxy-tools .controls button { width: 34px; height: 34px; }
+}
+
+.map-touch-help { display: none; }
+@media (pointer: coarse) {
+  .map-mouse-help { display: none; }
+  .map-touch-help { display: inline; }
+}
+@media (max-width: 540px) {
+  .viewer-help { min-height: 3em; }
 }

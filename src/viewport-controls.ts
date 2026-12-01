@@ -3,7 +3,7 @@ import type { Vec3 } from './space-scene';
 import { clamp, planetAppearance, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
 import { approach, nearestAngle, smoothStep } from './camera-motion';
-import { arrowPan, initialMapFraming, mapPoint, mapWheelFactor, transformMap } from './map-motion';
+import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { createCameraFlight, createCenteredFlight, createPlanetMapFlight, type FlightPose } from './camera-flight';
 
@@ -98,6 +98,7 @@ export function mountViewport(
   };
   const targets = [...catalog, centralStar];
   let pinch: { distance: number; zoom: number } | undefined;
+  let mapPinchStart: ReturnType<typeof mapPinch> & { camera: typeof defaultMapView } | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
   const mapCamera = { ...defaultMapView };
@@ -136,7 +137,6 @@ export function mountViewport(
   let lastMarkers: SkyMarker[] | undefined;
   let mapOpacity = 0;
   let lastProjection = initialMapFraming;
-  let rotateMap = false;
 
   renderer.setScene({
     planets: catalog.map(planet => ({
@@ -184,6 +184,7 @@ export function mountViewport(
       if (stage.hasPointerCapture(id)) stage.releasePointerCapture(id);
     }
     pinch = undefined;
+    mapPinchStart = undefined;
     input.classList.remove('dragging');
   }
 
@@ -470,9 +471,12 @@ export function mountViewport(
       stage.setPointerCapture(event.pointerId);
       input.classList.add('dragging');
     }
-    if (pointers.size === 2 && !isMap()) {
-      pinch = { distance: pinchDistance(), zoom: camera.zoom };
-      updateZoom(Math.round(camera.zoom * 100) / 100);
+    if (pointers.size === 2) {
+      if (isMap()) mapPinchStart = { ...mapPinch(stage, pointers.values()), camera: { ...mapCamera } };
+      else {
+        pinch = { distance: pinchDistance(), zoom: camera.zoom };
+        updateZoom(Math.round(camera.zoom * 100) / 100);
+      }
     } else {
       goal.longitude = camera.longitude;
       goal.latitude = camera.latitude;
@@ -490,23 +494,18 @@ export function mountViewport(
       input.classList.add('dragging');
     }
     const map = isMap();
-    if (map && pointers.size === 2) {
-      const previous = pinchDistance();
-      const other = [...pointers.values()].find(pointer => pointer !== point)!;
-      const from = mapPoint(stage, (point.x + other.x) / 2, (point.y + other.y) / 2);
-      point.x = event.clientX;
-      point.y = event.clientY;
-      const to = mapPoint(stage, (point.x + other.x) / 2, (point.y + other.y) / 2);
-      applyMap(transformMap(mapCamera, pinchDistance() / previous, from, to));
-      return;
-    }
     point.x = event.clientX;
     point.y = event.clientY;
+    if (mapPinchStart) {
+      const { midpoint, distance } = mapPinch(stage, pointers.values());
+      applyMap(transformMap(mapPinchStart.camera, distance / mapPinchStart.distance, mapPinchStart.midpoint, midpoint));
+      return;
+    }
     if (pinch) {
       updateZoom(zoomBy(0, pinch.zoom * pinchDistance() / pinch.distance), true);
       return;
     }
-    if (map && !rotateMap && !event.shiftKey && event.buttons !== 2) {
+    if (map && (event.shiftKey || event.buttons === 2)) {
       applyMap(transformMap(mapCamera, 1, undefined, { x: dx / layout.stageWidth, y: dy / layout.stageHeight }));
       return;
     }
@@ -521,6 +520,7 @@ export function mountViewport(
     if (event.type === 'lostpointercapture' && event.target !== stage) return;
     if (!pointers.delete(event.pointerId)) return;
     pinch = undefined;
+    mapPinchStart = undefined;
     if (pointers.size) return;
     input.classList.remove('dragging');
   }
@@ -533,7 +533,7 @@ export function mountViewport(
     if (nextView || event.ctrlKey || event.metaKey) return;
     const map = isMap();
     const direction = arrowPan(event.key);
-    if (map && direction && !rotateMap && !event.shiftKey) {
+    if (map && direction && event.shiftKey) {
       event.preventDefault();
       applyMap(transformMap(mapCamera, 1, undefined, direction));
       return;
@@ -615,9 +615,6 @@ export function mountViewport(
       playing = next;
       previousTime = undefined;
       invalidate();
-    },
-    setMapRotation(enabled: boolean) {
-      rotateMap = enabled;
     },
     adjustZoom(amount: number) {
       if (nextView) return;

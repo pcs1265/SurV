@@ -23,6 +23,14 @@ export function mapPoint(element: HTMLElement, x: number, y: number): MapPoint {
   };
 }
 
+export function mapPinch(element: HTMLElement, touches: Iterable<MapPoint>) {
+  const [first, second] = touches;
+  return {
+    midpoint: mapPoint(element, (first.x + second.x) / 2, (first.y + second.y) / 2),
+    distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+  };
+}
+
 export function transformMap<T extends MapFraming>(
   camera: T, factor: number, from: MapPoint = { x: 0, y: 0 }, to = from,
 ): T {
