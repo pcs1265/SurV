@@ -201,10 +201,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.camera.quaternion.copy(camera.quaternion);
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
-      const starInFrame = star.update(light, camera, sky.camera);
-      const capture = starInFrame ? bloom : undefined;
+      const starBounds = star.update(light, camera, sky.camera);
+      const capture = bloom && starBounds ? bloom : undefined;
       star.setHdr(Boolean(capture));
-      capture?.begin(canvas.width, canvas.height);
+      if (bloom && starBounds) bloom.begin(canvas.width, canvas.height, starBounds);
       renderer.setClearColor(capture ? captureBackground : background, 1);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);

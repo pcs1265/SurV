@@ -1,6 +1,6 @@
 import {
   HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial,
-  Vector2, WebGLRenderer, WebGLRenderTarget,
+  Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 
 const fullscreenVertex = /* glsl */ `
@@ -11,6 +11,26 @@ const fullscreenVertex = /* glsl */ `
   }
 `;
 
+const kernelRadius = 8;
+
+function glareKernel() {
+  const taps: Vector3[] = [];
+  let sum = 0;
+  for (let y = -kernelRadius; y <= kernelRadius; y++) {
+    for (let x = -kernelRadius; x <= kernelRadius; x++) {
+      const radius = Math.hypot(x, y);
+      if (radius >= kernelRadius) continue;
+      const edge = Math.max(0, (radius - 5.5) / (kernelRadius - 5.5));
+      const fade = 1 - edge * edge * (3 - 2 * edge);
+      const weight = Math.exp(-radius * radius / 18) * fade;
+      taps.push(new Vector3(x, y, weight));
+      sum += weight;
+    }
+  }
+  for (const tap of taps) tap.z /= sum;
+  return taps;
+}
+
 export function createStellarBloom(renderer: WebGLRenderer) {
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array;
@@ -18,8 +38,7 @@ export function createStellarBloom(renderer: WebGLRenderer) {
   const sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && depthSamples.includes(samples)) ?? 0;
   const capture = new WebGLRenderTarget(1, 1, { type: HalfFloatType, resolveDepthBuffer: false });
   const highlights = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
-  const horizontal = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
-  const vertical = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
+  const glare = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
   const camera = new OrthographicCamera();
   const scene = new Scene();
   const geometry = new PlaneGeometry(2, 2);
@@ -46,41 +65,44 @@ export function createStellarBloom(renderer: WebGLRenderer) {
       }
     `,
   });
+  const kernel = glareKernel();
   const blur = new ShaderMaterial({
     uniforms: {
       source: { value: highlights.texture },
-      direction: { value: new Vector2() },
+      texelSize: { value: new Vector2() },
+      region: { value: new Vector4() },
+      kernel: { value: kernel },
     },
     depthTest: false,
     depthWrite: false,
     vertexShader: fullscreenVertex,
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
-      uniform vec2 direction;
+      uniform vec2 texelSize;
+      uniform vec4 region;
+      uniform vec3 kernel[${kernel.length}];
       varying vec2 screenUv;
 
-      vec3 sampleLight(float offset) {
-        vec2 uv = screenUv + direction * offset;
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
-        return texture2D(source, uv).rgb;
-      }
-
       void main() {
-        vec3 light = sampleLight(0.0);
-        float weights = 1.0;
-        for (int index = 1; index <= 7; index++) {
-          float offset = float(index);
-          float weight = exp(-offset * offset / 18.0);
-          light += (sampleLight(-offset) + sampleLight(offset)) * weight;
-          weights += weight * 2.0;
+        // Only convolve pixels the star's highlight can reach. Eclipse coverage comes from the HDR image.
+        if (any(greaterThan(abs(screenUv - region.xy), region.zw))) {
+          gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+          return;
         }
-        gl_FragColor = vec4(light / weights, 1.0);
+        vec3 light = vec3(0.0);
+        for (int index = 0; index < ${kernel.length}; index++) {
+          vec3 tap = kernel[index];
+          vec2 uv = screenUv + texelSize * tap.xy;
+          if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
+          light += texture2D(source, uv).rgb * tap.z;
+        }
+        gl_FragColor = vec4(light, 1.0);
       }
     `,
   });
   const composite = new ShaderMaterial({
     uniforms: {
-      source: { value: capture.texture }, glare: { value: vertical.texture },
+      source: { value: capture.texture }, glare: { value: glare.texture },
       pixelSize: { value: new Vector2() }, filterEdges: { value: false },
     },
     depthTest: false,
@@ -135,7 +157,7 @@ export function createStellarBloom(renderer: WebGLRenderer) {
   scene.add(quad);
 
   return {
-    begin(width: number, height: number) {
+    begin(width: number, height: number, starBounds: Vector4) {
       // Large buffers fall back to edge filtering to bound multisample memory use.
       capture.samples = width * height <= 2_000_000 ? sampleCount : 0;
       capture.setSize(width, height);
@@ -145,8 +167,11 @@ export function createStellarBloom(renderer: WebGLRenderer) {
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
       highlights.setSize(blurWidth, blurHeight);
-      horizontal.setSize(blurWidth, blurHeight);
-      vertical.setSize(blurWidth, blurHeight);
+      glare.setSize(blurWidth, blurHeight);
+      blur.uniforms.texelSize.value.set(1 / blurWidth, 1 / blurHeight);
+      const padding = kernelRadius + 2;
+      blur.uniforms.region.value.set(starBounds.x, starBounds.y,
+        starBounds.z + padding / blurWidth, starBounds.w + padding / blurHeight);
       renderer.setRenderTarget(capture);
     },
     present() {
@@ -156,14 +181,7 @@ export function createStellarBloom(renderer: WebGLRenderer) {
       renderer.render(scene, camera);
 
       quad.material = blur;
-      blur.uniforms.source.value = highlights.texture;
-      blur.uniforms.direction.value.set(1 / horizontal.width, 0);
-      renderer.setRenderTarget(horizontal);
-      renderer.render(scene, camera);
-
-      blur.uniforms.source.value = horizontal.texture;
-      blur.uniforms.direction.value.set(0, 1 / vertical.height);
-      renderer.setRenderTarget(vertical);
+      renderer.setRenderTarget(glare);
       renderer.render(scene, camera);
 
       quad.material = composite;
@@ -173,8 +191,7 @@ export function createStellarBloom(renderer: WebGLRenderer) {
     dispose() {
       capture.dispose();
       highlights.dispose();
-      horizontal.dispose();
-      vertical.dispose();
+      glare.dispose();
       geometry.dispose();
       extract.dispose();
       blur.dispose();

@@ -1,4 +1,4 @@
-import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from 'three';
+import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, Vector4 } from 'three';
 import type { SceneLight } from './space-scene';
 
 const skyDistance = 40;
@@ -54,17 +54,18 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
   const offset = new Vector3();
   const viewPosition = new Vector3();
   const skyOrigin = new Vector3();
+  const screenBounds = new Vector4();
 
   return {
     update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
-      if (!light || !disk.visible) return false;
+      if (!light || !disk.visible) return;
       position.set(...light.position);
       offset.subVectors(position, camera.position);
       const distance = offset.length();
       if (distance <= light.radius) {
         disk.visible = false;
-        return false;
+        return;
       }
 
       // The same sphere's angular radius sets the disk size in either pass.
@@ -84,11 +85,14 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
 
       const displayCamera = inWorld ? camera : skyCamera;
       viewPosition.copy(disk.position).applyMatrix4(displayCamera.matrixWorldInverse);
-      if (viewPosition.z >= 0) return false;
+      if (viewPosition.z >= 0) return;
       const projection = displayCamera.projectionMatrix;
-      const margin = disk.scale.x * Math.max(projection.elements[0], projection.elements[5]) / -viewPosition.z;
+      const scale = disk.scale.x / -viewPosition.z;
+      const radiusX = projection.elements[0] * scale;
+      const radiusY = projection.elements[5] * scale;
       viewPosition.applyMatrix4(projection);
-      return Math.abs(viewPosition.x) < 1 + margin && Math.abs(viewPosition.y) < 1 + margin;
+      if (Math.abs(viewPosition.x) >= 1 + radiusX || Math.abs(viewPosition.y) >= 1 + radiusY) return;
+      return screenBounds.set((viewPosition.x + 1) / 2, (viewPosition.y + 1) / 2, radiusX / 2, radiusY / 2);
     },
     setHdr(enabled: boolean) {
       material.uniforms.hdr.value = enabled;
