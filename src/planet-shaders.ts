@@ -166,7 +166,8 @@ export const surfaceShader = /* glsl */ `
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
-    gl_FragColor = vec4(displayColor(surface), 1.0);
+    // Opaque planets replace the stellar visibility mask as well as the scene color.
+    gl_FragColor = vec4(displayColor(surface), 0.0);
   }
 `;
 

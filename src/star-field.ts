@@ -1,4 +1,7 @@
-import { BufferGeometry, Float32BufferAttribute, PerspectiveCamera, Points, Scene, ShaderMaterial } from 'three';
+import {
+  BufferGeometry, CustomBlending, Float32BufferAttribute, OneFactor, OneMinusSrcAlphaFactor,
+  PerspectiveCamera, Points, Scene, ShaderMaterial, SrcAlphaFactor, ZeroFactor,
+} from 'three';
 
 const fieldOfView = 48;
 
@@ -47,6 +50,11 @@ export function createStarField() {
     `,
     transparent: true,
     depthWrite: false,
+    blending: CustomBlending,
+    blendSrc: SrcAlphaFactor,
+    blendDst: OneMinusSrcAlphaFactor,
+    blendSrcAlpha: ZeroFactor,
+    blendDstAlpha: OneFactor,
   });
   const stars = new Points(geometry, material);
   scene.add(stars);

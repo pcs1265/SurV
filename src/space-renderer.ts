@@ -1,6 +1,7 @@
 import {
-  Color, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera,
-  PerspectiveCamera, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer,
+  Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh,
+  OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
+  ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
 import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -64,6 +65,12 @@ function createPlanetMesh(geometry: SphereGeometry) {
     fragmentShader: atmosphereShader,
     transparent: true,
     depthWrite: false,
+    blending: CustomBlending,
+    blendSrc: SrcAlphaFactor,
+    blendDst: OneMinusSrcAlphaFactor,
+    // Atmospheric opacity attenuates the star mask without adding scattered light to it.
+    blendSrcAlpha: ZeroFactor,
+    blendDstAlpha: OneMinusSrcAlphaFactor,
   });
   const atmosphere = new Mesh(geometry, atmosphereMaterial);
   const group = new Group();
@@ -106,12 +113,12 @@ function createPlanetMesh(geometry: SphereGeometry) {
 }
 
 export function createSpaceRenderer(canvas: HTMLCanvasElement) {
-  const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  const renderer = new WebGLRenderer({ canvas, antialias: true, premultipliedAlpha: false, powerPreference: 'low-power' });
   renderer.autoClear = false;
   const background = new Color(0x080b17);
   const captureBackground = background.clone().convertLinearToSRGB();
   renderer.setClearColor(background, 1);
-  const bloom = renderer.extensions.has('EXT_color_buffer_float') ? createStellarBloom(renderer) : undefined;
+  const bloom = createStellarBloom(renderer);
   const scene = new Scene();
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
@@ -202,22 +209,20 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
       const starBounds = star.update(light, camera, sky.camera);
-      const capture = bloom && starBounds ? bloom : undefined;
-      star.setHdr(Boolean(capture));
-      if (bloom && starBounds) bloom.begin(canvas.width, canvas.height, starBounds);
-      renderer.setClearColor(capture ? captureBackground : background, 1);
+      if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
+      renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);
       renderer.clearDepth();
       renderer.render(scene, camera);
-      capture?.present();
+      if (starBounds) bloom.present();
     },
     dispose() {
       for (const body of bodies.values()) body.dispose();
       for (const texture of textures.values()) texture.dispose();
       geometry.dispose();
       star.dispose();
-      bloom?.dispose();
+      bloom.dispose();
       sky.dispose();
       renderer.dispose();
     },

@@ -2,16 +2,13 @@ import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, 
 import type { SceneLight } from './space-scene';
 
 const skyDistance = 40;
-const haloRadius = 4;
+const diskOverscan = 2;
 
 export function createEmissiveStar(world: Scene, sky: Scene) {
   const geometry = new PlaneGeometry(2, 2);
-  const color = new Vector3();
+  const emission = new Vector3();
   const material = new ShaderMaterial({
-    uniforms: {
-      emission: { value: color }, haloRadius: { value: haloRadius },
-      radiance: { value: 1 }, hdr: { value: false },
-    },
+    uniforms: { emission: { value: emission } },
     vertexShader: /* glsl */ `
       varying vec2 diskPoint;
       void main() {
@@ -21,29 +18,14 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 emission;
-      uniform float haloRadius;
-      uniform float radiance;
-      uniform bool hdr;
       varying vec2 diskPoint;
       void main() {
-        float radius = length(diskPoint) * haloRadius;
+        float radius = length(diskPoint) * ${diskOverscan.toFixed(1)};
         float edge = max(fwidth(radius) * 0.72, 0.0001);
         float disk = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
         float cosine = sqrt(max(0.0, 1.0 - radius * radius));
-        vec3 surfaceRadiance = emission * radiance * (0.55 + 0.45 * cosine);
-        if (hdr) {
-          // Keep the saturated core from clipping partially covered edge pixels to white.
-          vec3 edgeColor = min(surfaceRadiance, vec3(1.0));
-          gl_FragColor = vec4(mix(edgeColor, surfaceRadiance, smoothstep(0.72, 0.98, disk)), disk);
-          return;
-        }
-
-        vec3 surface = pow(min(surfaceRadiance, vec3(1.0)), vec3(1.0 / 2.2));
-        float bloom = 0.43 * exp(-1.25 * max(0.0, radius - 1.0))
-          * (1.0 - smoothstep(3.1, haloRadius, radius));
-        vec3 glow = pow(min(emission * radiance, vec3(1.0)), vec3(1.0 / 2.2));
-        float alpha = disk + bloom * (1.0 - disk);
-        gl_FragColor = vec4((surface * disk + glow * bloom * (1.0 - disk)) / max(alpha, 0.0001), alpha);
+        vec3 surface = pow(min(emission * (0.55 + 0.45 * cosine), vec3(1.0)), vec3(1.0 / 2.2));
+        gl_FragColor = vec4(surface, disk);
       }
     `,
     transparent: true,
@@ -57,6 +39,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
   const screenBounds = new Vector4();
 
   return {
+    emission,
     update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
@@ -76,12 +59,12 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       if (disk.parent !== scene) scene.add(disk);
       disk.renderOrder = inWorld ? 0 : 1;
       disk.position.copy(inWorld ? position : offset.setLength(skyDistance));
-      disk.scale.setScalar(angularScale * (inWorld ? distance : skyDistance) * haloRadius);
+      disk.scale.setScalar(angularScale * (inWorld ? distance : skyDistance) * diskOverscan);
       disk.lookAt(inWorld ? camera.position : skyOrigin);
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      material.uniforms.radiance.value = 1.9 * Math.log1p(light.irradiance / (light.radius * light.radius));
-      color.set(...light.color).clampScalar(0, 1);
+      const radiance = 1.9 * Math.log1p(light.irradiance / (light.radius * light.radius));
+      emission.set(...light.color).clampScalar(0, 1).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;
       viewPosition.copy(disk.position).applyMatrix4(displayCamera.matrixWorldInverse);
@@ -93,9 +76,6 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       viewPosition.applyMatrix4(projection);
       if (Math.abs(viewPosition.x) >= 1 + radiusX || Math.abs(viewPosition.y) >= 1 + radiusY) return;
       return screenBounds.set((viewPosition.x + 1) / 2, (viewPosition.y + 1) / 2, radiusX / 2, radiusY / 2);
-    },
-    setHdr(enabled: boolean) {
-      material.uniforms.hdr.value = enabled;
     },
     dispose() {
       disk.removeFromParent();

@@ -1,5 +1,5 @@
 import {
-  HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial,
+  HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, UnsignedByteType,
   Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 
@@ -33,12 +33,15 @@ function glareKernel() {
 
 export function createStellarBloom(renderer: WebGLRenderer) {
   const gl = renderer.getContext() as WebGL2RenderingContext;
-  const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array;
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float');
+  const type = halfFloat ? HalfFloatType : UnsignedByteType;
+  const colorFormat = halfFloat ? gl.RGBA16F : gl.RGBA8;
+  const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, colorFormat, gl.SAMPLES) as Int32Array;
   const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array;
   const sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && depthSamples.includes(samples)) ?? 0;
-  const capture = new WebGLRenderTarget(1, 1, { type: HalfFloatType, resolveDepthBuffer: false });
-  const highlights = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
-  const glare = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
+  const capture = new WebGLRenderTarget(1, 1, { type, resolveDepthBuffer: false });
+  const highlights = new WebGLRenderTarget(1, 1, { type, depthBuffer: false });
+  const glare = new WebGLRenderTarget(1, 1, { type, depthBuffer: false });
   const camera = new OrthographicCamera();
   const scene = new Scene();
   const geometry = new PlaneGeometry(2, 2);
@@ -53,15 +56,14 @@ export function createStellarBloom(renderer: WebGLRenderer) {
       varying vec2 screenUv;
 
       void main() {
-        vec3 light = vec3(0.0);
+        float visible = 0.0;
         for (int y = 0; y < 4; y++) {
           for (int x = 0; x < 4; x++) {
             vec2 offset = (vec2(float(x), float(y)) - 1.5) * 0.25;
-            vec3 sourceColor = texture2D(source, screenUv + footprint * offset).rgb;
-            light += max(sourceColor - 1.0, vec3(0.0));
+            visible += texture2D(source, screenUv + footprint * offset).a;
           }
         }
-        gl_FragColor = vec4(light / 16.0, 1.0);
+        gl_FragColor = vec4(sqrt(visible / 16.0), 0.0, 0.0, 1.0);
       }
     `,
   });
@@ -84,25 +86,28 @@ export function createStellarBloom(renderer: WebGLRenderer) {
       varying vec2 screenUv;
 
       void main() {
-        // Only convolve pixels the star's highlight can reach. Eclipse coverage comes from the HDR image.
+        // Limit work to pixels that the depth-tested stellar visibility mask can reach.
         if (any(greaterThan(abs(screenUv - region.xy), region.zw))) {
           gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
           return;
         }
-        vec3 light = vec3(0.0);
+        float light = 0.0;
         for (int index = 0; index < ${kernel.length}; index++) {
           vec3 tap = kernel[index];
           vec2 uv = screenUv + texelSize * tap.xy;
           if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
-          light += texture2D(source, uv).rgb * tap.z;
+          float coverage = texture2D(source, uv).r;
+          light += coverage * coverage * tap.z;
         }
-        gl_FragColor = vec4(light, 1.0);
+        // Square-root encoding preserves faint glare on 8-bit render targets.
+        gl_FragColor = vec4(sqrt(light), 0.0, 0.0, 1.0);
       }
     `,
   });
   const composite = new ShaderMaterial({
     uniforms: {
       source: { value: capture.texture }, glare: { value: glare.texture },
+      emission: { value: new Vector3() },
       pixelSize: { value: new Vector2() }, filterEdges: { value: false },
     },
     depthTest: false,
@@ -111,6 +116,7 @@ export function createStellarBloom(renderer: WebGLRenderer) {
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
       uniform sampler2D glare;
+      uniform vec3 emission;
       uniform vec2 pixelSize;
       uniform bool filterEdges;
       varying vec2 screenUv;
@@ -145,7 +151,8 @@ export function createStellarBloom(renderer: WebGLRenderer) {
         vec3 display = displayAt(screenUv);
         if (filterEdges) display = smoothEdge(display);
         vec3 base = mix(display / 12.92, pow((display + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), display));
-        vec3 spill = 1.0 - exp(-texture2D(glare, screenUv).rgb * 0.15);
+        float coverage = texture2D(glare, screenUv).r;
+        vec3 spill = 1.0 - exp(-emission * coverage * coverage * 0.12);
         vec3 light = base + (1.0 - base) * spill;
         vec3 outputColor = mix(light * 12.92, 1.055 * pow(light, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), light));
         gl_FragColor = vec4(outputColor, 1.0);
@@ -157,12 +164,13 @@ export function createStellarBloom(renderer: WebGLRenderer) {
   scene.add(quad);
 
   return {
-    begin(width: number, height: number, starBounds: Vector4) {
+    begin(width: number, height: number, starBounds: Vector4, emission: Vector3) {
       // Large buffers fall back to edge filtering to bound multisample memory use.
       capture.samples = width * height <= 2_000_000 ? sampleCount : 0;
       capture.setSize(width, height);
       composite.uniforms.pixelSize.value.set(1 / width, 1 / height);
       composite.uniforms.filterEdges.value = capture.samples < 2;
+      composite.uniforms.emission.value.copy(emission);
       const downsample = 4 * renderer.getPixelRatio();
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
