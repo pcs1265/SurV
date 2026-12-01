@@ -1,4 +1,4 @@
-import { createSpaceRenderer } from './space-renderer';
+import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
@@ -77,6 +77,7 @@ function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly Body
 }
 
 export function mountViewport(
+  renderer: SpaceRenderer,
   canvas: HTMLCanvasElement,
   input: HTMLDivElement,
   system: StarSystem,
@@ -87,7 +88,6 @@ export function mountViewport(
   onBlackHolePose: (pose: BlackHolePose) => void,
 ) {
   const stage = input.parentElement!;
-  const renderer = createSpaceRenderer(canvas);
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>();
@@ -142,11 +142,11 @@ export function mountViewport(
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
   let active = true;
   let playing = false;
+  let travelling = false;
   let contextLost = false;
   let previousTime: number | undefined;
   let previousFrame: number | undefined;
   let elapsedHours = 0;
-  let frame = 0;
   let layoutDirty = true;
   let center: readonly [number, number] = [.5, .5];
   let focalLength = 1;
@@ -158,7 +158,7 @@ export function mountViewport(
   let mapOpacity = 0;
   let lastProjection = initialMapFraming;
 
-  renderer.setScene({
+  renderer.setSystem(system, {
     planets: catalog.map(planet => ({
       id: planet.id, appearance: planetAppearance(planet), position: planet.positionAt(0),
       radius: planet.radius, spin: { ...planet.spin, referencePlane: planet.orbit },
@@ -173,7 +173,6 @@ export function mountViewport(
     const anchor = stage.getBoundingClientRect();
     const width = Math.max(1, viewport.width);
     const height = Math.max(1, viewport.height);
-    renderer.resize(width, height);
     const screenRadius = Math.max(1, Math.min(anchor.width * .76, anchor.height * .79) / 2);
     focalLength = height / (2 * Math.tan(verticalFov * Math.PI / 360));
     focalLengthToScreenRadius = focalLength / screenRadius;
@@ -188,12 +187,11 @@ export function mountViewport(
   }
 
   function invalidate() {
-    if (active && currentView && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
+    if (active && currentView && !contextLost && !document.hidden) renderer.requestSystemUpdate(draw);
   }
 
   function suspend() {
-    cancelAnimationFrame(frame);
-    frame = 0;
+    renderer.cancelSystemUpdate(draw);
     previousTime = undefined;
     previousFrame = undefined;
   }
@@ -328,7 +326,6 @@ export function mountViewport(
   }
 
   function draw(timestamp: number) {
-    frame = 0;
     if (!currentView) return;
     if (playing && previousTime !== undefined) {
       // Keep short-period planets from leaping forward after a stalled render.
@@ -394,7 +391,7 @@ export function mountViewport(
     ] as const;
     const fov = 2 * Math.atan(Math.tan(verticalFov * Math.PI / 360) / projection.zoom) * 180 / Math.PI;
     renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
-    renderer.draw({ projection: 'perspective', verticalFov: fov, center: screenCenter, ...pose }, elapsedHours);
+    renderer.setCamera({ projection: 'perspective', verticalFov: fov, center: screenCenter, ...pose }, elapsedHours);
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours), focalLength * projection.zoom);
@@ -497,7 +494,7 @@ export function mountViewport(
   }
 
   stage.addEventListener('wheel', event => {
-    if (nextView || pointers.size || event.ctrlKey || !event.deltaY || contextLost) return;
+    if (travelling || nextView || pointers.size || event.ctrlKey || !event.deltaY || contextLost) return;
     const factor = mapWheelFactor(event, layout.stageHeight);
     if (isMap()) {
       event.preventDefault();
@@ -516,7 +513,7 @@ export function mountViewport(
   }, { signal });
 
   stage.addEventListener('pointerdown', event => {
-    if (nextView || !currentView || contextLost || pointers.size >= 2 || (event.button !== 0 && !(isMap() && event.button === 2))) return;
+    if (travelling || nextView || !currentView || contextLost || pointers.size >= 2 || (event.button !== 0 && !(isMap() && event.button === 2))) return;
     const existing = pointers.values().next().value;
     if (existing && (event.pointerType !== 'touch' || existing.type !== 'touch')) return;
     const marker = (event.target as HTMLElement).closest('.marker-label, .marker-dot');
@@ -581,7 +578,7 @@ export function mountViewport(
   stage.addEventListener('lostpointercapture', releasePointer, { signal });
 
   input.addEventListener('keydown', event => {
-    if (nextView || pointers.size || event.ctrlKey || event.metaKey) return;
+    if (travelling || nextView || pointers.size || event.ctrlKey || event.metaKey) return;
     const map = isMap();
     const pan = map && event.shiftKey;
     const direction = arrowPan(event.key, pan ? undefined : orbitStep);
@@ -673,6 +670,10 @@ export function mountViewport(
         finishFlight();
       }
     },
+    setTravelling(next: boolean) {
+      travelling = next;
+      if (travelling) clearPointers();
+    },
     setPlaying(next: boolean) {
       if (playing === next) return;
       playing = next;
@@ -698,7 +699,6 @@ export function mountViewport(
       clearPointers();
       observer.disconnect();
       suspend();
-      renderer.dispose();
     },
   };
 }

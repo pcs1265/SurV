@@ -1,48 +1,32 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { distanceFromOrion, galaxyRadius, seededRandom, spiralPosition, systems, type StarSystem } from './galaxy';
+import { distanceFromOrion, galaxyRadius, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
 import { BlackHolePreview } from './BlackHolePreview';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
-import type { Vec3 } from './space-scene';
-import type { createGalaxyRenderer } from './galaxy-renderer';
+import { backgroundStars, dust, galaxyProjection } from './galaxy-visuals';
+import type { SpaceRenderer } from './space-renderer';
 import { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera = { longitude: .24, latitude: Math.PI / 2 - .69, ...initialMapFraming };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const random = seededRandom(7052031);
-const dust = Array.from({ length: 6400 }, (_, index) => {
-  const central = index < 1250;
-  const radius = central ? 14500 * random() ** 2.35 : galaxyRadius * Math.sqrt(random());
-  const breadth = (random() + random() + random() - 1.5) * (central ? 5 : .57);
-  const height = (random() + random() - 1) * (central ? Math.min(4400, 900 + radius * .43) : 1700);
-  const position = spiralPosition(radius, index % 4, breadth, height);
-  const size = .42 + random() ** 3 * 1.65;
-  const tone = random();
-  return { position, size, tone, central };
-});
-const backgroundStars = Array.from({ length: 340 }, () => ({
-  x: random(), y: random(), size: .3 + random() ** 3 * 1.15, opacity: .12 + random() * .34,
-}));
-
 function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
   const temperature = system.star.temperatureK;
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, selected, onSelect }: {
+export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: {
   active: boolean;
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
+  renderer?: SpaceRenderer;
+  travelling: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const hdrCanvas = useRef<HTMLCanvasElement>(null);
-  const renderer = useRef<ReturnType<typeof createGalaxyRenderer>>(null);
   const fallback = useRef<ReturnType<typeof createGalaxyFallback>>(undefined);
-  const [hdrReady, setHdrReady] = useState(false);
   const field = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
@@ -79,7 +63,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
       setBounds({ width: Math.max(1, width), height: Math.max(1, height) });
     };
     const wheel = (event: WheelEvent) => {
-      if (pointers.current.size || event.ctrlKey || !event.deltaY) return;
+      if (element.inert || pointers.current.size || event.ctrlKey || !event.deltaY) return;
       event.preventDefault();
       const anchor = mapPoint(element, event.clientX, event.clientY);
       const factor = mapWheelFactor(event, element.clientHeight);
@@ -105,52 +89,22 @@ export function GalaxyMap({ active, selected, onSelect }: {
 
   const { width, height } = bounds;
   const scale = Math.min(width * .9, height * 1.23) / (2 * galaxyRadius) * camera.zoom;
-  const cosLongitude = Math.cos(camera.longitude), sinLongitude = Math.sin(camera.longitude);
-  const cosLatitude = Math.cos(camera.latitude), sinLatitude = Math.sin(camera.latitude);
-  function project([x, y, z]: Vec3) {
-    const across = x * cosLongitude + z * sinLongitude;
-    const depth = -x * sinLongitude + z * cosLongitude;
-    return {
-      x: (.5 + camera.panX) * width + across * scale,
-      y: (.5 + camera.panY) * height + (depth * sinLatitude - y * cosLatitude) * scale,
-    };
-  }
+  const x = (.5 + camera.panX) * width;
+  const y = (.5 + camera.panY) * height;
+  const { longitude, latitude } = camera;
+  const project = galaxyProjection({ width, height, scale, x, y, longitude, latitude });
 
   useEffect(() => {
-    const target = hdrCanvas.current;
-    if (!target) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    target.addEventListener('webglcontextlost', event => {
-      event.preventDefault();
-      setHdrReady(false);
-    }, { signal });
-    target.addEventListener('webglcontextrestored', () => setHdrReady(true), { signal });
-    void import('./galaxy-renderer').then(({ createGalaxyRenderer }) => {
-      if (signal.aborted) return;
-      renderer.current = createGalaxyRenderer(target, dust, backgroundStars);
-      setHdrReady(true);
-    }).catch(error => {
-      if (!signal.aborted) console.warn('Galaxy renderer is unavailable', error);
-    });
-    return () => {
-      controller.abort();
-      renderer.current?.dispose();
-      renderer.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    const core = project([0, 0, 0]);
-    if (hdrReady && renderer.current) {
-      renderer.current.draw(width, height, scale, core.x, core.y, camera.longitude, camera.latitude);
+    if (renderer) fallback.current = undefined;
+    if (!active || width <= 1 || height <= 1) return;
+    if (renderer) {
+      renderer.setGalaxy({ width, height, scale, x, y, longitude, latitude });
       return;
     }
     const target = canvas.current;
     if (!target) return;
     fallback.current ??= createGalaxyFallback(target, dust, backgroundStars);
-    fallback.current?.draw(width, height, scale, Math.max(.18, Math.abs(sinLatitude)), core, project);
+    fallback.current?.draw(width, height, scale, Math.max(.18, Math.abs(Math.sin(latitude))), { x, y }, project);
   });
 
   function rotate(longitude: number, latitude: number) {
@@ -237,14 +191,13 @@ export function GalaxyMap({ active, selected, onSelect }: {
           <p>{systems.length}개 관측 대상</p>
         </div>
         <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
-          role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
+          inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
           onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
           onLostPointerCapture={event => {
             if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
           }}>
-          <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" hidden={hdrReady} />
-          <canvas ref={hdrCanvas} className="galaxy-canvas" aria-hidden="true" hidden={!hdrReady} />
-          <div className="galaxy-markers">
+          {!renderer && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
+          <div className="galaxy-markers" hidden={travelling}>
             {systems.map(system => {
               const point = project(system.position);
               if (point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
@@ -259,14 +212,14 @@ export function GalaxyMap({ active, selected, onSelect }: {
               );
             })}
           </div>
-          <div className="galaxy-scale" aria-hidden="true">
+          <div className="galaxy-scale" aria-hidden="true" hidden={travelling}>
             <span style={{ width: scaleDistance * scale }} />
             {number.format(scaleDistance)} 광년
           </div>
         </div>
         <div className="galaxy-tools">
           <p id="galaxy-help"><MapGestureHelp /></p>
-          <div className="controls" role="group" aria-label="은하 지도 조작">
+          <div className="controls" inert={travelling} role="group" aria-label="은하 지도 조작">
             <button type="button" aria-label="은하 지도 축소" disabled={camera.zoom <= mapMinZoom} onClick={() => zoom(1 / 1.2)}>−</button>
             <button type="button" aria-label="은하 지도 확대" disabled={camera.zoom >= mapMaxZoom} onClick={() => zoom(1.2)}>+</button>
             <button type="button" aria-label="은하 지도 초기화" onClick={() => setCamera(initialCamera)}>

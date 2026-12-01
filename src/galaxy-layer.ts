@@ -1,26 +1,22 @@
 import {
-  BufferGeometry, Camera, CustomBlending, Float32BufferAttribute, Mesh, OneFactor, PlaneGeometry,
+  BufferGeometry, Camera, CustomBlending, Float32BufferAttribute, Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry,
   Points, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, WebGLRenderer, ZeroFactor,
 } from 'three';
-import { createHdrPipeline } from './hdr-pipeline';
-import type { Vec3 } from './space-scene';
+import { backgroundStars, dust, type GalaxyFrame } from './galaxy-visuals';
 
-export function createGalaxyRenderer(
-  canvas: HTMLCanvasElement,
-  dust: readonly { position: Vec3; size: number; tone: number; central: boolean }[],
-  backgroundStars: readonly { x: number; y: number; size: number; opacity: number }[],
-) {
-  const renderer = new WebGLRenderer({ canvas, alpha: false, antialias: false, powerPreference: 'low-power' });
-  renderer.autoClear = false;
-  const hdr = createHdrPipeline(renderer, false);
+export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }) {
   const camera = new Camera();
   const scene = new Scene();
   const size = { value: new Vector2() };
+  const fieldSize = { value: new Vector2() };
   const pivot = { value: new Vector2() };
   const mapScale = { value: 1 };
   const longitude = { value: new Vector2() };
   const latitude = { value: new Vector2() };
   const pixelRatio = { value: 1 };
+  const opacity = { value: 1 };
+  const focus = { value: new Vector2() };
+  const focusLight = { value: 0 };
   const positions: number[] = [];
   const styles: number[] = [];
   for (const star of backgroundStars) {
@@ -35,7 +31,7 @@ export function createGalaxyRenderer(
   pointsGeometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
   pointsGeometry.setAttribute('style', new Float32BufferAttribute(styles, 3));
   const pointsMaterial = new ShaderMaterial({
-    uniforms: { size, pivot, mapScale, longitude, latitude, pixelRatio, radianceScale: hdr.radianceScale },
+    uniforms: { size, fieldSize, pivot, mapScale, longitude, latitude, pixelRatio, opacity, radianceScale },
     depthTest: false,
     depthWrite: false,
     transparent: true,
@@ -47,6 +43,7 @@ export function createGalaxyRenderer(
     vertexShader: /* glsl */ `
       attribute vec3 style;
       uniform vec2 size;
+      uniform vec2 fieldSize;
       uniform vec2 pivot;
       uniform float mapScale;
       uniform vec2 longitude;
@@ -55,7 +52,7 @@ export function createGalaxyRenderer(
       varying vec3 pointStyle;
 
       void main() {
-        vec2 pixel = position.xy * size;
+        vec2 pixel = position.xy * fieldSize;
         if (style.z > 0.5) {
           float across = dot(position.xz, longitude);
           float depth = dot(position.xz, vec2(-longitude.y, longitude.x));
@@ -69,6 +66,7 @@ export function createGalaxyRenderer(
     `,
     fragmentShader: /* glsl */ `
       uniform float radianceScale;
+      uniform float opacity;
       varying vec3 pointStyle;
 
       void main() {
@@ -85,7 +83,7 @@ export function createGalaxyRenderer(
           color = vec3(1.0, 0.74, 0.48);
           light = 0.13 + tone * 0.56 + 1.9 * smoothstep(0.975, 1.0, tone);
         }
-        gl_FragColor = vec4(color * light * radianceScale, falloff);
+        gl_FragColor = vec4(color * light * radianceScale, falloff * opacity);
       }
     `,
   });
@@ -95,9 +93,16 @@ export function createGalaxyRenderer(
 
   const backgroundGeometry = new PlaneGeometry(2, 2);
   const backgroundMaterial = new ShaderMaterial({
-    uniforms: { size, pivot, mapScale, latitude, radianceScale: hdr.radianceScale },
+    uniforms: { size, pivot, mapScale, latitude, radianceScale, opacity, focus, focusLight },
     depthTest: false,
     depthWrite: false,
+    blending: CustomBlending,
+    transparent: true,
+    blendSrc: SrcAlphaFactor,
+    blendDst: OneMinusSrcAlphaFactor,
+    // Fade local stellar coverage with its radiance before extracting bloom.
+    blendSrcAlpha: ZeroFactor,
+    blendDstAlpha: OneMinusSrcAlphaFactor,
     vertexShader: /* glsl */ `
       varying vec2 point;
       void main() {
@@ -111,6 +116,9 @@ export function createGalaxyRenderer(
       uniform float mapScale;
       uniform vec2 latitude;
       uniform float radianceScale;
+      uniform float opacity;
+      uniform vec2 focus;
+      uniform float focusLight;
       varying vec2 point;
 
       void main() {
@@ -120,38 +128,36 @@ export function createGalaxyRenderer(
         vec3 light = vec3(0.0028, 0.0037, 0.011);
         light += vec3(0.018, 0.025, 0.058) * exp(-radius * radius * 3.8);
         light += vec3(0.135, 0.075, 0.032) * exp(-radius * 5.9);
-        gl_FragColor = vec4(light * radianceScale, 0.0);
+        vec2 starOffset = (point * size - focus) / (1.0 + focusLight * 9.0);
+        light += vec3(1.0, 0.77, 0.56) * focusLight * exp(-dot(starOffset, starOffset));
+        gl_FragColor = vec4(light * radianceScale, opacity);
       }
     `,
   });
   const background = new Mesh(backgroundGeometry, backgroundMaterial);
   background.frustumCulled = false;
+  background.renderOrder = -1;
   scene.add(background);
 
   return {
-    draw(width: number, height: number, scale: number, x: number, y: number, heading: number, tilt: number) {
-      const density = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1_450_000 / (width * height)));
-      if (size.value.x !== width || size.value.y !== height || pixelRatio.value !== density) {
-        renderer.setPixelRatio(density);
-        renderer.setSize(width, height, false);
-      }
+    draw(width: number, height: number, density: number, frame: GalaxyFrame, alpha: number, starX: number, starY: number, starLight: number) {
       size.value.set(width, height);
-      pivot.value.set(x, y);
-      longitude.value.set(Math.cos(heading), Math.sin(heading));
-      latitude.value.set(Math.cos(tilt), Math.sin(tilt));
+      fieldSize.value.set(frame.width, frame.height);
+      pivot.value.set(frame.x, frame.y);
+      longitude.value.set(Math.cos(frame.longitude), Math.sin(frame.longitude));
+      latitude.value.set(Math.cos(frame.latitude), Math.sin(frame.latitude));
       pixelRatio.value = density;
-      mapScale.value = scale;
-      hdr.begin(canvas.width, canvas.height);
+      opacity.value = alpha;
+      focus.value.set(starX, starY);
+      focusLight.value = starLight;
+      mapScale.value = frame.scale;
       renderer.render(scene, camera);
-      hdr.present();
     },
     dispose() {
-      hdr.dispose();
       pointsGeometry.dispose();
       pointsMaterial.dispose();
       backgroundGeometry.dispose();
       backgroundMaterial.dispose();
-      renderer.dispose();
     },
   };
 }
