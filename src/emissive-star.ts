@@ -104,7 +104,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
 
   return {
     emission,
-    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
+    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number, minimumRadius: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
       position.set(...light.position);
@@ -115,10 +115,15 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
         return;
       }
 
-      // The same sphere's angular radius sets the disk size in either pass.
-      const angularScale = light.radius / Math.sqrt(distance * distance - light.radius * light.radius);
       const depth = -viewPosition.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
       const inWorld = camera instanceof PerspectiveCamera && depth >= camera.near && depth <= camera.far;
+      const displayCamera = inWorld ? camera : skyCamera;
+      const projection = displayCamera.projectionMatrix;
+      // Keep the star visible at map scale. Only its display disk is enlarged.
+      const angularScale = Math.max(
+        light.radius / Math.sqrt(distance * distance - light.radius * light.radius),
+        2 * minimumRadius / projection.elements[5],
+      );
       const scene = inWorld ? world : sky;
       if (disk.parent !== scene) scene.add(disk);
       disk.renderOrder = inWorld ? 0 : 1;
@@ -137,10 +142,8 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       const radiance = 1.9 * Math.log1p(exposure * light.irradiance / (light.radius * light.radius));
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
-      const displayCamera = inWorld ? camera : skyCamera;
       viewPosition.copy(disk.position).applyMatrix4(displayCamera.matrixWorldInverse);
       if (viewPosition.z >= 0) return;
-      const projection = displayCamera.projectionMatrix;
       const scale = disk.scale.x / -viewPosition.z;
       const radiusX = projection.elements[0] * scale;
       const radiusY = projection.elements[5] * scale;

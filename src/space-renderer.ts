@@ -218,9 +218,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     setPlanetPosition(id: string, position: Vec3) {
       bodies.get(id)?.group.position.set(...position);
     },
-    showOrbits(selectedId?: string) {
-      orbitGroup.visible = selectedId !== undefined;
-      if (selectedId === undefined) return;
+    showOrbits(selectedId: string, opacity: number) {
+      orbitGroup.visible = opacity > 0;
+      if (!orbitGroup.visible) return;
+      orbitMaterial.opacity = .55 * opacity;
+      selectedOrbitMaterial.opacity = .75 * opacity;
       for (const [planetId, line] of orbits) {
         line.material = planetId === selectedId ? selectedOrbitMaterial : orbitMaterial;
       }
@@ -231,7 +233,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       projected.applyMatrix4(activeCamera.projectionMatrix);
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
     },
-    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light) {
+    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light, minimumStarRadius = 0) {
       const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
       activeCamera = camera;
       camera.near = view.near;
@@ -258,7 +260,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
       const exposure = view.exposure ?? 1;
-      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure);
+      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure, minimumStarRadius / Math.max(1, height));
       captureStellarCoverage.value = Boolean(starBounds);
       if (frameLight) {
         for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);

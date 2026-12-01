@@ -70,7 +70,8 @@ h1, h2, h3, p { margin: 0; }
 .viewer-heading .breadcrumbs { grid-column: 1 / -1; }
 .planet-code { color: var(--accent); font: 700 .8125rem/1.5 var(--mono); letter-spacing: .1em; }
 .viewer-heading h1 { font-weight: 850; font-size: clamp(1.85rem, 5vw, 3.4rem); line-height: 1.12; letter-spacing: -.055em; }
-.viewer-heading p { color: var(--muted); font-size: .9375rem; margin-top: 4px; }
+.viewer-kicker { min-height: 1.3125rem; }
+.viewer-heading p { min-height: 1.40625rem; color: var(--muted); font-size: .9375rem; margin-top: 4px; }
 .details-link {
   display: inline-grid; place-items: center; min-height: 44px;
   padding-inline: 14px; border: 1px solid var(--line); border-radius: 9px;
@@ -84,11 +85,12 @@ h1, h2, h3, p { margin: 0; }
 .sky-marker::before {
   content: ''; position: absolute; left: 0; top: 0; width: 5px; height: 5px;
   border: 1px solid currentColor; border-radius: 50%; transform: translate(-50%, -50%);
+  opacity: calc(1 - var(--map-opacity, 0));
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }
 .marker-label {
-  position: absolute; left: 8px; top: 0; transform: translateY(-50%);
+  position: absolute; left: 13px; top: 0; transform: translateY(-50%);
   color: inherit; background: #0e1427ed; border: 1px solid #6f82b64f; border-radius: 6px;
   min-height: 24px; padding: 2px 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;
   animation: marker-in 140ms ease-out both;
@@ -100,23 +102,17 @@ h1, h2, h3, p { margin: 0; }
 }
 button.marker-label { pointer-events: auto; }
 .marker-label:hover { border-color: currentColor; }
-.marker-left .marker-label { left: auto; right: 8px; }
-.map-markers .sky-marker:has(.map-planet)::before { display: none; }
-.map-markers .sky-marker:has(.marker-star)::before {
-  width: 8px; height: 8px; border: 0; background: #fff2d0;
-  box-shadow: 0 0 5px 2px #ffd184b0, 0 0 12px 4px #e3874780;
-}
+.marker-left .marker-label { left: auto; right: 13px; }
 .map-planet {
   position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
   filter: drop-shadow(0 0 4px #a3baf17a);
+  opacity: var(--map-opacity, 0);
 }
-.map-markers .marker-label { left: 13px; }
-.map-markers .marker-left .marker-label { left: auto; right: 13px; }
-.map-markers .marker-star::before {
+.marker-star::before {
   content: ''; position: absolute; top: 50%; left: -13px;
   width: 20px; height: 20px; transform: translate(-50%, -50%);
 }
-.map-markers .marker-left .marker-star::before { left: auto; right: -13px; transform: translate(50%, -50%); }
+.marker-left .marker-star::before { left: auto; right: -13px; transform: translate(50%, -50%); }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
 .planet-fallback img { width: min(48vw, 168px); }
 .star-preview {

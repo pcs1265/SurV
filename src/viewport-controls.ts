@@ -2,13 +2,14 @@ import { createSpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, planetAppearance, planets, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star } from './stellar-system';
-import { approach, nearestAngle } from './camera-motion';
-import { createCameraFlight, type FlightPose } from './camera-flight';
+import { approach, nearestAngle, smoothStep } from './camera-motion';
+import { createCameraFlight, createCenteredFlight, type FlightPose } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, zoom: 1 };
 const defaultMapView = { longitude: .36, latitude: .73, zoom: 1 };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
+const mapStarRadius = 4;
 const systemRadius = Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
 
 interface BodyLocation {
@@ -25,6 +26,7 @@ export interface SkyMarker {
   y: number;
   distanceAu: number;
   selected: boolean;
+  opacity: number;
 }
 
 export type ObservationView =
@@ -65,6 +67,7 @@ export function mountViewport(
   canvas: HTMLCanvasElement,
   input: HTMLDivElement,
   onZoom: (zoom: number) => void,
+  onMapOpacity: (opacity: number) => void,
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
   onFlightChange: (view: ObservationView | null) => void,
@@ -105,6 +108,8 @@ export function mountViewport(
     origin?: { body: ObservationTarget; center: Vec3 };
     elapsed: number;
     duration: number;
+    mapOpacity: number;
+    starRadius: number;
   } | undefined;
   let lastPose: FlightPose | undefined;
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
@@ -121,6 +126,8 @@ export function mountViewport(
   let overviewDistance = systemRadius * 10;
   let layout = { width: 1, height: 1, left: 0, top: 0, stageWidth: 1, stageHeight: 1 };
   let lastMarkers: SkyMarker[] | undefined;
+  let mapOpacity = 0;
+  let starRadius = 0;
 
   renderer.setScene({
     planets: catalog.map(planet => ({
@@ -240,9 +247,12 @@ export function mountViewport(
         end.position[1] - lastPose.position[1],
         end.position[2] - lastPose.position[2],
       );
+      const centered = currentView?.body === centralStar && nextView.body === centralStar
+        && lastPose.target.every((coordinate, axis) => coordinate === light.position[axis]);
       flight = {
-        sample: createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map'),
-        origin: lastAnchor, elapsed: 0,
+        sample: centered ? createCenteredFlight(lastPose, end)
+          : createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map'),
+        origin: lastAnchor, elapsed: 0, mapOpacity, starRadius,
         duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
       };
     } else {
@@ -269,9 +279,9 @@ export function mountViewport(
       elapsedHours += (timestamp - previousTime) * simulatedHoursPerSecond / 1000;
     }
     previousTime = playing ? timestamp : undefined;
-    const delta = Math.min(65, timestamp - (previousFrame ?? timestamp - 1000 / 60));
+    const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);
     previousFrame = timestamp;
-    advanceCamera(delta);
+    advanceCamera(Math.min(65, delta));
     if (layoutDirty) {
       resize();
       layoutDirty = false;
@@ -294,9 +304,25 @@ export function mountViewport(
     } else {
       lastAnchor = mapVisible ? undefined : { body: currentView.body, center: pose.target };
     }
-    renderer.showOrbits(mapVisible ? lastPlanet.id : undefined);
-    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours);
-    drawMarkers(locations, currentView.body.id, pose.position, currentView.body.positionAt(elapsedHours), mapVisible);
+    let nextMapOpacity = Number(mapVisible);
+    let nextStarRadius = mapVisible ? mapStarRadius : 0;
+    if (nextView && flight) {
+      const enteringMap = nextView.view.kind === 'map';
+      const progress = flight.elapsed / flight.duration;
+      const blend = smoothStep(clamp((progress - (enteringMap ? .4 : 0)) / .6, 0, 1));
+      nextMapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
+      nextStarRadius = flight.starRadius + ((enteringMap ? mapStarRadius : 0) - flight.starRadius) * blend;
+      if (currentView.body === centralStar && nextView.body === centralStar) nextStarRadius = mapStarRadius;
+    }
+    if (mapOpacity !== nextMapOpacity) {
+      mapOpacity = nextMapOpacity;
+      onMapOpacity(mapOpacity);
+    }
+    starRadius = nextStarRadius;
+    renderer.showOrbits(lastPlanet.id, mapOpacity);
+    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours, light, starRadius);
+    const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
+    drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
     if (playing || nextView || camera.longitude !== goal.longitude
       || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom) invalidate();
     else previousFrame = undefined;
@@ -307,21 +333,26 @@ export function mountViewport(
     return point && { x: point.x * layout.width - layout.left, y: point.y * layout.height - layout.top };
   }
 
-  function drawMarkers(locations: BodyLocation[], selectedId: string, observer: Vec3, focus: Vec3, map: boolean) {
+  function drawMarkers(locations: BodyLocation[], selectedId: string | undefined, observer: Vec3, focus: Vec3) {
     const markers: SkyMarker[] = [];
     const destination = nextView?.view.kind === 'map' ? undefined : nextView?.body.id;
     for (const body of locations) {
-      if (!map && body.id === selectedId && body.id !== destination) continue;
-      if (body.id === destination && Math.hypot(
-        body.position[0] - observer[0], body.position[1] - observer[1], body.position[2] - observer[2],
-      ) < body.radius * 22) continue;
+      if (!nextView && body.id === selectedId) continue;
+      let opacity = 1;
+      if (body.id === selectedId || body.id === destination) {
+        const distance = Math.hypot(
+          body.position[0] - observer[0], body.position[1] - observer[1], body.position[2] - observer[2],
+        );
+        opacity = smoothStep(clamp((distance / body.radius - 8) / 14, 0, 1));
+        if (opacity === 0) continue;
+      }
       const point = projectToStage(body.position);
       if (!point || point.x < 6 || point.x > layout.stageWidth - 6 || point.y < 12 || point.y > layout.stageHeight - 12) continue;
-      if (!map && isOcculted(observer, body, locations)) continue;
+      if (!mapOpacity && isOcculted(observer, body, locations)) continue;
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
-        selected: map && body.id === lastPlanet.id,
+        selected: mapOpacity > 0 && body.id === lastPlanet.id, opacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
       });
@@ -329,7 +360,7 @@ export function mountViewport(
     if (lastMarkers?.length === markers.length && markers.every((marker, index) => {
       const previous = lastMarkers?.[index];
       return previous?.id === marker.id && previous.x === marker.x && previous.y === marker.y
-        && previous.distanceAu === marker.distanceAu && previous.selected === marker.selected;
+        && previous.distanceAu === marker.distanceAu && previous.selected === marker.selected && previous.opacity === marker.opacity;
     })) return;
     lastMarkers = markers;
     onMarkers(markers);

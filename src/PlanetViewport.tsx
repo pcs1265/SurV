@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { maxZoom, minZoom, planets } from './planets';
 import { star } from './stellar-system';
 import { thumbnails } from './thumbnails';
@@ -13,6 +13,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
+  const [mapOpacity, setMapOpacity] = useState(0);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
@@ -44,7 +45,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, setZoom, setMarkers, setShown, setFlight);
+      viewport.current = mountViewport(target, input.current!, setZoom, setMapOpacity, setMarkers, setShown, setFlight);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -77,8 +78,9 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
           <a href="#">오리온 항성계</a>
         </nav>
         <div className="view-caption">
-          {view.kind === 'planet' && <div className="planet-code">{view.planet.code}</div>}
-          {view.kind === 'star' && <div className="eyebrow">중심 항성</div>}
+          <div className={`viewer-kicker ${view.kind === 'planet' ? 'planet-code' : 'eyebrow'}`}>
+            {view.kind === 'planet' ? view.planet.code : view.kind === 'star' ? '중심 항성' : ''}
+          </div>
           <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
           <p aria-live="polite">{subtitle}</p>
         </div>
@@ -89,16 +91,16 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
           aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'star' ? '광구' : '행성 지형'}`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
         {controlsEnabled && (
-          <div className={`sky-markers${mapVisible && !flight ? ' map-markers' : ''}`}>
-            {markers.map(({ id, name, x, y, distanceAu, selected }) => {
+          <div className="sky-markers" style={{ '--map-opacity': mapOpacity } as CSSProperties}>
+            {markers.map(({ id, name, x, y, distanceAu, selected, opacity }) => {
               const entry = planets.find(candidate => candidate.id === id);
-              const left = x > .84 || (x > .16 && (mapVisible ? entry && planets.indexOf(entry) % 2 === 0 : x > .5));
+              const left = x > .84 || (x > .16 && entry && planets.indexOf(entry) % 2 === 0);
               const destination = flight?.kind === 'planet' ? flight.planet.id === id
                 : flight?.kind === 'star' && id === star.id;
               return (
                 <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
-                  style={{ left: `${x * 100}%`, top: `${y * 100}%` }}>
-                  {entry && mapVisible && !flight && (
+                  style={{ left: `${x * 100}%`, top: `${y * 100}%`, opacity }}>
+                  {entry && mapOpacity > 0 && (
                     <img className="map-planet" src={thumbnails[entry.id]} alt="" width="22" height="22" />
                   )}
                   <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
@@ -144,7 +146,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
             <span className="reset-icon" aria-hidden="true" />
           </button>
         </div>
-        <p id="viewer-help" className={mapVisible ? 'viewer-help' : 'visually-hidden'}>
+        <p id="viewer-help" className="viewer-help">
           드래그 또는 방향키로 회전 · 스크롤 또는 두 손가락으로 확대
         </p>
       </div>

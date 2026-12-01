@@ -1,5 +1,5 @@
 import { Quaternion, Vector3 } from 'three';
-import { smoothStep } from './camera-motion';
+import { nearestAngle, smoothStep } from './camera-motion';
 import type { Vec3 } from './space-scene';
 
 export interface FlightPose {
@@ -15,6 +15,37 @@ const worldUp = new Vector3(0, 1, 0);
 
 function logarithmicMix(start: number, end: number, t: number) {
   return start * (end / start) ** t;
+}
+
+export function createCenteredFlight(start: FlightPose, firstEnd: FlightPose) {
+  const center = new Vector3(...start.target);
+  const origin = new Vector3(...start.position).sub(center);
+  const destination = new Vector3(...firstEnd.position).sub(center);
+  const startDistance = origin.length();
+  const endDistance = destination.length();
+  const liveDestination = new Vector3();
+  const startLongitude = Math.atan2(origin.x, origin.z);
+  const endLongitude = nearestAngle(startLongitude, Math.atan2(destination.x, destination.z));
+  const startLatitude = Math.asin(origin.y / startDistance);
+  const endLatitude = Math.asin(destination.y / endDistance);
+  return (end: FlightPose, time: number): FlightPose => {
+    if (time <= 0) return start;
+    if (time >= 1) return end;
+    const t = smoothStep(time);
+    const longitude = startLongitude + (endLongitude - startLongitude) * t;
+    const latitude = startLatitude + (endLatitude - startLatitude) * t;
+    // Both views look at the star. Interpolate the distance as a zoom to keep its apparent growth steady.
+    const distance = logarithmicMix(startDistance, liveDestination.set(...end.position).distanceTo(center), t);
+    const horizontal = distance * Math.cos(latitude);
+    return {
+      target: start.target,
+      position: [center.x + horizontal * Math.sin(longitude), center.y + distance * Math.sin(latitude),
+        center.z + horizontal * Math.cos(longitude)],
+      near: logarithmicMix(start.near, end.near, t),
+      far: logarithmicMix(start.far, end.far, t),
+      exposure: logarithmicMix(start.exposure, end.exposure, t),
+    };
+  };
 }
 
 export function createCameraFlight(start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined, arriveRadially: boolean) {
