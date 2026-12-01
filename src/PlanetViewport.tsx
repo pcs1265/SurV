@@ -16,6 +16,7 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
 }) {
   const { star, planets } = system;
   const input = useRef<HTMLDivElement>(null);
+  const dock = useRef<HTMLElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
   const [available, setAvailable] = useState(true);
@@ -78,13 +79,13 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
     if (mounted) viewport.current?.setPlaying(playing);
   }, [mounted, playing]);
 
+  useEffect(() => {
+    if (active) dock.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [active, view]);
+
   return (
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
-        <nav className="breadcrumbs" aria-label="현재 위치">
-          <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
-          <a href={systemHref(system)}>{system.name} 항성계</a>
-        </nav>
         <div className="view-caption">
           <div className={`viewer-kicker ${view.kind === 'planet' ? 'planet-code' : 'eyebrow'}`}>
             {view.kind === 'planet' ? view.planet.code : view.kind === 'star' ? '중심 항성' : system.architecture}
@@ -137,24 +138,37 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
         )}
       </div>
       <div className="viewer-footer">
-        <div className="controls" role="group" aria-label="관측 화면 조작">
-          <button type="button" aria-label={playing ? '시간 일시정지' : '시간 재생'}
-            title={playing ? '시간 일시정지' : '시간 재생 · 초당 30분'} disabled={!controlsEnabled}
-            onClick={() => setPlaying(value => !value)}>
-            <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
-          </button>
-          <button type="button" aria-label="축소" title="축소" disabled={!orbitEnabled || zoom <= lowerZoom}
-            onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
-          <button type="button" aria-label="확대" title="확대" disabled={!orbitEnabled || zoom >= upperZoom}
-            onClick={() => viewport.current?.adjustZoom(.1)}>+</button>
-          <button type="button" className="icon-button" aria-label="시점 초기화" title="시점 초기화"
-            disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
-            <span className="reset-icon" aria-hidden="true" />
-          </button>
+        <div className="viewer-tools">
+          <div className="controls" role="group" aria-label="관측 화면 조작">
+            <button type="button" aria-label={playing ? '시간 일시정지' : '시간 재생'}
+              title={playing ? '시간 일시정지' : '시간 재생 · 초당 30분'} disabled={!controlsEnabled}
+              onClick={() => setPlaying(value => !value)}>
+              <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label="축소" title="축소" disabled={!orbitEnabled || zoom <= lowerZoom}
+              onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
+            <button type="button" aria-label="확대" title="확대" disabled={!orbitEnabled || zoom >= upperZoom}
+              onClick={() => viewport.current?.adjustZoom(.1)}>+</button>
+            <button type="button" className="icon-button" aria-label="시점 초기화" title="시점 초기화"
+              disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
+              <span className="reset-icon" aria-hidden="true" />
+            </button>
+          </div>
+          <p id="viewer-help" className="viewer-help">
+            {mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
+          </p>
         </div>
-        <p id="viewer-help" className="viewer-help">
-          {mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
-        </p>
+        <nav ref={dock} className="body-dock" aria-label="관측 대상">
+          <a href={systemHref(system, 'star/observe')} aria-current={view.kind === 'star' ? 'page' : undefined}>
+            <span className="star-icon" aria-hidden="true" />{star.name}
+          </a>
+          {planets.map(planet => (
+            <a key={planet.id} href={systemHref(system, `planet/${planet.id}`)}
+              aria-current={view.kind === 'planet' && view.planet === planet ? 'page' : undefined}>
+              <PlanetPreview planet={planet} />{planet.name}
+            </a>
+          ))}
+        </nav>
       </div>
     </section>
   );

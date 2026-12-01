@@ -109,15 +109,11 @@ function Catalog({ system }: { system: StarSystem }) {
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="map-card" href={systemHref(system, 'orbits')}>
-          <span className="map-card-art" aria-hidden="true"><i /><i /><i /></span>
-          <span><strong>궤도 지도</strong><small>항성계 전체 보기</small></span>
-        </a>
+        <a className="details-link" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
           <h2 id="catalog-title">행성 목록</h2>
-          <span>{planets.length}개 행성</span>
         </div>
         <ul className="planet-list">
           {planets.map(entry => (
@@ -167,6 +163,7 @@ export function App() {
   const inGalaxy = route.page === 'galaxy';
   const system = inGalaxy ? selectedSystem : route.system;
   const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-star';
+  const scrollPanel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const changeRoute = () => {
@@ -192,7 +189,7 @@ export function App() {
 
   useEffect(() => {
     const heading = main.current?.querySelector<HTMLElement>(
-      '.observation:not([hidden]) [data-page-heading], .galaxy-screen:not([hidden]) [data-page-heading], .content:not(.galaxy-screen) [data-page-heading]',
+      '.observation:not([hidden]) [data-page-heading], .galaxy-screen:not([hidden]) [data-page-heading], .app-scroll [data-page-heading]',
     );
     if (heading) {
       const section = route.page === 'details' ? ' 행성 정보'
@@ -202,63 +199,71 @@ export function App() {
     }
     if (!focusPage.current) return;
     focusPage.current = false;
-    window.scrollTo(0, 0);
+    if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
     heading?.focus({ preventScroll: true });
   }, [route]);
 
   return (
     <>
+      <div className="app-rail">
+        <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
+        <nav className="main-nav" aria-label="주 메뉴">
+          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}><span className="nav-glyph nav-glyph--galaxy" aria-hidden="true" />은하 지도</a>
+          <a href={systemHref(system)} data-active={!inGalaxy && route.page !== 'map'}
+            aria-current={route.page === 'catalog' ? 'page' : undefined}><span className="nav-glyph nav-glyph--system" aria-hidden="true" />항성계</a>
+          <a href={systemHref(system, 'orbits')} aria-current={route.page === 'map' ? 'page' : undefined}><span className="nav-glyph nav-glyph--orbit" aria-hidden="true" />궤도 지도</a>
+        </nav>
+      </div>
       <header className="topbar">
-        <div className="topbar-inner">
-          <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
-          <nav className="main-nav" aria-label="주 메뉴">
-            <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하 지도</a>
-            <a href={systemHref(system)} data-active={!inGalaxy && route.page !== 'map'}
-              aria-current={route.page === 'catalog' ? 'page' : undefined}>항성계</a>
-            <a href={systemHref(system, 'orbits')} aria-current={route.page === 'map' ? 'page' : undefined}>궤도 지도</a>
-          </nav>
-          <FullscreenButton />
+        <div className="app-location">
+          <strong>성간 항로</strong>
+          <span>{inGalaxy ? '은하 지도' : `${system.name} 항성계`}</span>
         </div>
+        <FullscreenButton />
       </header>
 
-      <main ref={main} className={viewing ? 'game' : undefined}>
+      <main ref={main} className="app-main">
         {visitedGalaxy && <GalaxyMap active={inGalaxy} selected={selectedSystem} onSelect={setSelectedSystem} />}
         {observation && <Observation key={observation.system.id} {...observation} active={viewing} />}
-        {route.page === 'catalog' && <Catalog system={route.system} />}
-        {(route.page === 'details' || route.page === 'star') && (
-          <div className="content dossier">
-            <nav className="breadcrumbs" aria-label="현재 위치">
-              <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
-              <a href={systemHref(system)}>{system.name} 항성계</a>
-              {route.page === 'details' && (
-                <><span aria-hidden="true">/</span><a href={systemHref(system, `planet/${route.planet.id}`)}>{route.planet.name} 관측</a></>
-              )}
-            </nav>
-            {route.page === 'details' ? (
-              <>
-                <div className="dossier-header">
-                  <div>
-                    <p className="eyebrow">행성 정보 · {route.planet.code}</p>
-                    <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
-                    <p className="type-label">{route.planet.type}</p>
-                    <p className="summary">{route.planet.description}</p>
-                  </div>
-                  <PlanetPreview className="dossier-planet" planet={route.planet} />
-                </div>
-                <PlanetDetails planet={route.planet} system={system} />
-              </>
-            ) : (
-              <>
-                <div className="dossier-header">
-                  <div>
-                    <p className="eyebrow">중심 항성</p>
-                    <h1 data-page-heading tabIndex={-1}>{system.star.name}</h1>
-                    <p className="type-label">{system.star.type}</p>
-                  </div>
-                  <a className="details-link" href={systemHref(system, 'star/observe')}>항성 관측</a>
-                </div>
-                <StarDetails system={system} />
-              </>
+        {!inGalaxy && !viewing && (
+          <div className="app-scroll" ref={scrollPanel}>
+            {route.page === 'catalog' && <Catalog system={route.system} />}
+            {(route.page === 'details' || route.page === 'star') && (
+              <div className="content dossier">
+                <nav className="breadcrumbs" aria-label="현재 위치">
+                  <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
+                  <a href={systemHref(system)}>{system.name} 항성계</a>
+                  {route.page === 'details' && (
+                    <><span aria-hidden="true">/</span><a href={systemHref(system, `planet/${route.planet.id}`)}>{route.planet.name} 관측</a></>
+                  )}
+                </nav>
+                {route.page === 'details' ? (
+                  <>
+                    <div className="dossier-header">
+                      <div>
+                        <p className="eyebrow">행성 정보 · {route.planet.code}</p>
+                        <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
+                        <p className="type-label">{route.planet.type}</p>
+                        <p className="summary">{route.planet.description}</p>
+                      </div>
+                      <PlanetPreview className="dossier-planet" planet={route.planet} />
+                    </div>
+                    <PlanetDetails planet={route.planet} system={system} />
+                  </>
+                ) : (
+                  <>
+                    <div className="dossier-header">
+                      <div>
+                        <p className="eyebrow">중심 항성</p>
+                        <h1 data-page-heading tabIndex={-1}>{system.star.name}</h1>
+                        <p className="type-label">{system.star.type}</p>
+                      </div>
+                      <a className="details-link" href={systemHref(system, 'star/observe')}>항성 관측</a>
+                    </div>
+                    <StarDetails system={system} />
+                  </>
+                )}
+              </div>
             )}
           </div>
         )}
