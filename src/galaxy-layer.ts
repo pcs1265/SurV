@@ -180,6 +180,24 @@ export function createGalaxyLayer(
         return exp(-0.5 * dot(closest, closest)) * smoothstep(-1.8, 1.8, ahead) / (speed * 48000.0);
       }
 
+      vec4 hashCell(vec4 cell) {
+        vec4 seed = fract(cell * 0.1031);
+        seed *= seed + 33.33;
+        seed *= seed + seed;
+        return fract(seed);
+      }
+
+      float dustCloud(vec3 point) {
+        vec3 cell = floor(point);
+        vec3 f = smoothstep(0.0, 1.0, fract(point));
+        float key = dot(cell, vec3(1.0, 73.0, 137.0));
+        vec4 xy = key + vec4(0.0, 1.0, 73.0, 74.0);
+        vec4 lower = hashCell(xy);
+        vec4 upper = hashCell(xy + 137.0);
+        vec4 layer = mix(lower, upper, f.z);
+        return mix(mix(layer.x, layer.y, f.x), mix(layer.z, layer.w, f.x), f.y);
+      }
+
       vec4 spiralLight(vec3 ray) {
         vec3 extent = vec3(29000.0, 1300.0, 29000.0);
         vec3 point = origin / extent;
@@ -211,13 +229,14 @@ export function createGalaxyLayer(
             vec3 fromReference = samplePoint - reference;
             float distance = length(fromReference);
             vec2 uv = galacticUv(fromReference / max(0.001, distance));
-            // Smooth the measured star field before using its relative darkness as a dust prior.
-            float fine = dot(texture2D(observedSky, uv, 2.2).rgb, vec3(0.2126, 0.7152, 0.0722));
-            float broad = dot(texture2D(observedSky, uv, 5.2).rgb, vec3(0.2126, 0.7152, 0.0722));
-            extinction = mix(1.0, 0.62 + 2.7 * (1.0 - smoothstep(0.25, 1.2, fine / max(0.001, broad))),
+            // Extrapolate only broad attenuation from the measured directions.
+            // The fine structure must belong to the volume to avoid stretching the reference image.
+            float broad = dot(texture2D(observedSky, uv, 6.8).rgb, vec3(0.2126, 0.7152, 0.0722));
+            extinction = mix(1.0, mix(1.25, 0.76, smoothstep(0.008, 0.19, broad)),
               smoothstep(100.0, 1700.0, distance));
           }
-          float dust = exp(-abs(samplePoint.y) / 480.0) * (0.18 + arm * 0.82);
+          float cloud = dustCloud(samplePoint * vec3(0.00135, 0.005, 0.00135));
+          float dust = exp(-abs(samplePoint.y) / 480.0) * (0.18 + arm * 0.82) * mix(0.35, 1.85, cloud);
           vec3 loss = exp(-vec3(1.6, 2.25, 3.1) * (dust * density * columnStep * extinction));
           light += transmission * sqrt(loss) * vec3(0.40, 0.43, 0.56) * (density * arm * columnStep);
           transmission *= loss;
