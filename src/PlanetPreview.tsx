@@ -11,6 +11,8 @@ export function PlanetPreview({ planet, className, alt = '' }: { planet: Planet;
       if (!active) return;
       const generated = generatedPlanetPreview(planetAppearance(planet));
       if (generated) setPreview({ planet, image: generated });
+    }).catch(error => {
+      if (active) console.warn('Planet preview is unavailable', error);
     });
     return () => { active = false; };
   }, [planet]);

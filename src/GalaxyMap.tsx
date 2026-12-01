@@ -18,11 +18,12 @@ function spectralColor(system: StarSystem) {
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: {
+export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, travelling }: {
   active: boolean;
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
+  frameReady: boolean;
   travelling: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -96,12 +97,10 @@ export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: 
   const project = galaxyProjection({ width, height, scale, x, y, longitude, latitude });
 
   useEffect(() => {
-    if (renderer) fallback.current = undefined;
+    if (frameReady) fallback.current = undefined;
     if (!active || width <= 1 || height <= 1) return;
-    if (renderer) {
-      renderer.setGalaxy({ width, height, scale, x, y, longitude, latitude });
-      return;
-    }
+    renderer?.setGalaxy({ width, height, scale, x, y, longitude, latitude });
+    if (frameReady) return;
     const target = canvas.current;
     if (!target) return;
     fallback.current ??= createGalaxyFallback(target, dust, backgroundStars);
@@ -231,7 +230,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: 
         onLostPointerCapture={event => {
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
         }}>
-        {!renderer && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
+        {!frameReady && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
         <div className="galaxy-markers" hidden={travelling}>
           {systems.map(system => {
             const point = project(system.position);

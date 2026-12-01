@@ -5,10 +5,34 @@ const assets = new Set(build.assets.map(path => path === 'index.html' ? scope.hr
 const cachePrefix = `interstellar-atlas:${scope.href}:`;
 const cacheName = cachePrefix + build.version;
 
+async function fetchBuildFile(url) {
+  const isShell = url === scope.href;
+  const source = new URL(isShell ? scope : url);
+  if (isShell) source.searchParams.set('release', build.version);
+  const response = await fetch(source, { cache: 'reload' });
+  if (!response.ok) throw new Error(`Could not cache ${source.pathname}`);
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if ((source.pathname.endsWith('.js') && !/(java|ecma)script/i.test(contentType))
+    || (source.pathname.endsWith('.css') && !/^text\/css\b/i.test(contentType))) {
+    throw new Error(`Unexpected content type for ${source.pathname}`);
+  }
+  if (isShell) {
+    const html = await response.clone().text();
+    const entry = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/i)?.[1];
+    const styles = [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/gi)];
+    if (!entry || ![entry, ...styles.map(match => match[1])].every(path => assets.has(new URL(path, scope).href))) {
+      throw new Error('App shell does not match this release');
+    }
+  }
+  return [url, response];
+}
+
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
+    const files = await Promise.all([...assets].map(fetchBuildFile));
     const cache = await caches.open(cacheName);
-    await cache.addAll([...assets].map(url => new Request(url, { cache: 'reload' })));
+    await Promise.all(files.map(([url, response]) => cache.put(url, response)));
     await self.skipWaiting();
   })());
 });
@@ -27,14 +51,8 @@ self.addEventListener('activate', event => {
 });
 
 async function loadPage(request) {
-  let response;
-  try {
-    response = await fetch(request, { cache: 'no-cache' });
-    if (response.status < 500) return response;
-  } catch {
-    // The app remains available from the last complete precache while offline.
-  }
-  return (await caches.match(scope.href, { cacheName })) ?? response ?? Response.error();
+  // Serve the same build as its hashed chunks, even while a new release is rolling out.
+  return (await caches.match(scope.href, { cacheName })) ?? fetch(request, { cache: 'no-cache' });
 }
 
 async function loadAsset(request) {

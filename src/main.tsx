@@ -7,7 +7,7 @@ if (!root) throw new Error('Missing application root');
 createRoot(root).render(<App />);
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(error => {
+  navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { updateViaCache: 'none' }).catch(error => {
     console.warn('Service worker registration failed', error);
   });
 }

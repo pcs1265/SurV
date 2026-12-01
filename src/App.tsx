@@ -197,19 +197,24 @@ export function App() {
     }, { signal });
     target.addEventListener('webglcontextrestored', () => {
       setUnavailable(false);
-      setAvailable(true);
     }, { signal });
+
+    function showFallback(error: unknown) {
+      if (signal.aborted) return;
+      console.warn('Space renderer is unavailable', error);
+      setAvailable(false);
+      setUnavailable(true);
+    }
 
     void import('./space-renderer').then(({ createSpaceRenderer }) => {
       if (signal.aborted) return;
-      renderer = createSpaceRenderer(target, setTravelling);
+      renderer = createSpaceRenderer(target, {
+        onFlight: setTravelling,
+        onFrame: () => setAvailable(true),
+        onError: showFallback,
+      });
       setRenderer(renderer);
-      setAvailable(true);
-    }).catch(error => {
-      if (signal.aborted) return;
-      console.warn('Space renderer is unavailable', error);
-      setUnavailable(true);
-    });
+    }).catch(showFallback);
 
     return () => {
       listeners.abort();
@@ -293,10 +298,10 @@ export function App() {
 
       <main ref={main} className="app-main">
         <div className="space-background" aria-hidden="true" hidden={!inGalaxy && !viewing}>
-          <canvas id="space-canvas" ref={canvas} hidden={!available} />
+          <canvas id="space-canvas" ref={canvas} data-ready={available} />
         </div>
         <GalaxyMap active={inGalaxy} selected={selectedSystem} onSelect={setSelectedSystem}
-          renderer={available ? renderer : undefined} travelling={travelling} />
+          renderer={renderer} frameReady={available} travelling={travelling} />
         {observation && (
           <div className="observation" hidden={!viewing}>
             <PlanetViewport key={observation.system.id} {...observation} canvas={canvas} active={viewing}

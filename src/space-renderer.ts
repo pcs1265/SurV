@@ -10,11 +10,17 @@ import { createSystemLayer } from './system-layer';
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
 
-export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying: boolean) => void) {
+export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
+  onFlight: (flying: boolean) => void;
+  onFrame: () => void;
+  onError: (error: unknown) => void;
+}) {
   const renderer = new WebGLRenderer({
     canvas, alpha: false, antialias: false, premultipliedAlpha: false, powerPreference: 'low-power',
   });
   renderer.autoClear = false;
+  let shaderFailed = false;
+  renderer.debug.onShaderError = () => { shaderFailed = true; };
   const hdr = createHdrPipeline(renderer);
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
@@ -31,18 +37,21 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying
   let previousTime: number | undefined;
   let flying = false;
   let contextLost = false;
+  let failed = false;
+  let presented = false;
+  let verifyFrame = true;
   let frame = 0;
   let updateSystem: FrameRequestCallback | undefined;
   let width = 0, height = 0, density = 0;
 
   function invalidate() {
-    if (destination && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
+    if (destination && !failed && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
   }
 
   function setFlying(next: boolean) {
     if (flying === next) return;
     flying = next;
-    onFlight(next);
+    events.onFlight(next);
   }
 
   function resize() {
@@ -51,6 +60,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying
     const budget = progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
     const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (nextWidth * nextHeight)));
     if (width === nextWidth && height === nextHeight && density === nextDensity) return;
+    verifyFrame = true;
     width = nextWidth;
     height = nextHeight;
     density = nextDensity;
@@ -67,6 +77,19 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying
 
   function draw(time: number) {
     frame = 0;
+    try {
+      renderFrame(time);
+    } catch (error) {
+      if (renderer.getContext().isContextLost()) return;
+      failed = true;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      setFlying(false);
+      events.onError(error);
+    }
+  }
+
+  function renderFrame(time: number) {
     if (!destination) return;
     const enteringGalaxy = destination === 'galaxy';
     if (!enteringGalaxy && updateSystem) {
@@ -121,6 +144,18 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying
       }, 1 - localOpacity, x, y, aim);
     }
     hdr.present();
+    const gl = renderer.getContext();
+    if (gl.isContextLost()) return;
+    if (shaderFailed) throw new Error('A WebGL shader failed to compile or link');
+    if (verifyFrame) {
+      verifyFrame = false;
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
+    }
+    if (!presented) {
+      presented = true;
+      events.onFrame();
+    }
     if (progress !== end) invalidate();
   }
 
@@ -145,6 +180,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, onFlight: (flying
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    failed = false;
+    shaderFailed = false;
+    presented = false;
+    verifyFrame = true;
     invalidate();
   }, { signal });
 

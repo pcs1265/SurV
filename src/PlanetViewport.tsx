@@ -157,12 +157,12 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
             ) : view.kind === 'central' ? (blackHole
               ? <BlackHolePreview className="black-hole-fallback" alt={`${central.name}의 그림자와 강착원반`} />
               : <div className="star-preview" role="img" aria-label={`${central.name} 미리보기`} />
-            ) : (unavailable || mountFailed) ? (
+            ) : (
               <PlanetPreview planet={view.planet} className="planet-fallback-preview" alt={`${view.planet.name} 미리보기`} />
-            ) : null}
+            )}
             {unavailable || mountFailed ? (
               <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>
-            ) : view.kind === 'planet' && (
+            ) : (
               <p role="status">3D 관측을 준비하는 중…</p>
             )}
           </div>
