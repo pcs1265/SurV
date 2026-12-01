@@ -72,18 +72,48 @@ export function orbitUp(longitude: number, latitude: number, roll: number): Vec3
   ];
 }
 
-export function framingFromCamera(start: FlightPose, target: Vec3) {
-  const outward = new Vector3(...start.position).sub(new Vector3(...target)).normalize();
+function orbitFraming(outward: Vector3, up: Vector3) {
   const longitude = Math.atan2(-outward.x, outward.z);
   const latitude = Math.atan2(-outward.y, Math.hypot(outward.x, outward.z));
-  const aim = outward.negate();
+  const aim = outward.clone().negate();
+  const upright = new Vector3(...orbitUp(longitude, latitude, 0));
+  const roll = Math.atan2(new Vector3().crossVectors(upright, up).dot(aim), upright.dot(up));
+  return { longitude, latitude, roll };
+}
+
+export function framingFromCamera(start: FlightPose, target: Vec3) {
+  const outward = new Vector3(...start.position).sub(new Vector3(...target)).normalize();
+  const aim = outward.clone().negate();
   const orientation = cameraOrientation(start);
   const previousAim = new Vector3(0, 0, -1).applyQuaternion(orientation);
   const up = new Vector3(0, 1, 0).applyQuaternion(orientation)
     .applyQuaternion(new Quaternion().setFromUnitVectors(previousAim, aim));
-  const upright = new Vector3(...orbitUp(longitude, latitude, 0));
-  const roll = Math.atan2(new Vector3().crossVectors(upright, up).dot(aim), upright.dot(up));
-  return { longitude, latitude, roll };
+  return orbitFraming(outward, up);
+}
+
+export function createDaylightOrbit(pose: FlightPose, starPosition: Vec3) {
+  const center = new Vector3(...pose.target);
+  const outward = new Vector3(...pose.position).sub(center).normalize();
+  const towardStar = new Vector3(...starPosition).sub(center).normalize();
+  const phaseAngle = outward.angleTo(towardStar);
+  if (phaseAngle <= Math.PI * .42) return;
+  // Stop at a gibbous phase, with enough shadow left to show the surface relief.
+  const angle = phaseAngle - Math.PI * .28;
+  const up = new Vector3(0, 1, 0).applyQuaternion(cameraOrientation(pose));
+  const axis = new Vector3().crossVectors(outward, towardStar);
+  if (axis.lengthSq() < 1e-8) axis.copy(up);
+  axis.normalize();
+  const direction = new Vector3();
+  const rotatedUp = new Vector3();
+  return {
+    duration: Math.max(440, angle * 650),
+    sample(progress: number) {
+      const turn = angle * smoothStep(progress);
+      direction.copy(outward).applyAxisAngle(axis, turn);
+      rotatedUp.copy(up).applyAxisAngle(axis, turn);
+      return orbitFraming(direction, rotatedUp);
+    },
+  };
 }
 
 export function directApproachBlend(time: number) {
