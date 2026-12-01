@@ -8,9 +8,9 @@ export function orderedAtmosphereLayers(atmosphere?: Pick<AtmosphereOptics, 'lay
   return [...(atmosphere?.layers ?? [])].sort((a, b) => b.altitude - a.altitude);
 }
 
-export function createAtmosphereTexture(layers: readonly AtmosphereLayer[], seed: number) {
-  const width = layerTextureWidth;
-  const height = layerTextureHeight;
+export function createAtmosphereTexture(
+  layers: readonly AtmosphereLayer[], seed: number, width = layerTextureWidth, height = layerTextureHeight,
+) {
   const mask = new Uint8Array(width * height * layers.length);
   const longitude = Array.from({ length: width }, (_, column) => column * TAU / width);
   for (const [index, layer] of layers.entries()) {

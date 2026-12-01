@@ -3,6 +3,7 @@ import { maxZoom, minZoom } from './planets';
 import { mapMaxZoom, mapMinZoom } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
+import { OrbitMapPreview } from './OrbitMapPreview';
 import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { diskInclinations } from './black-hole';
@@ -18,14 +19,16 @@ const diskPresets = [
 ];
 const distanceNumber = new Intl.NumberFormat('ko-KR');
 
-export function PlanetViewport({ system, view, canvas, active, renderer, available, unavailable, travelling, onSelectBody }: {
+export function PlanetViewport({ system, view, canvas, active, renderer, available, frameReady, unavailable, travelling, onSelectBody, onMountFailed }: {
   system: StarSystem;
   view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
   onSelectBody: (id: string) => void;
+  onMountFailed: (system: StarSystem) => void;
   active: boolean;
   renderer?: SpaceRenderer;
   available: boolean;
+  frameReady: boolean;
   unavailable: boolean;
   travelling: boolean;
 }) {
@@ -42,7 +45,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const [blackHolePose, setBlackHolePose] = useState<BlackHolePose>();
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const controlsEnabled = mounted && available && (!blackHole || blackHolePose !== undefined);
+  const controlsEnabled = mounted && frameReady && (!blackHole || blackHolePose !== undefined);
   const observationUnavailable = unavailable || mountFailed;
   const showFallback = observationUnavailable || (!available && view.kind !== 'map');
   const mapVisible = shown.kind === 'map' && controlsEnabled;
@@ -75,13 +78,14 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
       if (signal.aborted) return;
       console.warn('Planet renderer is unavailable', error);
       setMountFailed(true);
+      onMountFailed(system);
     });
     return () => {
       listeners.abort();
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, [renderer, canvas, system]);
+  }, [renderer, canvas, system, onMountFailed]);
 
   useEffect(() => {
     if (mounted) viewport.current?.requestView(view);
@@ -120,6 +124,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
         {view.kind === 'central' && <a className="details-link hud-button" href={centralHref(system)}>{blackHole ? '블랙홀 정보' : '항성 정보'}</a>}
       </div>
       <div className="stage" id="planet-view">
+        {!available && !observationUnavailable && view.kind === 'map' && <OrbitMapPreview system={system} />}
         <div className="flight-status" role="status">{flying ? '비행 중' : ''}</div>
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
           aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? '행성 지형' : blackHole ? '강착원반' : '광구'}`}

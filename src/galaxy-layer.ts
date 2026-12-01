@@ -220,6 +220,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   }
 
   return {
+    prepareShaders() {
+      return Promise.all([renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera)]);
+    },
     draw(frame: GalaxyFrame, density: number) {
       const [x, y] = frame.center ?? [.5, .5];
       panorama.value = false;

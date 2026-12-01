@@ -20,8 +20,9 @@ function spectralColor(system: StarSystem) {
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, travelling }: {
+export function GalaxyMap({ active, pending, selected, onSelect, renderer, frameReady, travelling }: {
   active: boolean;
+  pending: boolean;
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
@@ -210,7 +211,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
   const scaleDistance = ([5, 2, 1].find(step => step * scaleMagnitude <= maxScaleDistance) ?? 1) * scaleMagnitude;
   const central = selected.blackHole ?? selected.star;
   return (
-    <section className="galaxy-screen" hidden={!active} aria-labelledby="galaxy-title">
+    <section className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending} aria-labelledby="galaxy-title">
       <div className="galaxy-heading scene-heading">
         <div>
           <h1 id="galaxy-title" data-page-heading tabIndex={-1}>은하 지도</h1>

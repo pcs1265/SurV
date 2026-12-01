@@ -11,7 +11,7 @@ export type SpaceDestination = 'galaxy' | StarSystem | null;
 
 export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onFlight: (flying: boolean) => void;
-  onFrame: () => void;
+  onFrame: (scene: NonNullable<SpaceDestination>) => void;
   onError: (error: unknown) => void;
 }) {
   const renderer = new WebGLRenderer({
@@ -23,7 +23,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const hdr = createHdrPipeline(renderer);
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -36,8 +36,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let flying = false;
   let contextLost = false;
   let failed = false;
-  let presented = false;
+  let presented: SpaceDestination = null;
   let verifyFrame = true;
+  const parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
+  let contextRevision = 0;
+  let systemRevision = 0;
+  let sharedShadersReady = !parallelShaders;
+  let systemShadersReady = !parallelShaders;
   let frame = 0;
   let updateSystem: FrameRequestCallback | undefined;
   let width = 0, height = 0, density = 0;
@@ -62,8 +67,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     width = nextWidth;
     height = nextHeight;
     density = nextDensity;
-    renderer.setPixelRatio(density);
-    renderer.setSize(width, height, false);
+    renderer.setDrawingBufferSize(width, height, density);
     systemLayer.resize(width, height);
   }
 
@@ -73,23 +77,55 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     renderer.clear();
   }
 
+  function reportRenderError(error: unknown) {
+    if (renderer.getContext().isContextLost()) return;
+    failed = true;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    setFlying(false);
+    events.onError(error);
+  }
+
+  function waitForShaders(work: Promise<unknown>, ready: () => void) {
+    const revision = contextRevision;
+    void work.then(() => {
+      if (revision !== contextRevision) return;
+      ready();
+      invalidate();
+    }).catch(error => {
+      if (revision === contextRevision) reportRenderError(error);
+    });
+  }
+
+  function prepareSharedShaders() {
+    if (!parallelShaders) return;
+    sharedShadersReady = false;
+    waitForShaders(Promise.all([hdr.prepareShaders(), hdr.prepareCaptureShaders(galaxyLayer.prepareShaders)]),
+      () => { sharedShadersReady = true; });
+  }
+
+  function prepareSystemShaders() {
+    if (!parallelShaders || contextLost) return;
+    systemShadersReady = false;
+    const revision = ++systemRevision;
+    waitForShaders(hdr.prepareCaptureShaders(systemLayer.prepareShaders), () => {
+      if (revision === systemRevision) systemShadersReady = true;
+    });
+  }
+
   function draw(time: number) {
     frame = 0;
     try {
       renderFrame(time);
     } catch (error) {
-      if (renderer.getContext().isContextLost()) return;
-      failed = true;
-      cancelAnimationFrame(frame);
-      frame = 0;
-      setFlying(false);
-      events.onError(error);
+      reportRenderError(error);
     }
   }
 
   function renderFrame(time: number) {
-    if (!destination) return;
+    if (!destination || !sharedShadersReady) return;
     const enteringGalaxy = destination === 'galaxy';
+    if (!enteringGalaxy && !systemShadersReady) return;
     if (!enteringGalaxy && updateSystem) {
       const update = updateSystem;
       updateSystem = undefined;
@@ -139,9 +175,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const error = gl.getError();
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
-    if (!presented) {
-      presented = true;
-      events.onFrame();
+    if (presented !== destination) {
+      presented = destination;
+      events.onFrame(destination);
     }
     if (progress !== end) invalidate();
   }
@@ -159,6 +195,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     contextLost = true;
+    contextRevision++;
     cancelAnimationFrame(frame);
     frame = 0;
     progress = undefined;
@@ -169,16 +206,25 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     contextLost = false;
     failed = false;
     shaderFailed = false;
-    presented = false;
+    presented = null;
     verifyFrame = true;
-    invalidate();
+    try {
+      prepareSharedShaders();
+      if (sceneSystem) prepareSystemShaders();
+      invalidate();
+    } catch (error) {
+      reportRenderError(error);
+    }
   }, { signal });
+
+  prepareSharedShaders();
 
   return {
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
       if (!next) {
+        presented = null;
         progress = undefined;
         previousTime = undefined;
         setFlying(false);
@@ -193,6 +239,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       sceneSystem = system;
       local = undefined;
       systemLayer.setScene(world);
+      prepareSystemShaders();
     },
     setPlanetPosition: systemLayer.setPlanetPosition,
     showOrbits: systemLayer.showOrbits,
@@ -210,6 +257,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       local = { camera, hours };
     },
     dispose() {
+      contextRevision++;
       cancelAnimationFrame(frame);
       observer.disconnect();
       listeners.abort();

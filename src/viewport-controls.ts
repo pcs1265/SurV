@@ -5,6 +5,7 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
+import { initialOrbitMapView, observationFov as verticalFov, orbitMapDirection, orbitMapDistance, orbitSystemRadius } from './orbit-map-camera';
 import { createBlackHoleScene, diskInclinations } from './black-hole';
 import {
   createCameraTransfer, createDirectApproach, createMapReturn,
@@ -12,7 +13,6 @@ import {
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
-const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
 const markerHandoffRadius = 1.25;
 
@@ -96,7 +96,7 @@ export function mountViewport(
   const compactObject = 'horizonRadius' in centralScene ? centralScene : undefined;
   const systemCenter = centralScene.position;
   const systemRadius = compactObject ? compactObject.horizonRadius * 100
-    : Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
+    : orbitSystemRadius(system);
   const catalog = planets.map(planet => ({
     ...planet,
     radius: planet.radiusKm / earthRadiusKm,
@@ -115,10 +115,7 @@ export function mountViewport(
   let pinch: ReturnType<typeof mapPinch> | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
-  const defaultMapView = {
-    longitude: Math.atan2(-system.position[0], system.position[2]),
-    latitude: .18, roll: 0, ...initialMapFraming,
-  };
+  const defaultMapView = initialOrbitMapView(system);
   const mapCamera = { ...defaultMapView };
   const mapGoal = { ...mapCamera };
   const defaultCentralView = blackHole
@@ -185,8 +182,7 @@ export function mountViewport(
     const stageWidth = Math.max(1, anchor.width);
     const stageHeight = Math.max(1, anchor.height);
     layout = { width, height, left: anchor.left - viewport.left, top: anchor.top - viewport.top, stageWidth, stageHeight };
-    const mapRadius = Math.min(stageWidth * .82, stageHeight * .78) / 2;
-    overviewDistance = systemRadius * Math.max(2.2, focalLength / mapRadius);
+    overviewDistance = orbitMapDistance(systemRadius, stageWidth, stageHeight, focalLength);
   }
 
   function invalidate() {
@@ -259,12 +255,12 @@ export function mountViewport(
   function observationPose({ view, body, initialFraming, approach }: RequestedView): FlightPose {
     if (view.kind === 'map') {
       const distance = overviewDistance;
-      const horizontal = distance * Math.cos(mapCamera.latitude);
+      const { radial } = orbitMapDirection(mapCamera.longitude, mapCamera.latitude);
       return {
         position: [
-          systemCenter[0] - horizontal * Math.sin(mapCamera.longitude),
-          systemCenter[1] + distance * Math.sin(mapCamera.latitude),
-          systemCenter[2] + horizontal * Math.cos(mapCamera.longitude),
+          systemCenter[0] + radial[0] * distance,
+          systemCenter[1] + radial[1] * distance,
+          systemCenter[2] + radial[2] * distance,
         ],
         target: systemCenter, near: distance - systemRadius * 1.1,
         far: distance + systemRadius * 1.2, exposure: 1,

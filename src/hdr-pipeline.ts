@@ -110,6 +110,33 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
 
   return {
     radianceScale,
+    prepareCaptureShaders(prepare: () => Promise<unknown>) {
+      const previous = renderer.getRenderTarget();
+      renderer.setRenderTarget(capture);
+      try {
+        return prepare();
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+    },
+    prepareShaders() {
+      const previous = renderer.getRenderTarget();
+      const material = quad.material;
+      try {
+        renderer.setRenderTarget(highlights);
+        quad.material = extract;
+        const extractReady = renderer.compileAsync(scene, camera);
+        quad.material = blur;
+        const blurReady = renderer.compileAsync(scene, camera);
+        renderer.setRenderTarget(null);
+        quad.material = composite;
+        const compositeReady = renderer.compileAsync(scene, camera);
+        return Promise.all([extractReady, blurReady, compositeReady]);
+      } finally {
+        quad.material = material;
+        renderer.setRenderTarget(previous);
+      }
+    },
     begin(width: number, height: number, starEmission?: Vector3, multisample = true) {
       const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
       if (capture.samples !== samples) {

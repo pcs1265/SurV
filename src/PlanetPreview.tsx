@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { loadPlanetPreview } from './planet-preview-source';
 import { planetAppearance, type Planet } from './planets';
 
 export function PlanetPreview({ planet, className, alt = '' }: { planet: Planet; className?: string; alt?: string }) {
@@ -7,12 +8,8 @@ export function PlanetPreview({ planet, className, alt = '' }: { planet: Planet;
 
   useEffect(() => {
     let active = true;
-    void import('./planet-preview').then(({ generatedPlanetPreview }) => {
-      if (!active) return;
-      const generated = generatedPlanetPreview(planetAppearance(planet));
-      if (generated) setPreview({ planet, image: generated });
-    }).catch(error => {
-      if (active) console.warn('Planet preview is unavailable', error);
+    void loadPlanetPreview(planetAppearance(planet)).then(generated => {
+      if (active && generated) setPreview({ planet, image: generated });
     });
     return () => { active = false; };
   }, [planet]);

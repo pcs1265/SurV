@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
 import type { ObservationView } from './viewport-controls';
@@ -10,7 +10,7 @@ import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
-import type { SpaceRenderer } from './space-renderer';
+import type { SpaceDestination, SpaceRenderer } from './space-renderer';
 import { criticalImpact, diskInnerRadius, eventHorizonKm } from './black-hole';
 
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
@@ -169,19 +169,30 @@ function Catalog({ system }: { system: StarSystem }) {
 }
 
 export function App() {
-  const [route, setRoute] = useState(readRoute);
-  const [selectedSystem, setSelectedSystem] = useState(route.page === 'galaxy' ? orionSystem : route.system);
-  const [observation, setObservation] = useState(() => requestedView(route));
+  const [requestedRoute, setRequestedRoute] = useState(readRoute);
+  const [displayedRoute, setDisplayedRoute] = useState(requestedRoute);
+  const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
+  const [observation, setObservation] = useState(() => requestedView(requestedRoute));
   const canvas = useRef<HTMLCanvasElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
-  const [available, setAvailable] = useState(false);
+  const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
+  const [failedSystem, setFailedSystem] = useState<StarSystem>();
   const [unavailable, setUnavailable] = useState(false);
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
   const focusPage = useRef(false);
+  const nextObservation = requestedView(requestedRoute);
+  const openingGalaxy = requestedRoute.page === 'galaxy';
+  const waitingForObservation = Boolean(nextObservation && presentedScene !== nextObservation.system
+    && !unavailable && failedSystem !== nextObservation.system && !requestedView(displayedRoute));
+  const waitingForGalaxy = openingGalaxy && presentedScene !== null && presentedScene !== 'galaxy'
+    && Boolean(requestedView(displayedRoute));
+  const route = waitingForObservation || waitingForGalaxy ? displayedRoute : requestedRoute;
   const inGalaxy = route.page === 'galaxy';
   const system = inGalaxy ? selectedSystem : route.system;
-  const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-central';
+  const viewing = Boolean(requestedView(route));
+  const available = presentedScene !== null;
+  const destination = openingGalaxy ? 'galaxy' : nextObservation?.system ?? null;
   const central = system.blackHole ?? system.star;
   const scrollPanel = useRef<HTMLDivElement>(null);
 
@@ -192,7 +203,7 @@ export function App() {
     const { signal } = listeners;
     target.addEventListener('webglcontextlost', event => {
       event.preventDefault();
-      setAvailable(false);
+      setPresentedScene(null);
       setUnavailable(true);
     }, { signal });
     target.addEventListener('webglcontextrestored', () => {
@@ -202,7 +213,7 @@ export function App() {
     function showFallback(error: unknown) {
       if (signal.aborted) return;
       console.warn('Space renderer is unavailable', error);
-      setAvailable(false);
+      setPresentedScene(null);
       setUnavailable(true);
     }
 
@@ -210,7 +221,7 @@ export function App() {
       if (signal.aborted) return;
       renderer = createSpaceRenderer(target, {
         onFlight: setTravelling,
-        onFrame: () => setAvailable(true),
+        onFrame: setPresentedScene,
         onError: showFallback,
       });
       setRenderer(renderer);
@@ -223,14 +234,19 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    renderer?.setDestination(inGalaxy ? 'galaxy' : viewing ? system : null);
-  }, [renderer, inGalaxy, viewing, system]);
+    renderer?.setDestination(destination);
+    if (!destination) setPresentedScene(null);
+  }, [renderer, destination]);
+
+  useLayoutEffect(() => {
+    if (route !== displayedRoute) setDisplayedRoute(route);
+  }, [route, displayedRoute]);
 
   useEffect(() => {
     const changeRoute = () => {
       const next = readRoute();
       focusPage.current = true;
-      setRoute(next);
+      setRequestedRoute(next);
       if (next.page !== 'galaxy') setSelectedSystem(next.system);
       const destination = requestedView(next);
       if (destination) {
@@ -248,9 +264,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const heading = main.current?.querySelector<HTMLElement>(
-      '.observation:not([hidden]) [data-page-heading], .galaxy-screen:not([hidden]) [data-page-heading], .app-scroll [data-page-heading]',
-    );
+    const sectionSelector = inGalaxy ? '.galaxy-screen' : viewing ? '.observation' : '.app-scroll';
+    const heading = main.current?.querySelector<HTMLElement>(`${sectionSelector} [data-page-heading]`);
     if (heading) {
       const section = route.page === 'details' ? ' 행성 정보'
         : route.page === 'central' ? ` ${route.system.blackHole ? '블랙홀 정보' : '항성 정보'}`
@@ -261,7 +276,7 @@ export function App() {
     focusPage.current = false;
     if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
     heading?.focus({ preventScroll: true });
-  }, [route]);
+  }, [route, inGalaxy, viewing]);
 
   return (
     <>
@@ -310,15 +325,17 @@ export function App() {
       </header>
 
       <main ref={main} className="app-main">
-        <div className="space-background" aria-hidden="true" hidden={!inGalaxy && !viewing}>
+        <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas id="space-canvas" ref={canvas} data-ready={available} />
         </div>
-        <GalaxyMap active={inGalaxy} selected={selectedSystem} onSelect={setSelectedSystem}
+        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
+          selected={selectedSystem} onSelect={setSelectedSystem}
           renderer={renderer} frameReady={available} travelling={travelling} />
         {observation && (
-          <div className="observation" hidden={!viewing}>
-            <PlanetViewport key={observation.system.id} {...observation} canvas={canvas} active={viewing}
-              renderer={renderer} available={available} unavailable={unavailable} travelling={travelling}
+          <div className="observation" hidden={!nextObservation && !viewing} data-pending={waitingForObservation} inert={waitingForObservation}>
+            <PlanetViewport key={observation.system.id} {...observation} canvas={canvas} active={Boolean(nextObservation)}
+              renderer={renderer} available={available} frameReady={presentedScene === observation.system}
+              unavailable={unavailable} travelling={travelling} onMountFailed={setFailedSystem}
               onSelectBody={id => {
                 const { system } = observation;
                 window.location.hash = id === (system.blackHole ?? system.star).id

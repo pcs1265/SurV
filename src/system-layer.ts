@@ -11,6 +11,21 @@ import { createEmissiveStar } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
+import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
+
+const initialTextureWidth = 128;
+const initialTextureHeight = 64;
+const initialMaskWidth = 64;
+const initialMaskHeight = 32;
+
+function sceneTexture(data: Uint8Array, width: number, height: number, format?: typeof RedFormat) {
+  const texture = new DataTexture(data, width, height, format);
+  texture.wrapS = RepeatWrapping;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function spectralCoefficient(depth: number, height: number, exponent: number) {
   return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
@@ -88,8 +103,14 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
   const spinTransform = createSpinTransform();
   let spin: ScenePlanet['spin'];
 
+  function setTextures(texture: DataTexture, mask: DataTexture | null) {
+    optics.terrain.value = texture;
+    optics.atmosphereMask.value = mask;
+  }
+
   return {
     group,
+    setTextures,
     update(planet: ScenePlanet, texture: DataTexture, layers: readonly AtmosphereLayer[], mask: DataTexture | null) {
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
@@ -97,14 +118,13 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       group.setRotationFromEuler(rotation.set(...angles));
       spin = planet.spin;
       optics.bodyRadius.value = planet.radius;
-      optics.terrain.value = texture;
+      setTextures(texture, mask);
       const gasGiant = planet.appearance.terrain === 'gas';
       optics.gasGiant.value = gasGiant;
       surface.visible = !gasGiant;
       rockyRelief.value = planet.appearance.terrain === 'rock';
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
-      optics.atmosphereMask.value = mask;
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.layerParameters.value = layers.map(layer => {
         optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1 + layer.altitude);
@@ -130,6 +150,8 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       direction.transformDirection(camera.matrixWorldInverse);
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
+      const mask = optics.atmosphereMask.value;
+      if (mask) optics.layerTextureHeight.value = mask.image.height / optics.layerParameters.value.length;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       optics.viewToBody.value.setFromMatrix4(transform);
@@ -144,6 +166,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
 
 export function createSystemLayer(
   renderer: WebGLRenderer, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
+  invalidate: () => void,
 ) {
   const canvas = renderer.domElement;
   const scene = new Scene();
@@ -181,11 +204,92 @@ export function createSystemLayer(
   const projected = new Vector3();
   let activeCamera: OrthographicCamera | PerspectiveCamera;
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
-  const textures = new Map<string, DataTexture>();
-  const layerMasks = new Map<string, DataTexture>();
+  const textures = new Map<string, {
+    request: PlanetTextureRequest;
+    surface: DataTexture;
+    mask: DataTexture | null;
+    ready: boolean;
+  }>();
+  const bodyTextures = new Map<string, string>();
+  let worker: Worker | undefined;
+  let workerUnavailable = false;
+  let upgrading: string | undefined;
+  let fallbackTimer: number | undefined;
   let light: SceneLight | undefined;
   let blackHoleModel: SpaceScene['blackHole'];
   let width = 1, height = 1;
+
+  function finishTextureUpgrade({ key, surface, mask }: PlanetTextureResult) {
+    if (upgrading !== key) return;
+    upgrading = undefined;
+    const entry = textures.get(key);
+    if (entry) {
+      entry.surface.dispose();
+      entry.mask?.dispose();
+      entry.surface = sceneTexture(surface, textureWidth, textureHeight);
+      const layerCount = entry.request.layers.length;
+      entry.mask = layerCount ? sceneTexture(mask, layerTextureWidth, layerTextureHeight * layerCount, RedFormat) : null;
+      entry.ready = true;
+      for (const [id, textureKey] of bodyTextures) {
+        if (textureKey === key) bodies.get(id)?.setTextures(entry.surface, entry.mask);
+      }
+    }
+    invalidate();
+  }
+
+  function disableWorker() {
+    worker?.terminate();
+    worker = undefined;
+    workerUnavailable = true;
+    upgrading = undefined;
+    invalidate();
+  }
+
+  function upgradeNearestTexture(camera: OrthographicCamera | PerspectiveCamera) {
+    if (upgrading) return;
+    let request: PlanetTextureRequest | undefined;
+    let nearest = Infinity;
+    for (const [id, key] of bodyTextures) {
+      const entry = textures.get(key)!;
+      if (entry.ready) continue;
+      const { position, scale } = bodies.get(id)!.group;
+      const distance = position.distanceToSquared(camera.position) / scale.x ** 2;
+      if (distance >= nearest) continue;
+      request = entry.request;
+      nearest = distance;
+    }
+    if (!request) return;
+
+    if (!workerUnavailable && !worker) {
+      try {
+        worker = new Worker(new URL('./planet-texture-worker.ts', import.meta.url), { type: 'module' });
+        worker.addEventListener('message', ({ data }: MessageEvent<PlanetTextureResult>) => finishTextureUpgrade(data));
+        worker.addEventListener('error', disableWorker);
+        worker.addEventListener('messageerror', disableWorker);
+      } catch {
+        disableWorker();
+      }
+    }
+    upgrading = request.key;
+    if (worker) {
+      worker.postMessage(request);
+      return;
+    }
+    const { key, appearance, layers } = request;
+    fallbackTimer = window.setTimeout(() => {
+      finishTextureUpgrade({
+        key, surface: createTexture(appearance), mask: createAtmosphereTexture(layers, appearance.seed),
+      });
+    }, 0);
+  }
+
+  function getBlackHoleSky() {
+    if (!blackHoleSky) {
+      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama);
+      blackHole = createBlackHoleRenderer(scene, blackHoleSky, radianceScale);
+    }
+    return blackHoleSky;
+  }
 
   function prepareCamera(view: SpaceCamera) {
     const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
@@ -229,21 +333,26 @@ export function createSystemLayer(
         orbitGroup.add(line);
         orbits.set(planetId, line);
       }
-      const active = new Set<string>();
+      bodyTextures.clear();
       const inUse = new Set<string>();
-      const masksInUse = new Set<string>();
       for (const planet of world.planets) {
-        active.add(planet.id);
-        const key = `${planet.appearance.terrain}:${planet.appearance.seed}:${planet.appearance.surfaceVariant ?? 0}`;
+        const { appearance } = planet;
+        const layers = orderedAtmosphereLayers(appearance.atmosphere);
+        const key = JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, layers]);
+        bodyTextures.set(planet.id, key);
         inUse.add(key);
-        let texture = textures.get(key);
-        if (!texture) {
-          texture = new DataTexture(createTexture(planet.appearance), textureWidth, textureHeight);
-          texture.wrapS = RepeatWrapping;
-          texture.magFilter = LinearFilter;
-          texture.minFilter = LinearFilter;
-          texture.needsUpdate = true;
-          textures.set(key, texture);
+        let entry = textures.get(key);
+        if (!entry) {
+          const surface = sceneTexture(
+            createTexture(appearance, initialTextureWidth, initialTextureHeight),
+            initialTextureWidth, initialTextureHeight,
+          );
+          const mask = layers.length ? sceneTexture(
+            createAtmosphereTexture(layers, appearance.seed, initialMaskWidth, initialMaskHeight),
+            initialMaskWidth, initialMaskHeight * layers.length, RedFormat,
+          ) : null;
+          entry = { request: { key, appearance, layers }, surface, mask, ready: false };
+          textures.set(key, entry);
         }
         let body = bodies.get(planet.id);
         if (!body) {
@@ -251,38 +360,18 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        const layers = orderedAtmosphereLayers(planet.appearance.atmosphere);
-        let mask = null;
-        if (layers.length) {
-          const seed = planet.appearance.seed;
-          const maskKey = JSON.stringify([seed, layers]);
-          masksInUse.add(maskKey);
-          mask = layerMasks.get(maskKey);
-          if (!mask) {
-            mask = new DataTexture(createAtmosphereTexture(layers, seed), layerTextureWidth, layerTextureHeight * layers.length, RedFormat);
-            mask.wrapS = RepeatWrapping;
-            mask.magFilter = LinearFilter;
-            mask.minFilter = LinearFilter;
-            mask.needsUpdate = true;
-            layerMasks.set(maskKey, mask);
-          }
-        }
-        body.update(planet, texture, layers, mask);
+        body.update(planet, entry.surface, layers, entry.mask);
       }
       for (const [id, body] of bodies) {
-        if (active.has(id)) continue;
+        if (bodyTextures.has(id)) continue;
         body.dispose();
         bodies.delete(id);
       }
-      for (const [key, texture] of textures) {
+      for (const [key, { surface, mask }] of textures) {
         if (inUse.has(key)) continue;
-        texture.dispose();
+        surface.dispose();
+        mask?.dispose();
         textures.delete(key);
-      }
-      for (const [key, mask] of layerMasks) {
-        if (masksInUse.has(key)) continue;
-        mask.dispose();
-        layerMasks.delete(key);
       }
     },
     resize(nextWidth: number, nextHeight: number) {
@@ -308,18 +397,25 @@ export function createSystemLayer(
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
     },
     prepareCamera,
+    prepareShaders() {
+      if (blackHoleModel) {
+        getBlackHoleSky();
+        return Promise.all([
+          renderer.compileAsync(scene, perspectiveCamera),
+          renderer.compileAsync(blackHoleSkyScene, skyCamera),
+        ]);
+      }
+      return Promise.all([
+        renderer.compileAsync(scene, perspectiveCamera),
+        renderer.compileAsync(star.mesh, perspectiveCamera, scene),
+      ]);
+    },
     draw(view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void) {
       const camera = prepareCamera(view);
       const frameLight = light;
       const exposure = view.exposure ?? 1;
       const starBounds = star.update(blackHoleModel ? undefined : frameLight, camera, skyCamera, elapsedHours, exposure);
-      if (blackHoleModel) {
-        if (!blackHoleSky) {
-          blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama);
-          blackHole = createBlackHoleRenderer(scene, blackHoleSky, radianceScale);
-        }
-        blackHoleSky.update(camera, system);
-      }
+      if (blackHoleModel) getBlackHoleSky().update(camera, system);
       blackHole?.update(blackHoleModel, camera, elapsedHours);
       if (frameLight) {
         for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
@@ -328,11 +424,16 @@ export function createSystemLayer(
       renderer.render(blackHoleModel ? blackHoleSkyScene : skyScene, skyCamera);
       renderer.clearDepth();
       renderer.render(scene, camera);
+      upgradeNearestTexture(camera);
     },
     dispose() {
+      worker?.terminate();
+      window.clearTimeout(fallbackTimer);
       for (const body of bodies.values()) body.dispose();
-      for (const texture of textures.values()) texture.dispose();
-      for (const mask of layerMasks.values()) mask.dispose();
+      for (const { surface, mask } of textures.values()) {
+        surface.dispose();
+        mask?.dispose();
+      }
       geometry.dispose();
       clearOrbits();
       orbitMaterial.dispose();

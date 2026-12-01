@@ -4,8 +4,8 @@ import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
-const previews = new Map<string, string>();
-const size = 124;
+export const planetPreviewSize = 124;
+const size = planetPreviewSize;
 const textureWidth = 256;
 const textureHeight = 128;
 
@@ -26,13 +26,8 @@ function textureSample(data: Uint8Array, width: number, height: number, stride: 
 
 const solarElevation = (x: number, y: number, z: number) => -.59 * x + .44 * y + .67 * z;
 
-export function generatedPlanetPreview(appearance: PlanetAppearance) {
+export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCanvasElement | OffscreenCanvas) {
   const layers = orderedAtmosphereLayers(appearance.atmosphere);
-  const key = JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant, layers]);
-  const cached = previews.get(key);
-  if (cached) return cached;
-
-  const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const context = canvas.getContext('2d');
   if (!context) return;
@@ -96,8 +91,5 @@ export function generatedPlanetPreview(appearance: PlanetAppearance) {
     }
   }
   context.putImageData(image, 0, 0);
-  const preview = canvas.toDataURL();
-  if (previews.size >= 40) previews.delete(previews.keys().next().value!);
-  previews.set(key, preview);
-  return preview;
+  return true;
 }

@@ -104,6 +104,7 @@ export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { va
 
   return {
     emission,
+    mesh: disk,
     update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
