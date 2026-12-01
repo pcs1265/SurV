@@ -218,6 +218,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
         perspectiveCamera.setViewOffset(w, h, (.5 - centerX) * w, (.5 - centerY) * h, w, h);
       }
       camera.position.set(...view.position);
+      camera.up.set(...(view.up ?? [0, 1, 0]));
       camera.lookAt(target.set(...view.target));
       camera.updateMatrixWorld();
       sky.camera.quaternion.copy(camera.quaternion);

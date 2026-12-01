@@ -63,6 +63,7 @@ export interface OrthographicBounds {
 interface CameraPose {
   position: Vec3;
   target: Vec3;
+  up?: Vec3;
   near: number;
   far: number;
   exposure?: number;

@@ -61,7 +61,6 @@ h1, h2, h3, p { margin: 0; }
 .planet-code { color: var(--accent); font: 700 .8125rem/1.5 var(--mono); letter-spacing: .12em; }
 .viewer-heading h1 { font-weight: 850; font-size: clamp(2.35rem, 7vw, 4rem); line-height: 1.12; letter-spacing: -.06em; margin: 2px 0 4px; }
 .viewer-heading p { color: var(--muted); font-size: .9375rem; }
-.viewer-heading, .orbit-tracks, .sky-markers { opacity: var(--view-reveal, 1); }
 .view-caption { animation: caption-in 320ms var(--ease-out) both; }
 @keyframes caption-in {
   from { transform: translateY(6px); }
@@ -77,7 +76,7 @@ h1, h2, h3, p { margin: 0; }
   border: 1px solid currentColor; border-radius: 50%; transform: translate(-50%, -50%);
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
-.sky-marker.marker-selected { color: var(--accent); }
+.sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }
 .marker-label {
   position: absolute; left: 8px; top: 0; transform: translateY(-50%);
   color: inherit; background: #0e1427ed; border: 1px solid #6f82b64f; border-radius: 6px;

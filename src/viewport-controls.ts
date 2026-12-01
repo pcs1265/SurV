@@ -2,7 +2,8 @@ import { createSpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, planetAppearance, planets, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star } from './stellar-system';
-import { approach, nearestAngle, smoothStep } from './camera-motion';
+import { approach, nearestAngle } from './camera-motion';
+import { createCameraFlight, type FlightPose } from './camera-flight';
 
 const startLongitude = .43;
 const startLatitude = .21;
@@ -53,9 +54,9 @@ export function mountViewport(
   onZoom: (zoom: number) => void,
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
+  onFlightChange: (view: ObservationView | null) => void,
 ) {
   const stage = input.parentElement!;
-  const viewer = stage.parentElement!;
   const renderer = createSpaceRenderer(canvas);
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -76,7 +77,14 @@ export function mountViewport(
   let selected: CatalogPlanet | undefined;
   let overview = false;
   let nextView: { planet: CatalogPlanet; overview: boolean } | undefined;
-  let veil = 0;
+  let flight: {
+    sample: ReturnType<typeof createCameraFlight>;
+    origin?: { planet: CatalogPlanet; center: Vec3 };
+    elapsed: number;
+    duration: number;
+  } | undefined;
+  let lastPose: FlightPose | undefined;
+  let lastAnchor: { planet: CatalogPlanet; center: Vec3 } | undefined;
   let playing = false;
   let contextLost = false;
   let previousTime: number | undefined;
@@ -155,43 +163,80 @@ export function mountViewport(
     onViewChange({ planet, overview });
   }
 
-  function setVeil(value: number) {
-    if (veil === value) return;
-    veil = value;
-    const reveal = String(1 - smoothStep(veil));
-    canvas.style.opacity = reveal;
-    viewer.style.setProperty('--view-reveal', reveal);
-    tracksDirty = true;
-  }
-
-  function finishTransition() {
+  function finishFlight() {
     if (nextView) {
       const request = nextView;
       nextView = undefined;
+      flight = undefined;
       showView(request.planet, request.overview);
+      onFlightChange(null);
     }
-    setVeil(0);
   }
 
   function advanceCamera(delta: number) {
     if (motionPreference.matches) {
-      finishTransition();
+      finishFlight();
       Object.assign(camera, goal);
       return;
     }
-    if (nextView) {
-      setVeil(Math.min(1, veil + delta / 150));
-      if (veil === 1) {
-        const request = nextView;
-        nextView = undefined;
-        showView(request.planet, request.overview);
-      }
-    } else if (veil > 0) {
-      setVeil(Math.max(0, veil - delta / 260));
-    }
+    if (nextView) return;
     camera.longitude = approach(camera.longitude, goal.longitude, delta);
     camera.latitude = approach(camera.latitude, goal.latitude, delta);
     camera.zoom = approach(camera.zoom, goal.zoom, delta);
+  }
+
+  function observationPose(planet: CatalogPlanet, map: boolean): FlightPose {
+    if (map) {
+      return {
+        position: [0, overviewDistance * .98, overviewDistance * .199],
+        target: light.position, near: overviewDistance * .25,
+        far: overviewDistance + systemRadius * 2, exposure: 1,
+      };
+    }
+    const target = planetPosition(planet.orbit, elapsedHours);
+    const framing = planet === selected ? camera : { longitude: startLongitude, latitude: startLatitude, zoom: 1 };
+    // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
+    const distance = planet.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
+    const horizontal = distance * Math.cos(framing.latitude);
+    return {
+      position: [
+        target[0] - horizontal * Math.sin(framing.longitude),
+        target[1] - distance * Math.sin(framing.latitude),
+        target[2] + horizontal * Math.cos(framing.longitude),
+      ],
+      target, near: .1 * planet.radius, far: distance + systemRadius * 2,
+      exposure: Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65),
+    };
+  }
+
+  function flightPose(delta: number, end: FlightPose) {
+    if (!nextView || !lastPose) return end;
+    if (!flight) {
+      const span = Math.hypot(
+        end.position[0] - lastPose.position[0],
+        end.position[1] - lastPose.position[1],
+        end.position[2] - lastPose.position[2],
+      );
+      flight = {
+        sample: createCameraFlight(lastPose, end, lastAnchor?.center, !nextView.overview),
+        origin: lastAnchor, elapsed: 0,
+        duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
+      };
+    } else {
+      flight.elapsed += delta;
+    }
+    const progress = flight.elapsed / flight.duration;
+    if (progress >= 1) {
+      finishFlight();
+      return end;
+    }
+    let offset: Vec3 = [0, 0, 0];
+    if (flight.origin) {
+      const { planet, center } = flight.origin;
+      const point = planetPosition(planet.orbit, elapsedHours);
+      offset = [point[0] - center[0], point[1] - center[1], point[2] - center[2]];
+    }
+    return flight.sample(end, progress, offset);
   }
 
   function draw(timestamp: number) {
@@ -212,28 +257,23 @@ export function mountViewport(
       id: planet.id, name: planet.name, radius: planet.radius, position: planetPosition(planet.orbit, elapsedHours),
     }));
     for (const body of locations) renderer.setPlanetPosition(body.id, body.position);
-    const focus = locations[catalog.indexOf(selected)].position;
-    const target = overview ? light.position : focus;
-    // The tangent ray to a sphere determines its apparent radius at a fixed field of view.
-    const transition = smoothStep(veil);
-    const distance = selected.radius * Math.hypot(1, focalLengthToScreenRadius / camera.zoom) * (1 + transition * .2);
-    const horizontal = distance * Math.cos(camera.latitude);
-    const mapDistance = overviewDistance * (1 + transition * .12);
-    const position: Vec3 = overview ? [0, mapDistance * .98, mapDistance * .199] : [
-      focus[0] - horizontal * Math.sin(camera.longitude),
-      focus[1] - distance * Math.sin(camera.latitude),
-      focus[2] + horizontal * Math.cos(camera.longitude),
-    ];
-    renderer.draw({
-      projection: 'perspective', verticalFov, center, target, position,
-      near: overview ? mapDistance * .25 : .1 * selected.radius,
-      far: (overview ? mapDistance : distance) + systemRadius * 2,
-      // Fixed for each observation so changes in orbital distance still affect brightness.
-      exposure: overview ? 1 : Math.max(1, selected.orbit.semiMajorAxisAu ** 1.65),
-    }, elapsedHours);
-    if (overview && tracksDirty) drawTracks(selected.id);
-    drawMarkers([...locations, centralStar], selected.id, position, focus);
-    if (playing || nextView || veil > 0 || camera.longitude !== goal.longitude
+    const pose = nextView
+      ? flightPose(delta, observationPose(nextView.planet, nextView.overview))
+      : observationPose(selected, overview);
+    lastPose = pose;
+    if (nextView) {
+      // Retargeting during departure still needs to clear the nearby globe.
+      const nearby = locations.findIndex(body => Math.hypot(
+        body.position[0] - pose.position[0], body.position[1] - pose.position[1], body.position[2] - pose.position[2],
+      ) < body.radius * 22);
+      lastAnchor = nearby < 0 ? undefined : { planet: catalog[nearby], center: locations[nearby].position };
+    } else {
+      lastAnchor = overview ? undefined : { planet: selected, center: pose.target };
+    }
+    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours);
+    if (overview && !nextView && tracksDirty) drawTracks(selected.id);
+    drawMarkers([...locations, centralStar], selected.id, pose.position, locations[catalog.indexOf(selected)].position);
+    if (playing || nextView || camera.longitude !== goal.longitude
       || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom) invalidate();
     else previousFrame = undefined;
   }
@@ -264,11 +304,16 @@ export function mountViewport(
 
   function drawMarkers(locations: BodyLocation[], selectedId: string, observer: Vec3, focus: Vec3) {
     const markers: SkyMarker[] = [];
+    const map = overview && !nextView;
+    const destination = nextView?.overview === false ? nextView.planet.id : undefined;
     for (const body of locations) {
-      if (!overview && body.id === selectedId) continue;
+      if (!map && body.id === selectedId && body.id !== destination) continue;
+      if (body.id === destination && Math.hypot(
+        body.position[0] - observer[0], body.position[1] - observer[1], body.position[2] - observer[2],
+      ) < body.radius * 22) continue;
       const point = projectToStage(body.position);
       if (!point || point.x < 6 || point.x > layout.stageWidth - 6 || point.y < 12 || point.y > layout.stageHeight - 12) continue;
-      if (!overview && isOcculted(observer, body, locations)) continue;
+      if (!map && isOcculted(observer, body, locations)) continue;
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
@@ -295,6 +340,7 @@ export function mountViewport(
   }
 
   function reset() {
+    if (nextView) return;
     goal.longitude = nearestAngle(camera.longitude, startLongitude);
     goal.latitude = startLatitude;
     updateZoom(1);
@@ -373,7 +419,7 @@ export function mountViewport(
   canvas.addEventListener('webglcontextlost', () => {
     contextLost = true;
     suspend();
-    finishTransition();
+    finishFlight();
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
@@ -382,7 +428,7 @@ export function mountViewport(
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       suspend();
-      finishTransition();
+      finishFlight();
     } else invalidate();
   }, { signal });
   motionPreference.addEventListener('change', invalidate, { signal });
@@ -400,15 +446,16 @@ export function mountViewport(
     requestView(planet: Planet, map: boolean) {
       const entry = catalog.find(candidate => candidate.id === planet.id);
       if (!entry) return;
-      if (selected === entry && overview === map) {
-        const canceling = Boolean(nextView);
-        nextView = undefined;
-        if (!canceling && !map) reset();
-      } else {
-        nextView = { planet: entry, overview: map };
-        clearPointers();
-        if (!selected || contextLost || document.hidden || motionPreference.matches) finishTransition();
+      if (nextView?.planet === entry && nextView.overview === map) return;
+      if (!nextView && selected === entry && overview === map) {
+        if (!map) reset();
+        return;
       }
+      nextView = { planet: entry, overview: map };
+      flight = undefined;
+      clearPointers();
+      if (!selected || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();
+      else onFlightChange(nextView);
       invalidate();
     },
     setPlaying(next: boolean) {
@@ -425,7 +472,6 @@ export function mountViewport(
       listeners.abort();
       observer.disconnect();
       suspend();
-      setVeil(0);
       renderer.dispose();
     },
   };

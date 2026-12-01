@@ -17,13 +17,17 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
   const [mounted, setMounted] = useState(false);
   const [mapSelection, setMapSelection] = useState<typeof selection | null>(null);
   const [shown, setShown] = useState<ObservationView>({ planet: selection.planet, overview: false });
+  const [flight, setFlight] = useState<ObservationView | null>(null);
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available;
   const requestMap = mapSelection === selection;
   const mapVisible = shown.overview && controlsEnabled;
-  const orbitEnabled = controlsEnabled && !mapVisible;
+  const orbitEnabled = controlsEnabled && !mapVisible && !flight;
   const planet = controlsEnabled ? shown.planet : selection.planet;
+  const subtitle = flight && controlsEnabled
+    ? `${flight.overview ? '궤도 지도' : flight.planet.name} · 비행 중`
+    : mapVisible ? '궤도 지도' : planet.type;
 
   useEffect(() => {
     const target = canvas.current!;
@@ -43,7 +47,7 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, tracks.current!, setZoom, setMarkers, setShown);
+      viewport.current = mountViewport(target, input.current!, tracks.current!, setZoom, setMarkers, setShown, setFlight);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -75,11 +79,11 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
         <div className="view-caption" key={mapVisible ? 'system' : planet.id}>
           <div className="planet-code" id="planet-code">{mapVisible ? 'ORI' : planet.code}</div>
           <h1 id="viewer-title">{mapVisible ? '오리온 항성계' : planet.name}</h1>
-          <p id="viewer-subtitle">{mapVisible ? '궤도 지도' : planet.type}</p>
+          <p id="viewer-subtitle" aria-live="polite">{subtitle}</p>
         </div>
       </div>
       <div className="stage" id="planet-view">
-        <canvas ref={tracks} className="orbit-tracks" aria-hidden="true" hidden={!mapVisible} />
+        <canvas ref={tracks} className="orbit-tracks" aria-hidden="true" hidden={!mapVisible || Boolean(flight)} />
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
           aria-label={`${planet.name} 행성 지형`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
         {controlsEnabled && (
@@ -87,8 +91,9 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
             {markers.map(({ id, name, x, y, distanceAu }) => {
               const entry = planets.find(candidate => candidate.id === id);
               const left = x > .84 || (x > .16 && (mapVisible ? entry && planets.indexOf(entry) % 2 === 0 : x > .5));
+              const destination = flight?.overview === false && flight.planet.id === id;
               return (
-                <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${id === planet.id ? ' marker-selected' : ''}`}
+                <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${id === planet.id ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                   style={{ left: `${x * 100}%`, top: `${y * 100}%` }}>
                   {entry ? (
                     <button type="button" className="marker-label" aria-label={`${name} 관측`}
