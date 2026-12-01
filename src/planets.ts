@@ -45,7 +45,7 @@ export const planets: Planet[] = [
     id: 'vesper', name: '베스퍼', code: 'ORI-02', type: '사막 행성',
     radiusKm: 4820, massEarth: .406, bondAlbedo: .24, temperatureC: 38,
     spin: { tiltDegrees: 11.8, azimuthDegrees: 218, primeMeridianDegrees: 76, periodHours: 31 },
-    orbit: { semiMajorAxisAu: 1.02, eccentricity: .084, inclinationDegrees: 4.1, ascendingNodeDegrees: 31, periapsisDegrees: 338, epochMeanAnomalyDegrees: 26 },
+    orbit: { semiMajorAxisAu: 1.02, eccentricity: .084, inclinationDegrees: 4.1, ascendingNodeDegrees: 31, periapsisDegrees: 338, epochMeanAnomalyDegrees: 35 },
     appearance: { terrain: 'desert', seed: 43 },
     atmosphere: {
       pressureBar: 1.6,
@@ -82,7 +82,7 @@ export const planets: Planet[] = [
     id: 'eira', name: '에이라', code: 'ORI-04', type: '얼음 행성',
     radiusKm: 3510, massEarth: .158, bondAlbedo: .63, temperatureC: -146,
     spin: { tiltDegrees: 117.4, azimuthDegrees: 99, primeMeridianDegrees: 218, periodHours: 47 },
-    orbit: { semiMajorAxisAu: 3.3, eccentricity: .15, inclinationDegrees: 12.2, ascendingNodeDegrees: 347, periapsisDegrees: 24, epochMeanAnomalyDegrees: 17 },
+    orbit: { semiMajorAxisAu: 3.3, eccentricity: .15, inclinationDegrees: 12.2, ascendingNodeDegrees: 347, periapsisDegrees: 24, epochMeanAnomalyDegrees: 190 },
     appearance: { terrain: 'ice', seed: 94 },
     atmosphere: {
       pressureBar: .07,

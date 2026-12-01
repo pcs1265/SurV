@@ -78,6 +78,7 @@ export function App() {
   const dialog = useRef<HTMLDialogElement>(null);
   const space = useRef<HTMLCanvasElement>(null);
   const { planet } = selection;
+  const selectPlanet = (entry: Planet) => setSelection({ planet: entry });
 
   return (
     <>
@@ -90,7 +91,7 @@ export function App() {
       </header>
 
       <main className="game">
-        <PlanetViewport selection={selection} canvas={space} />
+        <PlanetViewport selection={selection} canvas={space} onSelectPlanet={selectPlanet} />
         <section className="dock" aria-labelledby="catalog-title">
           <div className="dock-heading">
             <h2 id="catalog-title">행성 선택 <span>{planets.length}개</span></h2>
@@ -102,7 +103,7 @@ export function App() {
           <div className="planet-list" role="group" aria-label="관측할 행성 선택">
             {planets.map(entry => (
               <button type="button" className="planet-card" key={entry.id} aria-pressed={entry.id === planet.id}
-                onClick={() => setSelection({ planet: entry })}>
+                onClick={() => selectPlanet(entry)}>
                 <img src={thumbnails[entry.id]} alt="" width="86" height="86" />
                 <span><strong>{entry.name}</strong><small>{entry.type}</small></span>
               </button>

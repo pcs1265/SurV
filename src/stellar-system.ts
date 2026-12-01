@@ -7,7 +7,7 @@ export const earthGravityParameter = 398600.4418;
 const auKm = 149597870.7;
 const solarRadiusKm = 695700;
 const solarTemperatureK = 5772;
-const auInSceneUnits = auKm / earthRadiusKm;
+export const auInSceneUnits = auKm / earthRadiusKm;
 
 export const star = {
   name: '오리온 A',
@@ -36,27 +36,35 @@ export function orbitalPeriodHours(orbit: Orbit) {
   return 365.256 * 24 * Math.sqrt(orbit.semiMajorAxisAu ** 3 / star.massSolar);
 }
 
-export function starOffsetAu(orbit: Orbit, hours: number): Vec3 {
+export function planetPosition(orbit: Orbit, hours: number): Vec3 {
   const period = orbitalPeriodHours(orbit);
   const mean = orbit.epochMeanAnomalyDegrees * radiansPerDegree + (hours % period) / period * 2 * Math.PI;
-  const { eccentricity: e, semiMajorAxisAu: a } = orbit;
+  const { eccentricity: e } = orbit;
   let eccentric = mean;
   for (let step = 0; step < 8; step++) {
     eccentric -= (eccentric - e * Math.sin(eccentric) - mean) / (1 - e * Math.cos(eccentric));
   }
-  const x = a * (Math.cos(eccentric) - e);
-  const z = a * Math.sqrt(1 - e * e) * Math.sin(eccentric);
+  return positionAtAnomaly(orbit, eccentric);
+}
+
+function positionAtAnomaly(orbit: Orbit, eccentric: number): Vec3 {
+  const { eccentricity: e, semiMajorAxisAu: a } = orbit;
+  const x = a * (Math.cos(eccentric) - e) * auInSceneUnits;
+  const z = a * Math.sqrt(1 - e * e) * Math.sin(eccentric) * auInSceneUnits;
   const periapsis = orbit.periapsisDegrees * radiansPerDegree;
   const tilt = orbit.inclinationDegrees * radiansPerDegree;
   const node = orbit.ascendingNodeDegrees * radiansPerDegree;
   const alongNode = x * Math.cos(periapsis) - z * Math.sin(periapsis);
   const acrossNode = x * Math.sin(periapsis) + z * Math.cos(periapsis);
   const flat = acrossNode * Math.cos(tilt);
-  // The selected planet is the observation origin. Negate its heliocentric position.
-  return [-alongNode * Math.cos(node) + flat * Math.sin(node),
-    -acrossNode * Math.sin(tilt), alongNode * Math.sin(node) + flat * Math.cos(node)];
+  return [alongNode * Math.cos(node) - flat * Math.sin(node),
+    acrossNode * Math.sin(tilt), -alongNode * Math.sin(node) - flat * Math.cos(node)];
 }
 
+export function orbitPath(orbit: Orbit, samples: number): Vec3[] {
+  return Array.from({ length: samples }, (_, index) =>
+    positionAtAnomaly(orbit, 2 * Math.PI * index / samples));
+}
 function stellarColor(temperature: number): Vec3 {
   const color = rgbWavelengths.map(wavelength => {
     const c = 1.438776877e7 / wavelength;
@@ -74,9 +82,4 @@ export function createStellarLight(): SceneLight {
     irradiance: stellarLuminosity * auInSceneUnits ** 2,
     photosphere: star.photosphere,
   };
-}
-
-export function starPosition(orbit: Orbit, hours: number): Vec3 {
-  const [x, y, z] = starOffsetAu(orbit, hours);
-  return [x * auInSceneUnits, y * auInSceneUnits, z * auInSceneUnits];
 }

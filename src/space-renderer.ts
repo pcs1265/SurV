@@ -133,6 +133,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
+  const projected = new Vector3();
+  let activeCamera: OrthographicCamera | PerspectiveCamera;
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
   const textures = new Map<string, DataTexture>();
   let light: SceneLight | undefined;
@@ -187,8 +189,18 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       renderer.setSize(width, height, false);
       sky.resize(width, height, density);
     },
+    setPlanetPosition(id: string, position: Vec3) {
+      bodies.get(id)?.group.position.set(...position);
+    },
+    project(position: Vec3) {
+      projected.set(...position).applyMatrix4(activeCamera.matrixWorldInverse);
+      if (-projected.z < activeCamera.near || -projected.z > activeCamera.far) return;
+      projected.applyMatrix4(activeCamera.projectionMatrix);
+      return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
+    },
     draw(view: SpaceCamera, elapsedHours = 0, frameLight = light) {
       const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
+      activeCamera = camera;
       camera.near = view.near;
       camera.far = view.far;
       let centerX: number, centerY: number;
