@@ -103,16 +103,11 @@ h1, h2, h3, p { margin: 0; }
 button.marker-label { pointer-events: auto; }
 .marker-label:hover { border-color: currentColor; }
 .marker-left .marker-label { left: auto; right: 13px; }
-.map-planet {
-  position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
-  filter: drop-shadow(0 0 4px #a3baf17a);
-  opacity: var(--map-opacity, 0);
-}
-.marker-star::before {
+.marker-label::before {
   content: ''; position: absolute; top: 50%; left: -13px;
   width: 20px; height: 20px; transform: translate(-50%, -50%);
 }
-.marker-left .marker-star::before { left: auto; right: -13px; transform: translate(50%, -50%); }
+.marker-left .marker-label::before { left: auto; right: -13px; transform: translate(50%, -50%); }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
 .planet-fallback img { width: min(48vw, 168px); }
 .star-preview {

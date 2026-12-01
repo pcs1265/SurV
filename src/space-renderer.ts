@@ -55,7 +55,10 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
   const cloudAltitude = { value: 0 };
   const viewToBody = { value: new Matrix3() };
   const surfaceMaterial = new ShaderMaterial({
-    uniforms: { ...optics, terrain, cloudAltitude, viewToBody, captureStellarCoverage },
+    uniforms: {
+      ...optics, terrain, cloudAltitude, viewToBody, captureStellarCoverage,
+      mapFill: { value: 0 },
+    },
     vertexShader,
     fragmentShader: surfaceShader,
   });
@@ -78,6 +81,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
   const transform = new Matrix4();
   const spinTransform = createSpinTransform();
   let spin: ScenePlanet['spin'];
+  let physicalRadius = 1;
 
   return {
     group,
@@ -87,14 +91,25 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
       group.setRotationFromEuler(rotation.set(...angles));
       spin = planet.spin;
-      optics.bodyRadius.value = planet.radius;
+      physicalRadius = planet.radius;
       terrain.value = texture;
       cloudAltitude.value = planet.appearance.cloudAltitude ?? 0;
       setOptics(optics, planet.appearance.atmosphere);
       atmosphere.visible = Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
-    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number) {
+    prepareView(
+      camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean,
+      elapsedHours: number, exposure: number, minimumAngularRadius: number,
+    ) {
+      optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
+      const depth = -optics.centerInView.value.z;
+      // The map enlarges the rendered globe only. Its position and illumination still use world units.
+      const displayRadius = Math.max(physicalRadius, depth * minimumAngularRadius);
+      optics.bodyRadius.value = displayRadius;
+      // Fill makes small map globes readable and recedes as they return to physical scale.
+      surfaceMaterial.uniforms.mapFill.value = .28 * (1 - physicalRadius / displayRadius);
+      group.scale.setScalar(displayRadius);
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
       // Atmospheric opacity attenuates the star mask only in the offscreen pass.
@@ -106,7 +121,6 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       direction.transformDirection(camera.matrixWorldInverse);
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
-      optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       viewToBody.value.setFromMatrix4(transform);
     },
@@ -116,6 +130,13 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       group.removeFromParent();
     },
   };
+}
+
+interface BodyDisplay {
+  starRadius?: number;
+  planetRadius?: number;
+  highlightRadius?: { id: string; radius: number };
+  stellarGlare?: number;
 }
 
 export function createSpaceRenderer(canvas: HTMLCanvasElement) {
@@ -152,6 +173,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
   const projected = new Vector3();
+  const glareEmission = new Vector3();
   let activeCamera: OrthographicCamera | PerspectiveCamera;
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
   const textures = new Map<string, DataTexture>();
@@ -233,7 +255,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       projected.applyMatrix4(activeCamera.projectionMatrix);
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
     },
-    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light, minimumStarRadius = 0) {
+    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light, display: BodyDisplay = {}) {
       const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
       activeCamera = camera;
       camera.near = view.near;
@@ -260,12 +282,23 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
       const exposure = view.exposure ?? 1;
-      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure, minimumStarRadius / Math.max(1, height));
+      const viewportHeight = Math.max(1, height);
+      const { starRadius = 0, planetRadius = 0, highlightRadius, stellarGlare = 1 } = display;
+      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure, starRadius / viewportHeight);
       captureStellarCoverage.value = Boolean(starBounds);
       if (frameLight) {
-        for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
+        const perspective = view.projection === 'perspective';
+        const anglePerPixel = perspective ? 2 / (viewportHeight * camera.projectionMatrix.elements[5]) : 0;
+        for (const [id, body] of bodies) {
+          const pixels = highlightRadius?.id === id ? Math.max(planetRadius, highlightRadius.radius) : planetRadius;
+          const angle = pixels * anglePerPixel;
+          body.prepareView(camera, frameLight, perspective, elapsedHours, exposure, angle / Math.hypot(1, angle));
+        }
       }
-      if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
+      if (starBounds) {
+        glareEmission.copy(star.emission).multiplyScalar(stellarGlare);
+        bloom.begin(canvas.width, canvas.height, starBounds, glareEmission);
+      }
       renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);

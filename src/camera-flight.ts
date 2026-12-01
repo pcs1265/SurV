@@ -48,6 +48,45 @@ export function createCenteredFlight(start: FlightPose, firstEnd: FlightPose) {
   };
 }
 
+export function createPlanetMapFlight(
+  start: FlightPose, end: FlightPose, departureCenter: Vec3 | undefined, mapDistance: number, arriving: boolean,
+) {
+  const close = arriving ? end : start;
+  const position = new Vector3();
+  const target = new Vector3();
+  const closeDistance = position.set(...close.position).distanceTo(target.set(...close.target));
+  const relayDistance = Math.max(closeDistance, mapDistance);
+
+  function fromBody(pose: FlightPose, distance: number, offset: Vec3 = [0, 0, 0]): FlightPose {
+    const [x, y, z] = pose.target;
+    const center: Vec3 = [x + offset[0], y + offset[1], z + offset[2]];
+    position.set(...pose.position).sub(target.set(x, y, z)).setLength(distance);
+    position.add(target.set(...center));
+    return { ...pose, target: center, position: position.toArray() };
+  }
+
+  // Join the long flight to a radial zoom at the distance where the globe reaches its map size.
+  const relay = fromBody(close, relayDistance);
+  const travel = arriving
+    ? createCameraFlight(start, relay, departureCenter, true)
+    : createCameraFlight(relay, end, departureCenter, false);
+  const zoomFraction = .52;
+  const travelFraction = 1 - zoomFraction;
+
+  return (destination: FlightPose, time: number, anchorOffset: Vec3): FlightPose => {
+    if (time <= 0) return start;
+    if (time >= 1) return destination;
+    if (arriving) {
+      if (time < travelFraction) return travel(fromBody(destination, relayDistance), time / travelFraction, anchorOffset);
+      const progress = smoothStep((time - travelFraction) / zoomFraction);
+      const distance = position.set(...destination.position).distanceTo(target.set(...destination.target));
+      return fromBody(destination, logarithmicMix(relayDistance, distance, progress));
+    }
+    if (time > zoomFraction) return travel(destination, (time - zoomFraction) / travelFraction, anchorOffset);
+    return fromBody(start, logarithmicMix(closeDistance, relayDistance, smoothStep(time / zoomFraction)), anchorOffset);
+  };
+}
+
 export function createCameraFlight(start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined, arriveRadially: boolean) {
   const origin = new Vector3(...start.position);
   const initialForward = new Vector3(...start.target).sub(origin).normalize();

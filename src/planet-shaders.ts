@@ -138,6 +138,7 @@ export const surfaceShader = /* glsl */ `
   uniform sampler2D terrain;
   uniform mat3 viewToBody;
   uniform float cloudAltitude;
+  uniform float mapFill;
   uniform bool captureStellarCoverage;
   varying vec3 localPoint;
 
@@ -149,7 +150,9 @@ export const surfaceShader = /* glsl */ `
   vec3 diffuse(vec3 color, vec3 point) {
     float direct = max(0.0, dot(normalize(point), sunDirection));
     vec3 transmitted = atmosphereRadius > 1.0 && direct > 0.0 ? sunTransmission(point) : vec3(1.0);
-    return color * (0.008 + direct * sunlight * transmitted);
+    vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
+    float fill = mapFill * (0.22 + 0.78 * max(0.0, dot(normalize(point), towardCamera)));
+    return color * (0.008 + fill + direct * sunlight * transmitted);
   }
 
   void main() {

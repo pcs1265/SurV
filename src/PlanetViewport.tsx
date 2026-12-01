@@ -100,9 +100,6 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
               return (
                 <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                   style={{ left: `${x * 100}%`, top: `${y * 100}%`, opacity }}>
-                  {entry && mapOpacity > 0 && (
-                    <img className="map-planet" src={thumbnails[entry.id]} alt="" width="22" height="22" />
-                  )}
                   <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
                     aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
                     onClick={() => onSelectBody(id)}>{name}</button>

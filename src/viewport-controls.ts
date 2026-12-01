@@ -3,13 +3,14 @@ import type { Vec3 } from './space-scene';
 import { clamp, planetAppearance, planets, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star } from './stellar-system';
 import { approach, nearestAngle, smoothStep } from './camera-motion';
-import { createCameraFlight, createCenteredFlight, type FlightPose } from './camera-flight';
+import { createCameraFlight, createCenteredFlight, createPlanetMapFlight, type FlightPose } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, zoom: 1 };
 const defaultMapView = { longitude: .36, latitude: .73, zoom: 1 };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
-const mapStarRadius = 4;
+const mapStarRadius = 2.75;
+const mapPlanetRadius = 8;
 const systemRadius = Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
 
 interface BodyLocation {
@@ -240,23 +241,36 @@ export function mountViewport(
   }
 
   function flightPose(delta: number, end: FlightPose) {
-    if (!nextView || !lastPose) return end;
+    if (!nextView || !lastPose || !currentView) return end;
     if (!flight) {
       const span = Math.hypot(
         end.position[0] - lastPose.position[0],
         end.position[1] - lastPose.position[1],
         end.position[2] - lastPose.position[2],
       );
-      const centered = currentView?.body === centralStar && nextView.body === centralStar
+      const centered = currentView.body === centralStar && nextView.body === centralStar
         && lastPose.target.every((coordinate, axis) => coordinate === light.position[axis]);
+      const arriving = currentView.view.kind === 'map' && nextView.view.kind === 'planet';
+      const departing = currentView.view.kind === 'planet' && nextView.view.kind === 'map'
+        && lastPose.target.every((coordinate, axis) => coordinate === lastAnchor?.center[axis]);
+      let sample;
+      if (centered) {
+        sample = createCenteredFlight(lastPose, end);
+      } else if (arriving || departing) {
+        const radius = arriving ? nextView.body.radius : currentView.body.radius;
+        const tangentRatio = layout.height / (2 * Math.tan(verticalFov * Math.PI / 360) * mapPlanetRadius);
+        sample = createPlanetMapFlight(lastPose, end, lastAnchor?.center, radius * Math.hypot(1, tangentRatio), arriving);
+      } else {
+        sample = createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map');
+      }
       flight = {
-        sample: centered ? createCenteredFlight(lastPose, end)
-          : createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map'),
+        sample,
         origin: lastAnchor, elapsed: 0, mapOpacity, starRadius,
         duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
       };
     } else {
-      flight.elapsed += delta;
+      // A stalled frame must not skip the close zoom and jump straight to the globe.
+      flight.elapsed += Math.min(83, delta);
     }
     const progress = flight.elapsed / flight.duration;
     if (progress >= 1) {
@@ -320,7 +334,16 @@ export function mountViewport(
     }
     starRadius = nextStarRadius;
     renderer.showOrbits(lastPlanet.id, mapOpacity);
-    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours, light, starRadius);
+    const from = currentView.view.kind;
+    const to = nextView?.view.kind;
+    const transferringPlanet = from === 'map' && to === 'planet' ? nextView?.body.id
+      : from === 'planet' && to === 'map' ? currentView.body.id : undefined;
+    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours, light, {
+      starRadius,
+      planetRadius: mapPlanetRadius * mapOpacity,
+      highlightRadius: transferringPlanet ? { id: transferringPlanet, radius: mapPlanetRadius } : undefined,
+      stellarGlare: 1 - .82 * mapOpacity,
+    });
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
     if (playing || nextView || camera.longitude !== goal.longitude
