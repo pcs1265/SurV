@@ -27,12 +27,14 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       varying vec2 diskPoint;
       void main() {
         float radius = length(diskPoint) * haloRadius;
-        float edge = max(fwidth(radius) * 0.5, 0.0001);
+        float edge = max(fwidth(radius) * 0.72, 0.0001);
         float disk = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
         float cosine = sqrt(max(0.0, 1.0 - radius * radius));
         vec3 surfaceRadiance = emission * radiance * (0.55 + 0.45 * cosine);
         if (hdr) {
-          gl_FragColor = vec4(surfaceRadiance, disk);
+          // Keep the saturated core from clipping partially covered edge pixels to white.
+          vec3 edgeColor = min(surfaceRadiance, vec3(1.0));
+          gl_FragColor = vec4(mix(edgeColor, surfaceRadiance, smoothstep(0.72, 0.98, disk)), disk);
           return;
         }
 
