@@ -97,17 +97,18 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
           <div className="sky-markers">
             {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
               const entry = planets.find(candidate => candidate.id === id);
-              const left = x > .84 || (x > .16 && entry && planets.indexOf(entry) % 2 === 0);
+              const left = entry && planets.indexOf(entry) % 2 === 0;
               const destination = flight?.kind === 'planet' ? flight.planet.id === id
                 : flight?.kind === 'star' && id === star.id;
               return (
                 <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                   style={{
-                    left: `${x * 100}%`, top: `${y * 100}%`, opacity, '--point-opacity': pointOpacity,
+                    left: `${x * 100}%`, top: `${y * 100}%`, opacity,
+                    '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
                   } as CSSProperties}>
-                  <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
+                  <button type="button" className={entry ? 'marker-hit' : 'marker-hit marker-star'}
                     aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
-                    onClick={() => onSelectBody(id)}>{name}</button>
+                    onClick={() => onSelectBody(id)}><span className="marker-label">{name}</span></button>
                 </div>
               );
             })}

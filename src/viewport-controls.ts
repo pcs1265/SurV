@@ -301,7 +301,8 @@ export function mountViewport(
     frame = 0;
     if (!currentView) return;
     if (playing && previousTime !== undefined) {
-      elapsedHours += (timestamp - previousTime) * simulatedHoursPerSecond / 1000;
+      // Keep short-period planets from leaping forward after a stalled render.
+      elapsedHours += Math.min(100, timestamp - previousTime) * simulatedHoursPerSecond / 1000;
     }
     previousTime = playing ? timestamp : undefined;
     const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);

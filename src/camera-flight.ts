@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import { nearestAngle, smoothStep } from './camera-motion';
 import type { Vec3 } from './space-scene';
 
@@ -12,6 +12,12 @@ export interface FlightPose {
 }
 
 const worldUp = new Vector3(0, 1, 0);
+
+function cameraOrientation(pose: FlightPose) {
+  const up = pose.up ? new Vector3(...pose.up) : worldUp;
+  const basis = new Matrix4().lookAt(new Vector3(...pose.position), new Vector3(...pose.target), up);
+  return new Quaternion().setFromRotationMatrix(basis);
+}
 
 function logarithmicMix(start: number, end: number, t: number) {
   return start * (end / start) ** t;
@@ -89,16 +95,14 @@ export function createPlanetMapFlight(
 
 export function createCameraFlight(start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined, arriveRadially: boolean) {
   const origin = new Vector3(...start.position);
-  const initialForward = new Vector3(...start.target).sub(origin).normalize();
   const initialDistance = origin.distanceTo(new Vector3(...start.target));
   const departureDirection = departureCenter ? origin.clone().sub(new Vector3(...departureCenter)).normalize() : undefined;
   const endPosition = new Vector3(...firstEnd.position);
   const span = origin.distanceTo(endPosition);
   const finalDistance = endPosition.distanceTo(new Vector3(...firstEnd.target));
   const exponent = Math.min(10, Math.log1p(span / Math.min(initialDistance, finalDistance)));
-  const previousForward = initialForward.clone();
-  const up = new Vector3(...(start.up ?? [0, 1, 0]));
-  up.addScaledVector(initialForward, -up.dot(initialForward)).normalize();
+  const startOrientation = cameraOrientation(start);
+  const endOrientation = cameraOrientation(firstEnd);
   const startPosition = new Vector3();
   const departure = new Vector3();
   const arrival = new Vector3();
@@ -106,9 +110,7 @@ export function createCameraFlight(start: FlightPose, firstEnd: FlightPose, depa
   const chord = new Vector3();
   const position = new Vector3();
   const forward = new Vector3();
-  const upright = new Vector3();
-  const cross = new Vector3();
-  const turn = new Quaternion();
+  const up = new Vector3();
   const rotation = new Quaternion();
 
   return (end: FlightPose, time: number, anchorOffset: Vec3): FlightPose => {
@@ -143,22 +145,11 @@ export function createCameraFlight(start: FlightPose, firstEnd: FlightPose, depa
     const lift = departureDirection && arriveRadially ? .32 : .1;
     position.y += span * lift * 16 * t ** 2 * remaining ** 2;
 
-    forward.subVectors(destination, position).normalize();
-    const aim = smoothStep(Math.min(1, time / .4));
-    turn.setFromUnitVectors(initialForward, forward);
-    forward.copy(initialForward).applyQuaternion(rotation.identity().slerp(turn, aim)).normalize();
-    // Carry the camera's up vector through the turn, including views of the poles.
-    up.applyQuaternion(turn.setFromUnitVectors(previousForward, forward));
-    previousForward.copy(forward);
-    const level = smoothStep(Math.max(0, (time - .68) / .32));
-    if (level > 0) {
-      upright.copy(worldUp).addScaledVector(forward, -worldUp.dot(forward));
-      if (upright.lengthSq() > .0001) {
-        upright.normalize();
-        const roll = Math.atan2(cross.crossVectors(up, upright).dot(forward), up.dot(upright));
-        up.applyAxisAngle(forward, roll * level);
-      }
-    }
+    // Follow one continuous rotation between the viewpoints. A look-at recalculated
+    // from the passing destination can reverse as the camera travels past it.
+    rotation.slerpQuaternions(startOrientation, endOrientation, easedTime);
+    forward.set(0, 0, -1).applyQuaternion(rotation);
+    up.set(0, 1, 0).applyQuaternion(rotation);
     const lookDistance = Math.max(1, position.distanceTo(destination));
     destination.copy(position).addScaledVector(forward, lookDistance);
     return {
