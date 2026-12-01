@@ -43,6 +43,8 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available && (!blackHole || blackHolePose !== undefined);
+  const observationUnavailable = unavailable || mountFailed;
+  const showFallback = observationUnavailable || (!available && view.kind !== 'map');
   const mapVisible = shown.kind === 'map' && controlsEnabled;
   const orbitEnabled = controlsEnabled && !flight && !travelling;
   const mapControls = view.kind === 'map';
@@ -56,7 +58,6 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const timeControlLabel = blackHole ? (playing ? '원반 일시정지' : '원반 재생') : (playing ? '시간 일시정지' : '시간 재생');
 
   useEffect(() => {
-    if (!renderer) return;
     const target = canvas.current!;
     const listeners = new AbortController();
     const { signal } = listeners;
@@ -67,7 +68,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
 
     target.addEventListener('webglcontextlost', () => setBlackHolePose(undefined), { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
-      if (signal.aborted) return;
+      if (signal.aborted || !renderer) return;
       viewport.current = mountViewport(renderer, target, input.current!, system, setZoom, setMarkers, setShown, setFlight, setBlackHolePose);
       setMounted(true);
     }).catch(error => {
@@ -145,7 +146,10 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
             })}
           </div>
         )}
-        {!controlsEnabled && (
+        {!controlsEnabled && !observationUnavailable && (
+          <p className="visually-hidden" role="status">3D 관측을 준비하는 중…</p>
+        )}
+        {!controlsEnabled && showFallback && (
           <div className="planet-fallback" key={viewKey}>
             {view.kind === 'map' ? (
               <ul className="fallback-list">
@@ -160,11 +164,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
             ) : (
               <PlanetPreview planet={view.planet} className="planet-fallback-preview" alt={`${view.planet.name} 미리보기`} />
             )}
-            {unavailable || mountFailed ? (
-              <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>
-            ) : (
-              <p role="status">3D 관측을 준비하는 중…</p>
-            )}
+            {observationUnavailable && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
           </div>
         )}
       </div>
