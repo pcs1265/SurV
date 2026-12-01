@@ -1,6 +1,6 @@
 const scope = new URL(self.registration.scope);
-const entry = new URL('index.html', scope);
-const assets = new Set(build.assets.map(path => new URL(path, scope).href));
+const index = new URL('index.html', scope);
+const assets = new Set(build.assets.map(path => path === 'index.html' ? scope.href : new URL(path, scope).href));
 const cachePrefix = `interstellar-atlas:${scope.href}:`;
 const cacheName = cachePrefix + build.version;
 
@@ -27,8 +27,8 @@ self.addEventListener('fetch', event => {
 
   const url = new URL(request.url);
   const isAppNavigation = request.mode === 'navigate' && url.origin === scope.origin
-    && (url.pathname === scope.pathname || url.pathname === entry.pathname);
-  const asset = isAppNavigation ? entry.href : url.href;
+    && (url.pathname === scope.pathname || url.pathname === index.pathname);
+  const asset = isAppNavigation ? scope.href : url.href;
   if (!assets.has(asset)) return;
 
   // Keep the HTML and its hashed assets on the same build until the next worker activates.

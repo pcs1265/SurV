@@ -11,7 +11,7 @@ const files = (await readdir(output, { recursive: true, withFileTypes: true }))
   .map(entry => join(entry.parentPath, entry.name))
   .filter(file => file !== fileURLToPath(workerOutput))
   .sort();
-const version = createHash('sha256');
+const version = createHash('sha256').update(worker);
 const assets = [];
 
 for (const file of files) {
