@@ -112,8 +112,18 @@ button.marker-label { pointer-events: auto; }
 }
 .map-markers .marker-label { left: 13px; }
 .map-markers .marker-left .marker-label { left: auto; right: 13px; }
+.map-markers .marker-star::before {
+  content: ''; position: absolute; top: 50%; left: -13px;
+  width: 20px; height: 20px; transform: translate(-50%, -50%);
+}
+.map-markers .marker-left .marker-star::before { left: auto; right: -13px; transform: translate(50%, -50%); }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
 .planet-fallback img { width: min(48vw, 168px); }
+.star-preview {
+  width: min(48vw, 168px); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle at 42% 39%, #fff3bf, #ffc97f 55%, #ce7c39 88%);
+  box-shadow: 0 0 26px #ffa65d66;
+}
 
 .viewer-footer { justify-self: center; padding: 0 12px max(20px, env(safe-area-inset-bottom)); }
 .controls, .zoom-controls { display: flex; justify-content: center; align-items: center; gap: 6px; }

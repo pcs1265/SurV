@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
+import type { ObservationView } from './viewport-controls';
 import { planetPhysicalMetrics, planets, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
 import { gases } from './atmosphere';
@@ -90,20 +91,26 @@ function StarDetails() {
 type Route =
   | { page: 'catalog' }
   | { page: 'map' }
-  | { page: 'star' }
+  | { page: 'star' | 'observe-star' }
   | { page: 'observe' | 'details'; planet: Planet };
-
-type View = { planet: Planet; overview: boolean };
 
 function readRoute(): Route {
   const [page, id, section, extra] = window.location.hash.slice(1).split('/');
   if (page === 'orbits' && !id) return { page: 'map' };
   if (page === 'star' && !id) return { page: 'star' };
+  if (page === 'star' && id === 'observe' && !section) return { page: 'observe-star' };
   const planet = planets.find(entry => entry.id === id);
   if (page === 'planet' && planet && !extra && (!section || section === 'details')) {
     return { page: section ? 'details' : 'observe', planet };
   }
   return { page: 'catalog' };
+}
+
+function requestedView(route: Route): ObservationView | null {
+  if (route.page === 'observe') return { kind: 'planet', planet: route.planet };
+  if (route.page === 'map') return { kind: 'map' };
+  if (route.page === 'observe-star') return { kind: 'star' };
+  return null;
 }
 
 function planetHref(planet: Planet) {
@@ -145,7 +152,7 @@ function Catalog() {
           ))}
         </ul>
       </section>
-      <a className="star-link" href="#star">
+      <a className="star-link" href="#star/observe">
         <span className="star-icon" aria-hidden="true" />
         <span><strong>{star.name}</strong><small>중심 항성 · {star.type}</small></span>
       </a>
@@ -155,31 +162,27 @@ function Catalog() {
 
 export function App() {
   const [route, setRoute] = useState(readRoute);
-  const [view, setView] = useState<View | null>(() => {
-    if (route.page === 'observe') return { planet: route.planet, overview: false };
-    if (route.page === 'map') return { planet: planets[0], overview: true };
-    return null;
-  });
+  const [view, setView] = useState(() => requestedView(route));
   const main = useRef<HTMLElement>(null);
   const focusPage = useRef(false);
   const space = useRef<HTMLCanvasElement>(null);
-  const viewing = route.page === 'map' || route.page === 'observe';
+  const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-star';
 
   useEffect(() => {
     const changeRoute = () => {
       const next = readRoute();
       focusPage.current = true;
       setRoute(next);
-      setView(previous => {
-        if (next.page === 'observe') {
-          if (previous?.planet === next.planet && !previous.overview) return previous;
-          return { planet: next.planet, overview: false };
-        }
-        if (next.page === 'map' && !previous?.overview) {
-          return { planet: previous?.planet ?? planets[0], overview: true };
-        }
-        return previous;
-      });
+      const destination = requestedView(next);
+      if (destination) {
+        setView(previous => {
+          if (destination.kind !== previous?.kind) return destination;
+          if (destination.kind === 'planet' && previous.kind === 'planet' && destination.planet !== previous.planet) {
+            return destination;
+          }
+          return previous;
+        });
+      }
     };
     window.addEventListener('hashchange', changeRoute);
     return () => window.removeEventListener('hashchange', changeRoute);
@@ -190,7 +193,9 @@ export function App() {
       '.observation:not([hidden]) [data-page-heading], .content [data-page-heading]',
     );
     if (heading) {
-      const section = route.page === 'details' ? ' 행성 정보' : route.page === 'observe' ? ' 관측' : '';
+      const section = route.page === 'details' ? ' 행성 정보'
+        : route.page === 'star' ? ' 항성 정보'
+        : route.page === 'observe' || route.page === 'observe-star' ? ' 관측' : '';
       document.title = `${heading.textContent}${section} · 성간 항로`;
     }
     if (!focusPage.current) return;
@@ -216,7 +221,7 @@ export function App() {
           <div className="observation" hidden={!viewing}>
             <div className="space-background" aria-hidden="true"><canvas ref={space} id="space-canvas" /></div>
             <PlanetViewport view={view} canvas={space} active={viewing}
-              onSelectPlanet={planet => { window.location.hash = planetHref(planet); }} />
+              onSelectBody={id => { window.location.hash = id === star.id ? '#star/observe' : `#planet/${id}`; }} />
           </div>
         )}
         {route.page === 'catalog' && <Catalog />}
@@ -249,6 +254,7 @@ export function App() {
                     <h1 data-page-heading tabIndex={-1}>{star.name}</h1>
                     <p className="type-label">{star.type}</p>
                   </div>
+                  <a className="details-link" href="#star/observe">항성 관측</a>
                 </div>
                 <StarDetails />
               </>

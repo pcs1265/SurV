@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { maxZoom, minZoom, planets, type Planet } from './planets';
+import { maxZoom, minZoom, planets } from './planets';
+import { star } from './stellar-system';
 import { thumbnails } from './thumbnails';
 import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
-export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
+export function PlanetViewport({ view, canvas, active, onSelectBody }: {
   view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
-  onSelectPlanet: (planet: Planet) => void;
+  onSelectBody: (id: string) => void;
   active: boolean;
 }) {
   const input = useRef<HTMLDivElement>(null);
@@ -19,10 +20,11 @@ export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available;
-  const mapVisible = shown.overview && controlsEnabled;
+  const mapVisible = shown.kind === 'map' && controlsEnabled;
   const orbitEnabled = controlsEnabled && !flight;
-  const planet = controlsEnabled ? shown.planet : view.planet;
-  const subtitle = flight && controlsEnabled ? '비행 중' : view.overview ? '' : view.planet.type;
+  const body = view.kind === 'planet' ? view.planet : star;
+  const shownBody = shown.kind === 'planet' ? shown.planet : star;
+  const subtitle = flight && controlsEnabled ? '비행 중' : view.kind === 'map' ? '' : body.type;
 
   useEffect(() => {
     const target = canvas.current!;
@@ -57,7 +59,7 @@ export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
   }, [canvas]);
 
   useEffect(() => {
-    if (mounted) viewport.current?.requestView(view.planet, view.overview);
+    if (mounted) viewport.current?.requestView(view);
   }, [mounted, view]);
 
   useEffect(() => {
@@ -75,33 +77,33 @@ export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
           <a href="#">오리온 항성계</a>
         </nav>
         <div className="view-caption">
-          {!view.overview && <div className="planet-code">{view.planet.code}</div>}
-          <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.overview ? '궤도 지도' : view.planet.name}</h1>
+          {view.kind === 'planet' && <div className="planet-code">{view.planet.code}</div>}
+          {view.kind === 'star' && <div className="eyebrow">중심 항성</div>}
+          <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
           <p aria-live="polite">{subtitle}</p>
         </div>
-        {!view.overview && (
-          <a className="details-link" href={`#planet/${view.planet.id}/details`}>행성 정보</a>
-        )}
+        {view.kind === 'planet' && <a className="details-link" href={`#planet/${view.planet.id}/details`}>행성 정보</a>}
+        {view.kind === 'star' && <a className="details-link" href="#star">항성 정보</a>}
       </div>
       <div className="stage" id="planet-view">
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
-          aria-label={mapVisible ? '3D 궤도 지도' : `${planet.name} 행성 지형`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
+          aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'star' ? '광구' : '행성 지형'}`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
         {controlsEnabled && (
           <div className={`sky-markers${mapVisible && !flight ? ' map-markers' : ''}`}>
-            {markers.map(({ id, name, x, y, distanceAu }) => {
+            {markers.map(({ id, name, x, y, distanceAu, selected }) => {
               const entry = planets.find(candidate => candidate.id === id);
               const left = x > .84 || (x > .16 && (mapVisible ? entry && planets.indexOf(entry) % 2 === 0 : x > .5));
-              const destination = flight?.overview === false && flight.planet.id === id;
+              const destination = flight?.kind === 'planet' ? flight.planet.id === id
+                : flight?.kind === 'star' && id === star.id;
               return (
-                <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${id === planet.id ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
+                <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                   style={{ left: `${x * 100}%`, top: `${y * 100}%` }}>
                   {entry && mapVisible && !flight && (
                     <img className="map-planet" src={thumbnails[entry.id]} alt="" width="22" height="22" />
                   )}
-                  {entry ? (
-                    <button type="button" className="marker-label" aria-label={`${name} 관측`}
-                      title={`${name} · ${distanceAu.toFixed(2)} AU`} onClick={() => onSelectPlanet(entry)}>{name}</button>
-                  ) : <span className="marker-label marker-star" title={`${distanceAu.toFixed(2)} AU`}>{name}</span>}
+                  <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
+                    aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
+                    onClick={() => onSelectBody(id)}>{name}</button>
                 </div>
               );
             })}
@@ -109,13 +111,16 @@ export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
         )}
         {!controlsEnabled && (
           <div className="planet-fallback">
-            {view.overview ? (
+            {view.kind === 'map' ? (
               <ul className="fallback-list">
+                <li><a href="#star/observe">{star.name}</a></li>
                 {planets.map(entry => (
                   <li key={entry.id}><a href={`#planet/${entry.id}`}>{entry.name}</a></li>
                 ))}
               </ul>
-            ) : <img src={thumbnails[planet.id]} alt={`${planet.name} 행성`} />}
+            ) : view.kind === 'star' ? (
+              <div className="star-preview" role="img" aria-label={`${star.name} 미리보기`} />
+            ) : <img src={thumbnails[view.planet.id]} alt={`${view.planet.name} 행성`} />}
             {!available && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
           </div>
         )}
@@ -140,8 +145,7 @@ export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
           </button>
         </div>
         <p id="viewer-help" className={mapVisible ? 'viewer-help' : 'visually-hidden'}>
-          {mapVisible ? '드래그 또는 방향키로 회전 · 스크롤 또는 두 손가락으로 확대'
-            : '드래그나 방향키로 행성 주위를 둘러보고, 두 손가락을 벌리거나 스크롤해 확대합니다.'}
+          드래그 또는 방향키로 회전 · 스크롤 또는 두 손가락으로 확대
         </p>
       </div>
     </section>

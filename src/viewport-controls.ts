@@ -5,9 +5,7 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle } from './camera-motion';
 import { createCameraFlight, type FlightPose } from './camera-flight';
 
-const startLongitude = .43;
-const startLatitude = .21;
-const defaultPlanetView = { longitude: startLongitude, latitude: startLatitude, zoom: 1 };
+const defaultOrbitView = { longitude: .43, latitude: .21, zoom: 1 };
 const defaultMapView = { longitude: .36, latitude: .73, zoom: 1 };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
@@ -26,11 +24,25 @@ export interface SkyMarker {
   x: number;
   y: number;
   distanceAu: number;
+  selected: boolean;
 }
 
-export interface ObservationView {
-  planet: Planet;
-  overview: boolean;
+export type ObservationView =
+  | { kind: 'map' }
+  | { kind: 'star' }
+  | { kind: 'planet'; planet: Planet };
+
+interface ObservationTarget {
+  id: string;
+  name: string;
+  radius: number;
+  exposure: number;
+  positionAt: (hours: number) => Vec3;
+}
+
+interface RequestedView {
+  view: ObservationView;
+  body: ObservationTarget;
 }
 
 function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly BodyLocation[]) {
@@ -66,28 +78,36 @@ export function mountViewport(
   const catalog = planets.map(planet => ({
     ...planet,
     radius: planet.radiusKm / earthRadiusKm,
+    exposure: Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65),
+    positionAt: (hours: number) => planetPosition(planet.orbit, hours),
   }));
-  const centralStar = { id: 'star', name: star.name, position: light.position, radius: light.radius };
+  const centralStar: ObservationTarget = {
+    id: star.id, name: star.name, radius: light.radius,
+    // The close-up exposure preserves the photosphere's brightness variations.
+    exposure: .00008, positionAt: () => light.position,
+  };
+  const targets = [...catalog, centralStar];
   let pinch: { distance: number; zoom: number } | undefined;
-  const planetCamera = { ...defaultPlanetView };
+  const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
   const mapCamera = { ...defaultMapView };
   const mapGoal = { ...mapCamera };
+  const starCamera = { ...defaultOrbitView };
+  const starGoal = { ...starCamera };
   let camera = planetCamera;
   let goal = planetGoal;
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
-  type CatalogPlanet = typeof catalog[number];
-  let selected: CatalogPlanet | undefined;
-  let overview = false;
-  let nextView: { planet: CatalogPlanet; overview: boolean } | undefined;
+  let currentView: RequestedView | undefined;
+  let lastPlanet = planets[0];
+  let nextView: RequestedView | undefined;
   let flight: {
     sample: ReturnType<typeof createCameraFlight>;
-    origin?: { planet: CatalogPlanet; center: Vec3 };
+    origin?: { body: ObservationTarget; center: Vec3 };
     elapsed: number;
     duration: number;
   } | undefined;
   let lastPose: FlightPose | undefined;
-  let lastAnchor: { planet: CatalogPlanet; center: Vec3 } | undefined;
+  let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
   let active = true;
   let playing = false;
   let contextLost = false;
@@ -104,7 +124,7 @@ export function mountViewport(
 
   renderer.setScene({
     planets: catalog.map(planet => ({
-      id: planet.id, appearance: planetAppearance(planet), position: planetPosition(planet.orbit, 0),
+      id: planet.id, appearance: planetAppearance(planet), position: planet.positionAt(0),
       radius: planet.radius, spin: { ...planet.spin, referencePlane: planet.orbit },
     })),
     light,
@@ -131,7 +151,7 @@ export function mountViewport(
   }
 
   function invalidate() {
-    if (active && selected && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
+    if (active && currentView && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
   }
 
   function suspend() {
@@ -151,30 +171,24 @@ export function mountViewport(
     input.classList.remove('dragging');
   }
 
-  function showView(planet: CatalogPlanet, map: boolean) {
-    const changedPlanet = selected !== planet;
-    selected = planet;
-    overview = map;
+  function finishFlight() {
+    if (!nextView) return;
+    currentView = nextView;
+    nextView = undefined;
+    flight = undefined;
     clearPointers();
-    if (changedPlanet) {
-      Object.assign(planetGoal, defaultPlanetView);
+    const { view } = currentView;
+    if (view.kind === 'planet' && lastPlanet !== view.planet) {
+      lastPlanet = view.planet;
+      Object.assign(planetGoal, defaultOrbitView);
       Object.assign(planetCamera, planetGoal);
     }
-    camera = map ? mapCamera : planetCamera;
-    goal = map ? mapGoal : planetGoal;
+    camera = view.kind === 'map' ? mapCamera : view.kind === 'star' ? starCamera : planetCamera;
+    goal = view.kind === 'map' ? mapGoal : view.kind === 'star' ? starGoal : planetGoal;
     onZoom(goal.zoom);
     lastMarkers = undefined;
-    onViewChange({ planet, overview });
-  }
-
-  function finishFlight() {
-    if (nextView) {
-      const request = nextView;
-      nextView = undefined;
-      flight = undefined;
-      showView(request.planet, request.overview);
-      onFlightChange(null);
-    }
+    onViewChange(view);
+    onFlightChange(null);
   }
 
   function advanceCamera(delta: number) {
@@ -189,8 +203,8 @@ export function mountViewport(
     camera.zoom = approach(camera.zoom, goal.zoom, delta);
   }
 
-  function observationPose(planet: CatalogPlanet, map: boolean): FlightPose {
-    if (map) {
+  function observationPose({ view, body }: RequestedView): FlightPose {
+    if (view.kind === 'map') {
       const distance = overviewDistance / mapCamera.zoom;
       const horizontal = distance * Math.cos(mapCamera.latitude);
       return {
@@ -203,10 +217,10 @@ export function mountViewport(
         far: distance + systemRadius * 1.2, exposure: 1,
       };
     }
-    const target = planetPosition(planet.orbit, elapsedHours);
-    const framing = planet === selected ? planetCamera : defaultPlanetView;
+    const target = body.positionAt(elapsedHours);
+    const framing = view.kind === 'star' ? starCamera : view.planet === lastPlanet ? planetCamera : defaultOrbitView;
     // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
-    const distance = planet.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
+    const distance = body.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
     const horizontal = distance * Math.cos(framing.latitude);
     return {
       position: [
@@ -214,8 +228,7 @@ export function mountViewport(
         target[1] - distance * Math.sin(framing.latitude),
         target[2] + horizontal * Math.cos(framing.longitude),
       ],
-      target, near: .1 * planet.radius, far: distance + systemRadius * 2,
-      exposure: Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65),
+      target, near: .1 * body.radius, far: distance + systemRadius * 2, exposure: body.exposure,
     };
   }
 
@@ -228,7 +241,7 @@ export function mountViewport(
         end.position[2] - lastPose.position[2],
       );
       flight = {
-        sample: createCameraFlight(lastPose, end, lastAnchor?.center, !nextView.overview),
+        sample: createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map'),
         origin: lastAnchor, elapsed: 0,
         duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
       };
@@ -242,8 +255,8 @@ export function mountViewport(
     }
     let offset: Vec3 = [0, 0, 0];
     if (flight.origin) {
-      const { planet, center } = flight.origin;
-      const point = planetPosition(planet.orbit, elapsedHours);
+      const { body, center } = flight.origin;
+      const point = body.positionAt(elapsedHours);
       offset = [point[0] - center[0], point[1] - center[1], point[2] - center[2]];
     }
     return flight.sample(end, progress, offset);
@@ -251,7 +264,7 @@ export function mountViewport(
 
   function draw(timestamp: number) {
     frame = 0;
-    if (!selected) return;
+    if (!currentView) return;
     if (playing && previousTime !== undefined) {
       elapsedHours += (timestamp - previousTime) * simulatedHoursPerSecond / 1000;
     }
@@ -263,28 +276,27 @@ export function mountViewport(
       resize();
       layoutDirty = false;
     }
-    const locations: BodyLocation[] = catalog.map(planet => ({
-      id: planet.id, name: planet.name, radius: planet.radius, position: planetPosition(planet.orbit, elapsedHours),
+    const locations: BodyLocation[] = targets.map(({ id, name, radius, positionAt }) => ({
+      id, name, radius, position: positionAt(elapsedHours),
     }));
-    for (const body of locations) renderer.setPlanetPosition(body.id, body.position);
-    const pose = nextView
-      ? flightPose(delta, observationPose(nextView.planet, nextView.overview))
-      : observationPose(selected, overview);
+    for (const body of locations) {
+      if (body.id !== star.id) renderer.setPlanetPosition(body.id, body.position);
+    }
+    const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
     lastPose = pose;
+    const mapVisible = currentView.view.kind === 'map' && !nextView;
     if (nextView) {
-      // Retargeting during departure still needs to clear the nearby globe.
+      // A redirected flight still needs to depart radially from any nearby body.
       const nearby = locations.findIndex(body => Math.hypot(
         body.position[0] - pose.position[0], body.position[1] - pose.position[1], body.position[2] - pose.position[2],
       ) < body.radius * 22);
-      lastAnchor = nearby < 0 ? undefined : { planet: catalog[nearby], center: locations[nearby].position };
+      lastAnchor = nearby < 0 ? undefined : { body: targets[nearby], center: locations[nearby].position };
     } else {
-      lastAnchor = overview ? undefined : { planet: selected, center: pose.target };
+      lastAnchor = mapVisible ? undefined : { body: currentView.body, center: pose.target };
     }
-    const mapVisible = overview && !nextView;
-    renderer.showOrbits(mapVisible ? selected.id : undefined);
+    renderer.showOrbits(mapVisible ? lastPlanet.id : undefined);
     renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours);
-    const focus = mapVisible ? light.position : locations[catalog.indexOf(selected)].position;
-    drawMarkers([...locations, centralStar], selected.id, pose.position, focus);
+    drawMarkers(locations, currentView.body.id, pose.position, currentView.body.positionAt(elapsedHours), mapVisible);
     if (playing || nextView || camera.longitude !== goal.longitude
       || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom) invalidate();
     else previousFrame = undefined;
@@ -295,10 +307,9 @@ export function mountViewport(
     return point && { x: point.x * layout.width - layout.left, y: point.y * layout.height - layout.top };
   }
 
-  function drawMarkers(locations: BodyLocation[], selectedId: string, observer: Vec3, focus: Vec3) {
+  function drawMarkers(locations: BodyLocation[], selectedId: string, observer: Vec3, focus: Vec3, map: boolean) {
     const markers: SkyMarker[] = [];
-    const map = overview && !nextView;
-    const destination = nextView?.overview === false ? nextView.planet.id : undefined;
+    const destination = nextView?.view.kind === 'map' ? undefined : nextView?.body.id;
     for (const body of locations) {
       if (!map && body.id === selectedId && body.id !== destination) continue;
       if (body.id === destination && Math.hypot(
@@ -310,6 +321,7 @@ export function mountViewport(
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
+        selected: map && body.id === lastPlanet.id,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
       });
@@ -317,7 +329,7 @@ export function mountViewport(
     if (lastMarkers?.length === markers.length && markers.every((marker, index) => {
       const previous = lastMarkers?.[index];
       return previous?.id === marker.id && previous.x === marker.x && previous.y === marker.y
-        && previous.distanceAu === marker.distanceAu;
+        && previous.distanceAu === marker.distanceAu && previous.selected === marker.selected;
     })) return;
     lastMarkers = markers;
     onMarkers(markers);
@@ -334,7 +346,7 @@ export function mountViewport(
 
   function reset() {
     if (nextView) return;
-    const initial = overview ? defaultMapView : defaultPlanetView;
+    const initial = currentView?.view.kind === 'map' ? defaultMapView : defaultOrbitView;
     goal.longitude = nearestAngle(camera.longitude, initial.longitude);
     goal.latitude = initial.latitude;
     updateZoom(initial.zoom);
@@ -382,7 +394,7 @@ export function mountViewport(
     }
     const sensitivity = 3 / Math.max(1, Math.min(input.clientWidth, input.clientHeight));
     goal.longitude = camera.longitude += dx * sensitivity;
-    const pitch = dy * sensitivity * (overview ? 1 : -1);
+    const pitch = dy * sensitivity * (currentView?.view.kind === 'map' ? 1 : -1);
     goal.latitude = camera.latitude = clamp(camera.latitude + pitch, -1.45, 1.45);
     invalidate();
   }, { signal });
@@ -400,11 +412,12 @@ export function mountViewport(
 
   input.addEventListener('keydown', event => {
     if (nextView) return;
+    const pitch = currentView?.view.kind === 'map' ? .16 : -.16;
     switch (event.key) {
       case 'ArrowLeft': goal.longitude -= .16; break;
       case 'ArrowRight': goal.longitude += .16; break;
-      case 'ArrowUp': goal.latitude = clamp(goal.latitude + (overview ? .16 : -.16), -1.45, 1.45); break;
-      case 'ArrowDown': goal.latitude = clamp(goal.latitude + (overview ? -.16 : .16), -1.45, 1.45); break;
+      case 'ArrowUp': goal.latitude = clamp(goal.latitude + pitch, -1.45, 1.45); break;
+      case 'ArrowDown': goal.latitude = clamp(goal.latitude - pitch, -1.45, 1.45); break;
       default: return;
     }
     event.preventDefault();
@@ -438,19 +451,16 @@ export function mountViewport(
   window.addEventListener('scroll', updateLayout, { passive: true, signal });
 
   return {
-    requestView(planet: Planet, map: boolean) {
-      const entry = catalog.find(candidate => candidate.id === planet.id);
-      if (!entry) return;
-      if (nextView?.planet === entry && nextView.overview === map) return;
-      if (!nextView && selected === entry && overview === map) {
-        if (!map) reset();
-        return;
-      }
-      nextView = { planet: entry, overview: map };
+    requestView(view: ObservationView) {
+      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id) : centralStar;
+      if (!body) return;
+      const requested = nextView ?? currentView;
+      if (requested?.view.kind === view.kind && requested.body === body) return;
+      nextView = { view, body };
       flight = undefined;
       clearPointers();
-      if (!selected || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();
-      else onFlightChange(nextView);
+      if (!currentView || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();
+      else onFlightChange(view);
       invalidate();
     },
     setActive(next: boolean) {

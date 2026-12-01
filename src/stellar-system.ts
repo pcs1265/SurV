@@ -10,6 +10,7 @@ const solarTemperatureK = 5772;
 export const auInSceneUnits = auKm / earthRadiusKm;
 
 export const star = {
+  id: 'star',
   name: '오리온 A',
   type: 'K형 주계열성',
   massSolar: .88,
