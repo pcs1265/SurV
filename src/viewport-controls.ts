@@ -5,10 +5,13 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle, smoothStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
-import { createCameraFlight, createCenteredFlight, createPlanetMapFlight, type FlightPose } from './camera-flight';
+import {
+  createCameraFlight, createCenteredFlight, createDirectApproach, createPlanetDepartureFlight,
+  directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
+} from './camera-flight';
 
-const defaultOrbitView = { longitude: .43, latitude: .21, ...initialMapFraming };
-const defaultMapView = { longitude: .36, latitude: .73, ...initialMapFraming };
+const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
+const defaultMapView = { longitude: .36, latitude: .73, roll: 0, ...initialMapFraming };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
 const markerHandoffRadius = 1.25;
@@ -48,6 +51,7 @@ interface RequestedView {
   view: ObservationView;
   body: ObservationTarget;
   initialFraming: typeof defaultOrbitView;
+  approach?: { target: Vec3; screen: { x: number; y: number } | undefined };
 }
 
 function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly BodyLocation[]) {
@@ -190,12 +194,13 @@ export function mountViewport(
 
   function finishFlight() {
     if (!nextView) return;
-    currentView = nextView;
+    const { approach, ...arrived } = nextView;
+    currentView = arrived;
     nextView = undefined;
     flight = undefined;
     clearPointers();
     const { view } = currentView;
-    if (view.kind === 'planet' && lastPlanet !== view.planet) {
+    if (view.kind === 'planet' && (lastPlanet !== view.planet || approach)) {
       lastPlanet = view.planet;
       Object.assign(planetGoal, currentView.initialFraming);
       Object.assign(planetCamera, planetGoal);
@@ -229,7 +234,7 @@ export function mountViewport(
     return { ...defaultOrbitView, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
   }
 
-  function observationPose({ view, body, initialFraming }: RequestedView): FlightPose {
+  function observationPose({ view, body, initialFraming, approach }: RequestedView): FlightPose {
     if (view.kind === 'map') {
       const distance = overviewDistance;
       const horizontal = distance * Math.cos(mapCamera.latitude);
@@ -244,7 +249,8 @@ export function mountViewport(
       };
     }
     const target = body.positionAt(elapsedHours);
-    const framing = view.kind === 'star' ? starCamera : view.planet === lastPlanet ? planetCamera : initialFraming;
+    const framing = view.kind === 'star' ? starCamera :
+      view.planet === lastPlanet && !approach ? planetCamera : initialFraming;
     // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
     const distance = body.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
     const horizontal = distance * Math.cos(framing.latitude);
@@ -254,7 +260,9 @@ export function mountViewport(
         target[1] - distance * Math.sin(framing.latitude),
         target[2] + horizontal * Math.cos(framing.longitude),
       ],
-      target, near: .1 * body.radius, far: distance + systemRadius * 2, exposure: body.exposure,
+      target,
+      up: orbitUp(framing.longitude, framing.latitude, framing.roll),
+      near: .1 * body.radius, far: distance + systemRadius * 2, exposure: body.exposure,
     };
   }
 
@@ -268,16 +276,18 @@ export function mountViewport(
       );
       const centered = currentView.body === centralStar && nextView.body === centralStar
         && lastPose.target.every((coordinate, axis) => coordinate === light.position[axis]);
-      const arriving = currentView.view.kind === 'map' && nextView.view.kind === 'planet';
       const departing = currentView.view.kind === 'planet' && nextView.view.kind === 'map'
         && lastPose.target.every((coordinate, axis) => coordinate === lastAnchor?.center[axis]);
       let sample;
       if (centered) {
         sample = createCenteredFlight(lastPose, end);
-      } else if (arriving || departing) {
-        const radius = arriving ? nextView.body.radius : currentView.body.radius;
+      } else if (nextView.approach) {
+        const obstacles = targets.filter(body => body !== nextView?.body)
+          .map(body => ({ position: body.positionAt(elapsedHours), radius: body.radius }));
+        sample = createDirectApproach(lastPose, end, nextView.approach.target, obstacles);
+      } else if (departing) {
         const tangentRatio = focalLength / markerHandoffRadius;
-        sample = createPlanetMapFlight(lastPose, end, lastAnchor?.center, radius * Math.hypot(1, tangentRatio), arriving);
+        sample = createPlanetDepartureFlight(lastPose, end, lastAnchor?.center, currentView.body.radius * Math.hypot(1, tangentRatio));
       } else {
         sample = createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map');
       }
@@ -352,6 +362,17 @@ export function mountViewport(
         panY: start.panY + (end.panY - start.panY) * movement,
         zoom: start.zoom * (end.zoom / start.zoom) ** movement,
       };
+      const screen = nextView.approach?.screen;
+      if (screen) {
+        const slope = projectedSlope(pose, nextView.body.positionAt(elapsedHours));
+        if (slope) {
+          // Keep the marker in view as the lens zoom and pointing direction change.
+          const remaining = 1 - directApproachBlend(progress);
+          const focal = focalLength * projection.zoom;
+          projection.panX = screen.x * remaining - slope.x * focal / layout.stageWidth;
+          projection.panY = screen.y * remaining - slope.y * focal / layout.stageHeight;
+        }
+      }
     }
     lastProjection = { ...projection };
     const screenCenter = [
@@ -512,7 +533,8 @@ export function mountViewport(
     const sensitivity = 3 / Math.max(1, Math.min(input.clientWidth, input.clientHeight));
     goal.longitude = camera.longitude += dx * sensitivity;
     const pitch = dy * sensitivity * (map ? 1 : -1);
-    goal.latitude = camera.latitude = clamp(camera.latitude + pitch, -1.45, 1.45);
+    const latitudeLimit = Math.max(1.45, Math.abs(currentView?.initialFraming.latitude ?? 0));
+    goal.latitude = camera.latitude = clamp(camera.latitude + pitch, -latitudeLimit, latitudeLimit);
     invalidate();
   }, { signal });
 
@@ -550,11 +572,12 @@ export function mountViewport(
       return;
     }
     const pitch = map ? .16 : -.16;
+    const latitudeLimit = Math.max(1.45, Math.abs(currentView?.initialFraming.latitude ?? 0));
     switch (event.key) {
       case 'ArrowLeft': goal.longitude -= .16; break;
       case 'ArrowRight': goal.longitude += .16; break;
-      case 'ArrowUp': goal.latitude = clamp(goal.latitude + pitch, -1.45, 1.45); break;
-      case 'ArrowDown': goal.latitude = clamp(goal.latitude - pitch, -1.45, 1.45); break;
+      case 'ArrowUp': goal.latitude = clamp(goal.latitude + pitch, -latitudeLimit, latitudeLimit); break;
+      case 'ArrowDown': goal.latitude = clamp(goal.latitude - pitch, -latitudeLimit, latitudeLimit); break;
       default: return;
     }
     event.preventDefault();
@@ -593,8 +616,20 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      const initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultOrbitView;
-      nextView = { view, body, initialFraming };
+      let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultOrbitView;
+      let approach: RequestedView['approach'];
+      if (view.kind === 'planet' && currentView?.view.kind === 'map' && lastPose) {
+        const target = body.positionAt(elapsedHours);
+        const point = projectToStage(target);
+        approach = { target, screen: point && {
+          x: point.x / layout.stageWidth - .5, y: point.y / layout.stageHeight - .5,
+        } };
+        initialFraming = {
+          ...initialFraming, ...framingFromCamera(lastPose, target),
+          zoom: lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
+        };
+      }
+      nextView = { view, body, initialFraming, approach };
       flight = undefined;
       clearPointers();
       if (!currentView || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();
