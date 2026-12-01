@@ -3,7 +3,6 @@ import { maxZoom, minZoom } from './planets';
 import { mapMaxZoom, mapMinZoom } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { systemHref } from './navigation';
-import { PlanetPreview } from './PlanetPreview';
 import { MapGestureHelp } from './MapGestureHelp';
 import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
@@ -123,17 +122,12 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
         )}
         {!controlsEnabled && (
           <div className="planet-fallback">
-            {view.kind === 'map' ? (
-              <ul className="fallback-list">
-                <li><a href={systemHref(system, 'star/observe')}>{star.name}</a></li>
-                {planets.map(entry => (
-                  <li key={entry.id}><a href={systemHref(system, `planet/${entry.id}`)}>{entry.name}</a></li>
-                ))}
-              </ul>
-            ) : view.kind === 'star' ? (
+            {view.kind === 'star' && (
               <div className="star-preview" role="img" aria-label={`${star.name} 미리보기`} />
-            ) : <PlanetPreview planet={view.planet} alt={`${view.planet.name} 행성`} />}
-            {!available && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
+            )}
+            <p role="status">
+              {available ? '3D 관측을 준비하는 중…' : '이 브라우저에서 3D 관측을 사용할 수 없습니다.'}
+            </p>
           </div>
         )}
       </div>
@@ -155,7 +149,7 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
             </button>
           </div>
           <p id="viewer-help" className="viewer-help">
-            {mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
+            {controlsEnabled && (mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대')}
           </p>
         </div>
         <nav ref={dock} className="body-dock" aria-label="관측 대상">
@@ -165,7 +159,7 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
           {planets.map(planet => (
             <a key={planet.id} href={systemHref(system, `planet/${planet.id}`)}
               aria-current={view.kind === 'planet' && view.planet === planet ? 'page' : undefined}>
-              <PlanetPreview planet={planet} />{planet.name}
+              {planet.name}
             </a>
           ))}
         </nav>

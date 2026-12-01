@@ -5,7 +5,6 @@ import type { ObservationView } from './viewport-controls';
 import { planetPhysicalMetrics, type Planet } from './planets';
 import { orionSystem, type StarSystem } from './galaxy';
 import { GalaxyMap } from './GalaxyMap';
-import { PlanetPreview } from './PlanetPreview';
 import { readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
@@ -118,15 +117,10 @@ function Catalog({ system }: { system: StarSystem }) {
         <ul className="planet-list">
           {planets.map(entry => (
             <li key={entry.id}>
-              <a className={`planet-card planet-card--${entry.appearance.terrain}`} href={systemHref(system, `planet/${entry.id}`)}>
-                <div className="card-visual">
-                  <span className="planet-code">{entry.code}</span>
-                  <PlanetPreview planet={entry} />
-                </div>
-                <div className="card-label">
-                  <strong>{entry.name}</strong>
-                  <small>{entry.type}</small>
-                </div>
+              <a className="planet-card" href={systemHref(system, `planet/${entry.id}`)}>
+                <span className="planet-code">{entry.code}</span>
+                <strong>{entry.name}</strong>
+                <small>{entry.type}</small>
               </a>
             </li>
           ))}
@@ -233,20 +227,17 @@ export function App() {
                 <nav className="breadcrumbs" aria-label="현재 위치">
                   <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
                   <a href={systemHref(system)}>{system.name} 항성계</a>
-                  {route.page === 'details' && (
-                    <><span aria-hidden="true">/</span><a href={systemHref(system, `planet/${route.planet.id}`)}>{route.planet.name} 관측</a></>
-                  )}
                 </nav>
                 {route.page === 'details' ? (
                   <>
-                    <div className="dossier-header">
+                    <div className="dossier-header dossier-header--planet">
                       <div>
                         <p className="eyebrow">행성 정보 · {route.planet.code}</p>
                         <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
                         <p className="type-label">{route.planet.type}</p>
                         <p className="summary">{route.planet.description}</p>
                       </div>
-                      <PlanetPreview className="dossier-planet" planet={route.planet} />
+                      <a className="details-link" href={systemHref(system, `planet/${route.planet.id}`)}>행성 관측</a>
                     </div>
                     <PlanetDetails planet={route.planet} system={system} />
                   </>

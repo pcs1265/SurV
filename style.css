@@ -151,7 +151,6 @@ h1, h2, h3, p { margin: 0; }
 .marker-label:hover, .marker-dot:hover + .marker-label { border-color: currentColor; }
 .marker-left .marker-label { --marker-offset: calc(-100% - 13px); }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
-.planet-fallback img { width: min(48vw, 168px); }
 .star-preview {
   width: min(48vw, 168px); aspect-ratio: 1; border-radius: 50%;
   background: radial-gradient(circle at 42% 39%, #fff3bf, #ffc97f 55%, #ce7c39 88%);
@@ -167,12 +166,12 @@ h1, h2, h3, p { margin: 0; }
   border-top: 1px solid var(--line); background: var(--chrome);
 }
 .body-dock a {
-  display: flex; flex: none; align-items: center; gap: 7px; min-height: 44px; padding: 3px 9px;
+  display: flex; flex: none; align-items: center; justify-content: center; gap: 7px; min-height: 44px; min-width: 52px; padding: 3px 9px;
   border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: .875rem; white-space: nowrap;
 }
 .body-dock a[aria-current="page"], .body-dock a:hover { border-color: var(--line); background: var(--panel); color: var(--accent); }
 .body-dock a:focus-visible { outline-offset: -3px; }
-.body-dock img, .body-dock .star-icon, .body-dock .generated-preview { width: 26px; height: 26px; }
+.body-dock .star-icon { width: 18px; height: 18px; }
 .controls button, .icon-button {
   width: 44px; height: 44px; padding: 0;
   display: grid; place-items: center; border: 1px solid var(--line);
@@ -225,20 +224,11 @@ h1, h2, h3, p { margin: 0; }
   list-style: none; padding: 0; margin: 0;
 }
 .planet-card {
-  display: flex; flex-direction: column; height: 100%; overflow: hidden;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
-  --planet-glow: #315966;
+  display: flex; flex-direction: column; align-items: start; justify-content: center; gap: 3px;
+  height: 100%; min-height: 92px; padding: 10px 12px;
+  overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
 }
-.card-visual {
-  position: relative; display: grid; place-items: center; min-width: 0; height: clamp(94px, 14vw, 165px);
-  background: radial-gradient(ellipse at 52% 67%, var(--planet-glow), #151b1f 77%);
-}
-.card-visual .planet-code { position: absolute; top: 11px; left: 13px; color: #d0d9ed; }
-.card-visual img {
-  width: clamp(64px, 10vw, 130px); height: auto; margin-top: 16px;
-  transition: transform 220ms var(--ease-out);
-}
-.card-label { padding: 12px 14px 14px; flex: 1; border-top: 1px solid var(--line); }
+.planet-card small { margin-top: 0; }
 .star-link {
   display: flex; align-items: center; gap: 13px; margin-top: 18px;
   padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
@@ -258,7 +248,7 @@ h1, h2, h3, p { margin: 0; }
 }
 .type-label { margin-top: 6px; color: var(--muted); }
 .summary { margin-top: 10px; max-width: 58ch; color: #d3ddf5; line-height: 1.65; word-break: keep-all; }
-.dossier-planet { display: block; width: clamp(60px, 17vw, 144px); height: auto; flex: none; }
+.dossier-header--planet { align-items: start; flex-wrap: wrap; }
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
 .detail-panel { padding: clamp(14px, 2.4vw, 22px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .detail-panel h2 { margin-bottom: 12px; font-size: 1.0625rem; }
@@ -269,19 +259,16 @@ h1, h2, h3, p { margin: 0; }
 }
 .metrics dt { color: var(--muted); font-size: .875rem; }
 .metrics dd { margin: 0; font-size: .9rem; text-align: right; }
-.resources, .fallback-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
-.resources li, .fallback-list a {
+.resources { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.resources li {
   border: 1px solid var(--line); background: #1b263c; border-radius: 8px;
   color: #d3ddf5; padding: 5px 9px; font-size: .875rem;
 }
-.fallback-list { justify-content: center; }
-.fallback-list a { display: grid; place-items: center; min-height: 44px; }
 
 .planet-card, .star-link, .main-nav a, .details-link { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
 @media (hover: hover) {
   .controls button:hover:not(:disabled), .planet-card:hover,
-  .star-link:hover, .details-link:hover, .fallback-list a:hover, .fullscreen-button:hover { border-color: var(--accent); }
-  .planet-card:hover img { transform: scale(1.07); }
+  .star-link:hover, .details-link:hover, .fullscreen-button:hover { border-color: var(--accent); }
   .main-nav a:hover, .breadcrumbs a:hover { color: var(--accent); }
 }
 
@@ -305,8 +292,8 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .marker-label, .play-icon, .pause-icon { animation: none; }
   .marker-label, .controls button, .icon-button, .reset-icon,
-  .planet-card, .planet-card img, .star-link, .main-nav a, .details-link { transition: none; }
-  .controls button:active:not(:disabled), .icon-button:active, .planet-card:hover img,
+  .planet-card, .star-link, .main-nav a, .details-link { transition: none; }
+  .controls button:active:not(:disabled), .icon-button:active,
   .icon-button:active:not(:disabled) .reset-icon { transform: none; }
 }
 
@@ -389,27 +376,6 @@ h1, h2, h3, p { margin: 0; }
   .galaxy-directory { display: flex; flex-direction: column; min-height: 0; }
   .galaxy-results { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 }
-
-.planet-card--desert { --planet-glow: #654439; }
-.planet-card--gas { --planet-glow: #64573d; }
-.planet-card--ice { --planet-glow: #3a4d6c; }
-.planet-card--rock { --planet-glow: #4c3d43; }
-.generated-preview {
-  display: block; aspect-ratio: 1; border-radius: 50%; width: clamp(68px, 11vw, 130px);
-  background: radial-gradient(ellipse at 28% 29%, #8acbd5, #2d788d 39%, #164356 59%, #030a17 82%);
-  box-shadow: -2px -1px 7px #73b5dd54;
-}
-.generated-preview--desert { background: radial-gradient(ellipse at 28% 29%, #f2c39c, #bb7042 39%, #683823 62%, #170d0d 82%); box-shadow: -2px -1px 7px #e6a26a50; }
-.generated-preview--gas {
-  background: radial-gradient(ellipse at 28% 29%, #fce9ba4a, #0f071e30 52%, #160d22 80%),
-    repeating-linear-gradient(163deg, #8775a3 0%, #baa1b8 9%, #e1bdba 16%, #68608c 24%);
-  box-shadow: -2px -1px 7px #bf8ed950;
-}
-.generated-preview--ice { background: radial-gradient(ellipse at 28% 29%, #e2f5ff, #7eaecb 43%, #376088 64%, #101627 86%); }
-.generated-preview--rock { background: radial-gradient(ellipse at 28% 29%, #847575, #4c3439 54%, #151015 82%); }
-.card-visual .generated-preview { margin-top: 18px; }
-.generated-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
-.planet-fallback .generated-preview { width: min(48vw, 168px); }
 
 @media (max-width: 760px) {
   .galaxy-screen { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
