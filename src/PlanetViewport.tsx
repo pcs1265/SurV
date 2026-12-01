@@ -82,7 +82,7 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
         </nav>
         <div className="view-caption">
           <div className={`viewer-kicker ${view.kind === 'planet' ? 'planet-code' : 'eyebrow'}`}>
-            {view.kind === 'planet' ? view.planet.code : view.kind === 'star' ? '중심 항성' : ''}
+            {view.kind === 'planet' ? view.planet.code : view.kind === 'star' ? '중심 항성' : system.architecture}
           </div>
           <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
           <p aria-live="polite">{subtitle}</p>

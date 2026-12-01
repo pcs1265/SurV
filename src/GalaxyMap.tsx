@@ -40,7 +40,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
   const [query, setQuery] = useState('');
   const search = query.trim().toLowerCase();
   const orionDistance = distanceFromOrion(selected);
-  const matching = systems.filter(system => `${system.name} ${system.code}`.toLowerCase().includes(search));
+  const matching = systems.filter(system => `${system.name} ${system.code} ${system.architecture}`.toLowerCase().includes(search));
 
   useEffect(() => {
     const element = field.current;
@@ -234,6 +234,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
               </div>
             </div>
             <dl className="metrics">
+              <div><dt>궤도 배치</dt><dd>{selected.architecture}</dd></div>
               <div><dt>중심 항성</dt><dd>{selected.star.type}</dd></div>
               <div><dt>행성</dt><dd>{selected.planets.length}개</dd></div>
               {orionDistance > 0 && <div><dt>오리온에서</dt><dd>{number.format(orionDistance)} 광년</dd></div>}
@@ -243,13 +244,13 @@ export function GalaxyMap({ active, selected, onSelect }: {
           </section>
           <section className="galaxy-directory" aria-labelledby="galaxy-directory-title">
             <h2 id="galaxy-directory-title">항성계 목록</h2>
-            <input aria-label="항성계 검색" type="search" placeholder="이름 또는 코드 검색" value={query}
+            <input aria-label="항성계 검색" type="search" placeholder="이름, 코드, 궤도 배치 검색" value={query}
               onChange={event => setQuery(event.currentTarget.value)} />
             <ul className="galaxy-results">
               {matching.map(system => (
                 <li key={system.id}>
                   <button type="button" aria-pressed={system === selected} onClick={() => onSelect(system)}>
-                    <span>{system.name}</span><small>{system.code}</small>
+                    <span>{system.name}<span className="system-architecture">{system.architecture}</span></span><small>{system.code}</small>
                   </button>
                 </li>
               ))}

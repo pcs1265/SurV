@@ -9,6 +9,7 @@ export interface StarSystem {
   position: Vec3;
   star: Star;
   luminosity: number;
+  architecture: string;
   planets: readonly Planet[];
 }
 
@@ -46,6 +47,88 @@ function round(value: number, digits = 2) {
   return Number(value.toFixed(digits));
 }
 
+const architectures = [
+  { name: '밀집형 행성계', innerOrbit: [.045, .17], spacing: [1.16, 1.33], eccentricity: [.004, .045], tilt: 5 },
+  { name: '거대 행성계', innerOrbit: [.33, 1.0], spacing: [1.32, 1.85], eccentricity: [.025, .16], tilt: 12 },
+  { name: '기울어진 편심계', innerOrbit: [.24, .75], spacing: [1.13, 1.47], eccentricity: [.15, .37], tilt: 39 },
+  { name: '먼 얼음계', innerOrbit: [1.2, 2.6], spacing: [1.23, 1.59], eccentricity: [.01, .13], tilt: 10 },
+] as const;
+
+function between(random: () => number, [min, max]: readonly [number, number]) {
+  return min + random() * (max - min);
+}
+
+const rocky: Planet = {
+  ...planets[1], type: '화산 행성', radiusKm: 3740, massEarth: .22, bondAlbedo: .16,
+  appearance: { terrain: 'rock', seed: 0 },
+  atmosphere: {
+    ...planets[1].atmosphere, pressureBar: .016,
+    optics: { height: .024, molecularScaleHeight: .007,
+      aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 } },
+  },
+  description: '검은 용암 지각 사이로 주황색 화산 지대가 이어집니다.',
+  resources: ['철', '규산염', '황'],
+};
+
+function generatePlanets(count: number, code: string, name: string, luminosity: number, seed: number) {
+  const random = seededRandom(seed);
+  const profileIndex = Math.floor(random() * architectures.length);
+  const profile = architectures[profileIndex];
+  const giantSlot = Math.floor(random() * count);
+  const gapSlot = 1 + Math.floor(random() * (count - 1));
+  const plane = Math.round(random() * 360);
+  let distance = Math.sqrt(luminosity) * between(random, profile.innerOrbit);
+  let outerEdge = 0;
+  const lastSurfaceVariant = new Map<Planet['appearance']['terrain'], number>();
+
+  const children = Array.from({ length: count }, (_, slot): Planet => {
+    const eccentricity = round(between(random, profile.eccentricity), 3);
+    const gap = slot === gapSlot && profileIndex === 1 ? between(random, [2.4, 3.8]) : between(random, profile.spacing);
+    const axis = round(slot === 0 ? distance : Math.max(distance, outerEdge * gap / (1 - eccentricity)), 4);
+    const temperature = 278.3 * luminosity ** .25 / Math.sqrt(axis);
+    const preset = profileIndex === 1 && (slot === giantSlot || (slot > giantSlot && random() < .42))
+      ? planets[2] : profileIndex === 3 ? (slot === 0 && random() < .3 ? planets[2] : planets[3])
+      : temperature > 375 ? (random() < .72 ? rocky : planets[1]) : temperature > 310 ? planets[1]
+      : temperature > 225 ? planets[0] : (profileIndex === 2 && random() < .44 ? planets[2] : planets[3]);
+    const radiusScale = between(random, preset === planets[2] ? [.48, 1.5] : [.65, 1.48]);
+    const firstVariant = Math.floor(random() * 4);
+    const previousVariant = lastSurfaceVariant.get(preset.appearance.terrain);
+    const surfaceVariant = (previousVariant === undefined ? firstVariant : (previousVariant + 1) % 4) as 0 | 1 | 2 | 3;
+    lastSurfaceVariant.set(preset.appearance.terrain, surfaceVariant);
+    const { atmosphere } = preset;
+    const opticalDensity = between(random, [.35, 1.8]);
+    const planet: Planet = {
+      ...preset, id: `p-${slot + 1}`, name: `${name} ${String.fromCharCode(98 + slot)}`,
+      code: `${code}-${String(slot + 1).padStart(2, '0')}`,
+      appearance: { ...preset.appearance, seed: Math.floor(random() * 1000000), surfaceVariant },
+      atmosphere: {
+        ...atmosphere, pressureBar: round(atmosphere.pressureBar * opticalDensity, 3),
+        optics: { ...atmosphere.optics, aerosols: {
+          ...atmosphere.optics.aerosols, opticalDepth550: atmosphere.optics.aerosols.opticalDepth550 * between(random, [.35, 1.7]),
+        } },
+      },
+      radiusKm: Math.round(preset.radiusKm * radiusScale),
+      massEarth: round(preset.massEarth * radiusScale ** 3, 3),
+      orbit: {
+        semiMajorAxisAu: axis, eccentricity,
+        inclinationDegrees: round(random() * profile.tilt, 1),
+        ascendingNodeDegrees: Math.round(plane + random() * (profileIndex === 2 ? 180 : 34)) % 360,
+        periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
+      },
+      spin: {
+        tiltDegrees: round(random() * 85, 1), azimuthDegrees: Math.round(random() * 360),
+        primeMeridianDegrees: Math.round(random() * 360), periodHours: Math.round(preset.spin.periodHours * (.65 + random() * 1.1)),
+      },
+    };
+    const { equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
+    planet.temperatureC = Math.round(equilibriumTemperatureK - 273.15 + (preset === planets[0] ? 25 : 0));
+    outerEdge = axis * (1 + eccentricity);
+    distance = axis;
+    return planet;
+  });
+  return { architecture: profile.name, planets: children };
+}
+
 function generateSystem(index: number): StarSystem {
   const random = seededRandom(8675309 + Math.imul(index, 6619));
   const name = `${names[(index - 1) % names.length]} ${Math.ceil(index / names.length)}`;
@@ -64,41 +147,17 @@ function generateSystem(index: number): StarSystem {
     } },
   };
   const luminosity = luminosityOf(centralStar);
-  let distance = Math.sqrt(luminosity) * (.28 + random() * .23);
-  const children = Array.from({ length: 3 + Math.floor(random() * 4) }, (_, slot): Planet => {
-    const axis = round(distance, 3);
-    const baselineTemperature = 278.3 * luminosity ** .25 / Math.sqrt(axis);
-    const preset = baselineTemperature > 330 ? planets[1] : baselineTemperature > 270 ? planets[0]
-      : baselineTemperature > 220 || random() > .65 ? planets[3] : planets[2];
-    const radiusScale = .78 + random() * .56;
-    const planet: Planet = {
-      ...preset, id: `p-${slot + 1}`, name: `${name} ${String.fromCharCode(98 + slot)}`,
-      code: `${code}-${String(slot + 1).padStart(2, '0')}`,
-      appearance: { ...preset.appearance, seed: Math.floor(random() * 1000000) },
-      radiusKm: Math.round(preset.radiusKm * radiusScale),
-      massEarth: round(preset.massEarth * radiusScale ** 3, 3),
-      orbit: {
-        semiMajorAxisAu: axis, eccentricity: round(.01 + random() * .10, 3),
-        inclinationDegrees: round(random() * 13, 1), ascendingNodeDegrees: Math.round(random() * 360),
-        periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
-      },
-      spin: {
-        tiltDegrees: round(random() * 42, 1), azimuthDegrees: Math.round(random() * 360),
-        primeMeridianDegrees: Math.round(random() * 360), periodHours: Math.round(preset.spin.periodHours * (.7 + random() * .8)),
-      },
-    };
-    const { equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
-    planet.temperatureC = Math.round(equilibriumTemperatureK - 273.15 + (preset === planets[0] ? 25 : 0));
-    // Even at the maximum generated eccentricity, neighboring radial ranges remain separate.
-    distance *= 1.6 + random() * .46;
-    return planet;
-  });
-  return { id: code.toLowerCase(), name, code, position: origin, star: centralStar, luminosity, planets: children };
+  random(); // Keep the count at its original seed position so existing planet links still resolve.
+  const count = 3 + Math.floor(random() * 4);
+  return {
+    id: code.toLowerCase(), name, code, position: origin, star: centralStar, luminosity,
+    ...generatePlanets(count, code, name, luminosity, 23017 + Math.imul(index, 27449)),
+  };
 }
 
 export const orionSystem: StarSystem = {
   id: 'orion', name: '오리온', code: 'ORI', position: spiralPosition(26300, 1, -.06, 55),
-  star, luminosity: luminosityOf(star), planets,
+  star, luminosity: luminosityOf(star), planets, architecture: '혼성 행성계',
 };
 
 export const systems: readonly StarSystem[] = [

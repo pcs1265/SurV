@@ -173,7 +173,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       const inUse = new Set<string>();
       for (const planet of world.planets) {
         active.add(planet.id);
-        const key = `${planet.appearance.terrain}:${planet.appearance.seed}`;
+        const key = `${planet.appearance.terrain}:${planet.appearance.seed}:${planet.appearance.surfaceVariant ?? 0}`;
         inUse.add(key);
         let texture = textures.get(key);
         if (!texture) {

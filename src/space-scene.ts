@@ -1,7 +1,7 @@
 import type { CelestialRotation } from './celestial-rotation';
 
 export type Vec3 = readonly [number, number, number];
-export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice';
+export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice' | 'rock';
 export const rgbWavelengths = [680, 550, 440] as const;
 
 export interface AtmosphereOptics {
@@ -22,6 +22,7 @@ export interface AtmosphereOptics {
 export interface PlanetAppearance {
   terrain: Terrain;
   seed: number;
+  surfaceVariant?: 0 | 1 | 2 | 3;
   cloudAltitude?: number;
   atmosphere?: AtmosphereOptics;
 }

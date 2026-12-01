@@ -350,6 +350,7 @@ button.marker-label { pointer-events: auto; }
   display: flex; justify-content: space-between; align-items: center; gap: 7px; width: 100%; min-height: 42px;
   border: 0; border-radius: 6px; color: inherit; text-align: left; padding: 5px 8px; background: transparent; font-size: .875rem;
 }
+.system-architecture { display: block; color: var(--muted); font-size: .75rem; }
 .galaxy-results button small { color: var(--muted); font: .75rem var(--mono); }
 .galaxy-results button[aria-pressed="true"], .galaxy-results button:hover { background: #202d39; }
 .galaxy-results button:focus-visible { outline-offset: -2px; }
@@ -357,6 +358,7 @@ button.marker-label { pointer-events: auto; }
 .planet-card--desert { --planet-glow: #654439; }
 .planet-card--gas { --planet-glow: #64573d; }
 .planet-card--ice { --planet-glow: #3a4d6c; }
+.planet-card--rock { --planet-glow: #4c3d43; }
 .generated-preview {
   display: block; aspect-ratio: 1; border-radius: 50%; width: clamp(68px, 11vw, 130px);
   background: radial-gradient(ellipse at 28% 29%, #8acbd5, #2d788d 39%, #164356 59%, #030a17 82%);
@@ -369,6 +371,7 @@ button.marker-label { pointer-events: auto; }
   box-shadow: -2px -1px 7px #bf8ed950;
 }
 .generated-preview--ice { background: radial-gradient(ellipse at 28% 29%, #e2f5ff, #7eaecb 43%, #376088 64%, #101627 86%); }
+.generated-preview--rock { background: radial-gradient(ellipse at 28% 29%, #847575, #4c3439 54%, #151015 82%); }
 .card-visual .generated-preview { margin-top: 18px; }
 .generated-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
 .planet-fallback .generated-preview { width: min(48vw, 168px); }

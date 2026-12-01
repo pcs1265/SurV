@@ -46,6 +46,7 @@ interface ObservationTarget {
 interface RequestedView {
   view: ObservationView;
   body: ObservationTarget;
+  initialFraming: typeof defaultOrbitView;
 }
 
 function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly BodyLocation[]) {
@@ -84,7 +85,8 @@ export function mountViewport(
   const catalog = planets.map(planet => ({
     ...planet,
     radius: planet.radiusKm / earthRadiusKm,
-    exposure: Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65),
+    exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
+      : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / system.luminosity, .001, 12),
     positionAt: (hours: number) => planetPosition(planet.orbit, hours, star.massSolar),
   }));
   const centralStar: ObservationTarget = {
@@ -105,7 +107,7 @@ export function mountViewport(
   let goal = planetGoal;
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   let currentView: RequestedView | undefined;
-  let lastPlanet = planets[0];
+  let lastPlanet: Planet | undefined;
   let nextView: RequestedView | undefined;
   let flight: {
     sample: ReturnType<typeof createCameraFlight>;
@@ -190,7 +192,7 @@ export function mountViewport(
     const { view } = currentView;
     if (view.kind === 'planet' && lastPlanet !== view.planet) {
       lastPlanet = view.planet;
-      Object.assign(planetGoal, defaultOrbitView);
+      Object.assign(planetGoal, currentView.initialFraming);
       Object.assign(planetCamera, planetGoal);
     }
     camera = view.kind === 'map' ? mapCamera : view.kind === 'star' ? starCamera : planetCamera;
@@ -213,7 +215,14 @@ export function mountViewport(
     camera.zoom = approach(camera.zoom, goal.zoom, delta);
   }
 
-  function observationPose({ view, body }: RequestedView): FlightPose {
+  function initialPlanetFraming(planet: Planet, body: ObservationTarget) {
+    if (system.id === 'orion') return defaultOrbitView;
+    const [x, y, z] = body.positionAt(elapsedHours);
+    const longitude = Math.atan2(x, -z) + (planet.appearance.seed % 2 === 0 ? .78 : -.78);
+    return { longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45, zoom: 1 };
+  }
+
+  function observationPose({ view, body, initialFraming }: RequestedView): FlightPose {
     if (view.kind === 'map') {
       const distance = overviewDistance / mapCamera.zoom;
       const horizontal = distance * Math.cos(mapCamera.latitude);
@@ -228,7 +237,7 @@ export function mountViewport(
       };
     }
     const target = body.positionAt(elapsedHours);
-    const framing = view.kind === 'star' ? starCamera : view.planet === lastPlanet ? planetCamera : defaultOrbitView;
+    const framing = view.kind === 'star' ? starCamera : view.planet === lastPlanet ? planetCamera : initialFraming;
     // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
     const distance = body.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
     const horizontal = distance * Math.cos(framing.latitude);
@@ -327,7 +336,7 @@ export function mountViewport(
       const blend = smoothStep(clamp((progress - (enteringMap ? .4 : 0)) / .6, 0, 1));
       mapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
     }
-    renderer.showOrbits(lastPlanet.id, mapOpacity);
+    renderer.showOrbits((lastPlanet ?? planets[0]).id, mapOpacity);
     renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
@@ -360,7 +369,7 @@ export function mountViewport(
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
-        selected: mapOpacity > 0 && body.id === lastPlanet.id, opacity, pointOpacity,
+        selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0]).id, opacity, pointOpacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
       });
@@ -386,7 +395,7 @@ export function mountViewport(
 
   function reset() {
     if (nextView) return;
-    const initial = currentView?.view.kind === 'map' ? defaultMapView : defaultOrbitView;
+    const initial = currentView?.view.kind === 'map' ? defaultMapView : currentView?.initialFraming ?? defaultOrbitView;
     goal.longitude = nearestAngle(camera.longitude, initial.longitude);
     goal.latitude = initial.latitude;
     updateZoom(initial.zoom);
@@ -496,7 +505,8 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      nextView = { view, body };
+      const initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultOrbitView;
+      nextView = { view, body, initialFraming };
       flight = undefined;
       clearPointers();
       if (!currentView || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();

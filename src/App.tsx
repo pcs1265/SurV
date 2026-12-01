@@ -106,7 +106,7 @@ function Catalog({ system }: { system: StarSystem }) {
       <div className="catalog-header">
         <div>
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
-          <p className="catalog-intro">행성을 선택해 궤도에서 관측하세요.</p>
+          <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
         <a className="map-card" href={systemHref(system, 'orbits')}>
           <span className="map-card-art" aria-hidden="true"><i /><i /><i /></span>
