@@ -1,6 +1,6 @@
 import {
   Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh,
-  OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
+  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
   ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
 import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
@@ -49,13 +49,13 @@ function opticalUniforms() {
   };
 }
 
-function createPlanetMesh(geometry: SphereGeometry) {
+function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { value: boolean }) {
   const optics = opticalUniforms();
   const terrain = { value: null as DataTexture | null };
   const cloudAltitude = { value: 0 };
   const viewToBody = { value: new Matrix3() };
   const surfaceMaterial = new ShaderMaterial({
-    uniforms: { ...optics, terrain, cloudAltitude, viewToBody },
+    uniforms: { ...optics, terrain, cloudAltitude, viewToBody, captureStellarCoverage },
     vertexShader,
     fragmentShader: surfaceShader,
   });
@@ -68,8 +68,7 @@ function createPlanetMesh(geometry: SphereGeometry) {
     blending: CustomBlending,
     blendSrc: SrcAlphaFactor,
     blendDst: OneMinusSrcAlphaFactor,
-    // Atmospheric opacity attenuates the star mask without adding scattered light to it.
-    blendSrcAlpha: ZeroFactor,
+    blendSrcAlpha: OneFactor,
     blendDstAlpha: OneMinusSrcAlphaFactor,
   });
   const atmosphere = new Mesh(geometry, atmosphereMaterial);
@@ -94,6 +93,8 @@ function createPlanetMesh(geometry: SphereGeometry) {
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
     prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean) {
+      // Atmospheric opacity attenuates the star mask only in the offscreen pass.
+      atmosphereMaterial.blendSrcAlpha = captureStellarCoverage.value ? ZeroFactor : OneFactor;
       const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
       const distance = Math.max(direction.length(), 0.0001);
       optics.sunlight.value.set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
@@ -119,6 +120,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const captureBackground = background.clone().convertLinearToSRGB();
   renderer.setClearColor(background, 1);
   const bloom = createStellarBloom(renderer);
+  const captureStellarCoverage = { value: false };
   const scene = new Scene();
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
@@ -151,7 +153,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry);
+          body = createPlanetMesh(geometry, captureStellarCoverage);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -201,14 +203,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       camera.position.set(...view.position);
       camera.lookAt(target.set(...view.target));
       camera.updateMatrixWorld();
-      if (light) {
-        for (const body of bodies.values()) body.prepareView(camera, light, view.projection === 'perspective');
-      }
-
       sky.camera.quaternion.copy(camera.quaternion);
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
       const starBounds = star.update(light, camera, sky.camera);
+      captureStellarCoverage.value = Boolean(starBounds);
+      if (light) {
+        for (const body of bodies.values()) body.prepareView(camera, light, view.projection === 'perspective');
+      }
       if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
       renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);
       renderer.clear();

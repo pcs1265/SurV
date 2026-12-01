@@ -136,6 +136,7 @@ export const surfaceShader = /* glsl */ `
   uniform sampler2D terrain;
   uniform mat3 viewToBody;
   uniform float cloudAltitude;
+  uniform bool captureStellarCoverage;
   varying vec3 localPoint;
 
   vec2 terrainUv(vec3 direction) {
@@ -166,8 +167,7 @@ export const surfaceShader = /* glsl */ `
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
-    // Opaque planets replace the stellar visibility mask as well as the scene color.
-    gl_FragColor = vec4(displayColor(surface), 0.0);
+    gl_FragColor = vec4(displayColor(surface), captureStellarCoverage ? 0.0 : 1.0);
   }
 `;
 

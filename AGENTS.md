@@ -26,7 +26,7 @@ Use TypeScript and keep data and rendering independent of React. Use PascalCase 
 
 The renderer takes a scene and an independent camera. The observation screen uses a perspective camera with a fixed field of view. Zoom moves the camera along the orbit radius, and the percentage describes the apparent size of the selected globe. Each planet has a world position and radius. Atmospheric heights are expressed as fractions of that radius. Optical depths are vertical columns at 550 nm for molecular and aerosol scattering, or three representative wavelengths for absorption. The shader integrates incoming and outgoing light paths using the same equations for every planet. The catalog uses illustrative optical parameters for its fictional atmospheres. The model uses single scattering and a spherical density profile.
 
-The bloom capture stores scene color in RGB and visible stellar coverage in alpha. Opaque non-emissive surfaces write zero coverage, atmospheric opacity attenuates existing coverage, and distant background stars leave it unchanged. The bloom pass combines the resolved coverage with the scene light's radiance. Use the same coverage convention when adding render layers.
+The offscreen bloom capture stores scene color in RGB and visible stellar coverage in alpha. In that pass, opaque non-emissive surfaces write zero coverage, atmospheric opacity attenuates existing coverage, and distant background stars leave it unchanged. The bloom pass combines the resolved coverage with the scene light's radiance. Direct canvas rendering uses alpha for display opacity. When changing render layers, verify the composited canvas both with the star in the frame and with it outside the frame.
 
 ## Testing
 
