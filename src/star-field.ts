@@ -50,19 +50,24 @@ export function createStarField() {
   });
   const stars = new Points(geometry, material);
   scene.add(stars);
+  let width = 1;
+  let height = 1;
 
   return {
     scene,
     camera,
-    resize(width: number, height: number, pixelRatio: number) {
-      camera.aspect = width / height;
-      camera.updateProjectionMatrix();
+    resize(viewWidth: number, viewHeight: number, pixelRatio: number) {
+      width = viewWidth;
+      height = viewHeight;
       material.uniforms.pixelRatio.value = pixelRatio;
     },
-    setFieldOfView(fov = fieldOfView) {
-      if (camera.fov === fov) return;
+    setProjection(fov = fieldOfView, centerX = .5, centerY = .5) {
+      const x = (.5 - centerX) * width;
+      const y = (.5 - centerY) * height;
+      const view = camera.view;
+      if (camera.fov === fov && view?.fullWidth === width && view.fullHeight === height && view.offsetX === x && view.offsetY === y) return;
       camera.fov = fov;
-      camera.updateProjectionMatrix();
+      camera.setViewOffset(width, height, x, y, width, height);
     },
     dispose() {
       geometry.dispose();

@@ -6,6 +6,7 @@ import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createStarField } from './star-field';
+import { createEmissiveStar } from './emissive-star';
 
 const rgbWavelengths = [680, 550, 440] as const;
 
@@ -109,6 +110,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   renderer.setClearColor(0x080b17, 1);
   const scene = new Scene();
   const sky = createStarField();
+  const star = createEmissiveStar(scene, sky.scene);
   const geometry = new SphereGeometry(1, 80, 56);
   const orbitCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
@@ -188,7 +190,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       }
 
       sky.camera.quaternion.copy(camera.quaternion);
-      sky.setFieldOfView(view.projection === 'perspective' ? view.verticalFov : undefined);
+      if (view.projection === 'perspective') {
+        sky.setProjection(view.verticalFov);
+      } else {
+        const { left, right, top, bottom } = view.bounds;
+        sky.setProjection(undefined, -left / (right - left), top / (top - bottom));
+      }
+      star.update(light, camera);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);
       renderer.clearDepth();
@@ -198,6 +206,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       for (const body of bodies.values()) body.dispose();
       for (const texture of textures.values()) texture.dispose();
       geometry.dispose();
+      star.dispose();
       sky.dispose();
       renderer.dispose();
     },
