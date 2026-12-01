@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import { distanceFromOrion, galaxyRadius, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
-import { BlackHolePreview } from './BlackHolePreview';
+import { CameraControls } from './CameraControls';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
@@ -37,6 +37,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: 
   const [searchOpen, setSearchOpen] = useState(false);
   const selectionTitle = useRef<HTMLHeadingElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
   const search = query.trim().toLowerCase();
   const orionDistance = distanceFromOrion(selected);
   const matching = systems.filter(system => {
@@ -182,79 +183,87 @@ export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: 
     }
   }
 
-  const scaleDistance = 10 ** Math.floor(Math.log10(Math.min(90, width * .3) / scale));
+  useEffect(() => {
+    if (!active || !searchOpen) return;
+    searchInput.current?.focus({ preventScroll: true });
+    function escape(event: globalThis.KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setSearchOpen(false);
+      searchToggle.current?.focus();
+    }
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [active, searchOpen]);
+
+  function selectFromSearch(system: StarSystem) {
+    const point = project(system.position);
+    if (point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
+      setCamera(previous => transformMap(previous, 1, undefined, {
+        x: .5 - point.x / width, y: .46 - point.y / height,
+      }));
+    }
+    onSelect(system);
+    setSearchOpen(false);
+    requestAnimationFrame(() => selectionTitle.current?.focus({ preventScroll: true }));
+  }
+
+  const maxScaleDistance = Math.min(90, width * .3) / scale;
+  const scaleMagnitude = 10 ** Math.floor(Math.log10(maxScaleDistance));
+  const scaleDistance = ([5, 2, 1].find(step => step * scaleMagnitude <= maxScaleDistance) ?? 1) * scaleMagnitude;
+  const central = selected.blackHole ?? selected.star;
   return (
-    <div className="galaxy-screen" hidden={!active}>
-      <section className="galaxy-map-panel" aria-label="은하 전경">
-        <div className="galaxy-heading">
-          <h1 data-page-heading tabIndex={-1}>은하 지도</h1>
+    <section className="galaxy-screen" hidden={!active} aria-labelledby="galaxy-title">
+      <div className="galaxy-heading scene-heading">
+        <div>
+          <h1 id="galaxy-title" data-page-heading tabIndex={-1}>은하 지도</h1>
           <p>{systems.length}개 관측 대상</p>
         </div>
-        <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
-          inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
-          onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-          onLostPointerCapture={event => {
-            if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
-          }}>
-          {!renderer && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
-          <div className="galaxy-markers" hidden={travelling}>
-            {systems.map(system => {
-              const point = project(system.position);
-              if (point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
-              return (
-                <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
-                  aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
-                  data-label-left={point.x > width - 85}
-                  title={system.name} onClick={() => onSelect(system)}
-                  style={{ left: point.x, top: point.y, '--star-color': spectralColor(system) } as CSSProperties}>
-                  {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
-                </button>
-              );
-            })}
-          </div>
-          <div className="galaxy-scale" aria-hidden="true" hidden={travelling}>
-            <span style={{ width: scaleDistance * scale }} />
-            {number.format(scaleDistance)} 광년
-          </div>
+        <button ref={searchToggle} className="details-link hud-button galaxy-search-toggle" type="button"
+          disabled={travelling} aria-controls="galaxy-directory" aria-expanded={searchOpen}
+          onClick={() => setSearchOpen(!searchOpen)}>
+          <span className="search-icon" aria-hidden="true" />{searchOpen ? '검색 닫기' : '대상 검색'}
+        </button>
+      </div>
+      <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
+        inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
+        onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+        onLostPointerCapture={event => {
+          if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
+        }}>
+        {!renderer && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
+        <div className="galaxy-markers" hidden={travelling}>
+          {systems.map(system => {
+            const point = project(system.position);
+            if (point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
+            return (
+              <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
+                aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
+                data-label-left={point.x > width - 110} title={system.name} onClick={() => onSelect(system)}
+                style={{ left: point.x, top: point.y, '--star-color': spectralColor(system) } as CSSProperties}>
+                {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
+              </button>
+            );
+          })}
         </div>
-        <div className="galaxy-tools">
-          <p id="galaxy-help"><MapGestureHelp /></p>
-          <div className="controls" inert={travelling} role="group" aria-label="은하 지도 조작">
-            <button type="button" aria-label="은하 지도 축소" disabled={camera.zoom <= mapMinZoom} onClick={() => zoom(1 / 1.2)}>−</button>
-            <button type="button" aria-label="은하 지도 확대" disabled={camera.zoom >= mapMaxZoom} onClick={() => zoom(1.2)}>+</button>
-            <button type="button" aria-label="은하 지도 초기화" onClick={() => setCamera(initialCamera)}>
-              <span className="reset-icon" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </section>
-      <aside className="galaxy-sidebar" data-search-open={searchOpen} aria-label="관측 대상 탐색">
-        <button className="galaxy-search-toggle" type="button" aria-controls="galaxy-directory"
-          aria-expanded={searchOpen} onClick={() => {
-            setSearchOpen(!searchOpen);
-            if (!searchOpen) requestAnimationFrame(() => searchInput.current?.focus());
-          }}>{searchOpen ? '선택한 대상' : '관측 대상 검색'}</button>
-        <section className="galaxy-selection" aria-labelledby="galaxy-selection-title">
+      </div>
+      <div className="flight-status" role="status">{travelling ? '은하 지도로 비행 중' : ''}</div>
+      <div className="galaxy-footer">
+        <section className="galaxy-selection hud-panel" aria-labelledby="galaxy-selection-title">
           <div className="galaxy-selection-heading" key={selected.id}>
             <span className={`system-star${selected.blackHole ? ' black-hole-icon' : ''}`}
               style={{ '--star-color': spectralColor(selected) } as CSSProperties} aria-hidden="true" />
             <div>
               <p className="planet-code">{selected.code}</p>
-              <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name}{selected.blackHole ? '' : ' 항성계'}</h2>
+              <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name}</h2>
             </div>
           </div>
-          {selected.blackHole && <BlackHolePreview className="black-hole-map-preview" />}
-          <dl className="metrics" key={`metrics/${selected.id}`}>
-            {selected.blackHole ? <div><dt>유형</dt><dd>{selected.blackHole.type}</dd></div> : (
-              <>
-                <div><dt>궤도 배치</dt><dd>{selected.architecture}</dd></div>
-                <div><dt>중심 항성</dt><dd>{selected.star.type}</dd></div>
-                <div><dt>행성</dt><dd>{selected.planets.length}개</dd></div>
-              </>
-            )}
-            {orionDistance > 0 && <div><dt>오리온에서</dt><dd>{number.format(orionDistance)} 광년</dd></div>}
-          </dl>
-          <div className="galaxy-actions">
+          <p className="target-meta">
+            <span>{central.type}</span>
+            {!selected.blackHole && <span>행성 {selected.planets.length}개</span>}
+            {orionDistance > 0 && <span title="오리온으로부터의 거리">오리온에서 {number.format(orionDistance)} 광년</span>}
+          </p>
+          <div className="galaxy-actions" inert={travelling}>
             <a className="galaxy-primary" href={selected.blackHole ? centralHref(selected, true) : systemHref(selected, 'orbits')}>
               {selected.blackHole ? '블랙홀 관측' : '궤도 지도 열기'}
             </a>
@@ -263,28 +272,34 @@ export function GalaxyMap({ active, selected, onSelect, renderer, travelling }: 
             </a>
           </div>
         </section>
-        <section className="galaxy-directory" id="galaxy-directory" aria-labelledby="galaxy-directory-title">
-          <h2 id="galaxy-directory-title">관측 대상 목록</h2>
-          <input ref={searchInput} aria-label="관측 대상 검색" type="search" placeholder="이름, 코드, 유형 검색" value={query}
-            onChange={event => setQuery(event.currentTarget.value)} />
-          <ul className="galaxy-results">
-            {matching.map(system => (
-              <li key={system.id}>
-                <button type="button" aria-pressed={system === selected} onClick={() => {
-                  onSelect(system);
-                  if (searchOpen) {
-                    setSearchOpen(false);
-                    requestAnimationFrame(() => selectionTitle.current?.focus());
-                  }
-                }}>
-                  <span>{system.name}<span className="system-architecture">{system.architecture}</span></span><small>{system.code}</small>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
-        </section>
-      </aside>
-    </div>
+        <div className="galaxy-tools">
+          <CameraControls label="은하 지도 조작" disabled={travelling} atMin={camera.zoom <= mapMinZoom} atMax={camera.zoom >= mapMaxZoom}
+            onZoom={direction => zoom(1.2 ** direction)} onReset={() => setCamera(initialCamera)} />
+          <div className="galaxy-scale" aria-hidden="true">
+            <span style={{ width: scaleDistance * scale }} />{number.format(scaleDistance)} 광년
+          </div>
+          <p id="galaxy-help"><MapGestureHelp /></p>
+        </div>
+      </div>
+      <section className="galaxy-directory hud-panel" id="galaxy-directory" aria-label="관측 대상 목록" hidden={!searchOpen || travelling}>
+        <input ref={searchInput} aria-label="관측 대상 검색" type="search" placeholder="이름, 코드, 유형 검색" value={query}
+          onChange={event => setQuery(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing || matching.length !== 1) return;
+            event.preventDefault();
+            selectFromSearch(matching[0]);
+          }} />
+        <ul className="galaxy-results">
+          {matching.map(system => (
+            <li key={system.id}>
+              <button type="button" aria-pressed={system === selected} onClick={() => selectFromSearch(system)}>
+                <span>{system.name}<span className="system-architecture">{system.architecture}</span></span><small>{system.code}</small>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
+      </section>
+    </section>
   );
 }

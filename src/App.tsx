@@ -183,7 +183,6 @@ export function App() {
   const system = inGalaxy ? selectedSystem : route.system;
   const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-central';
   const central = system.blackHole ?? system.star;
-  const systemName = system.blackHole ? system.name : `${system.name} 항성계`;
   const scrollPanel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -261,26 +260,34 @@ export function App() {
 
   return (
     <>
-      <div className="app-rail">
-        <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
-        <nav className="main-nav" aria-label="주 메뉴">
-          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}><span className="nav-glyph nav-glyph--galaxy" aria-hidden="true" />은하 지도</a>
-          <a href={system.blackHole ? centralHref(system) : systemHref(system)}
-            data-active={system.blackHole ? route.page === 'central' : !inGalaxy && route.page !== 'map'}
-            aria-current={route.page === 'catalog' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
-            <span className="nav-glyph nav-glyph--system" aria-hidden="true" />{system.blackHole ? '블랙홀' : '항성계'}
-          </a>
-          <a href={system.blackHole ? centralHref(system, true) : systemHref(system, 'orbits')}
-            aria-current={route.page === (system.blackHole ? 'observe-central' : 'map') ? 'page' : undefined}>
-            <span className="nav-glyph nav-glyph--orbit" aria-hidden="true" />{system.blackHole ? '관측' : '궤도 지도'}
-          </a>
-        </nav>
-      </div>
       <header className="topbar">
-        <div className="app-location">
-          <strong>성간 항로</strong>
-          <span>{inGalaxy ? '은하 지도' : systemName}</span>
-        </div>
+        <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
+        <nav className="flight-path" aria-label="탐색 경로">
+          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
+          {!inGalaxy && (
+            <>
+              <span aria-hidden="true">/</span>
+              <a href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
+                aria-current={route.page === 'map' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
+                {system.name}
+              </a>
+              {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <a href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
+                    : route.page === 'observe-central' ? centralHref(system, true)
+                    : route.page === 'central' ? centralHref(system) : systemHref(system)}
+                    aria-current={route.page === 'details' ? undefined : 'page'}>
+                    {route.page === 'observe' || route.page === 'details' ? route.planet.name
+                      : route.page === 'observe-central' ? (system.blackHole ? '관측' : central.name)
+                      : route.page === 'central' ? central.name : '행성 목록'}
+                  </a>
+                  {route.page === 'details' && <span className="path-detail" aria-current="page">정보</span>}
+                </>
+              )}
+            </>
+          )}
+        </nav>
         <FullscreenButton />
       </header>
 
@@ -306,15 +313,6 @@ export function App() {
             {route.page === 'catalog' && <Catalog key={system.id} system={route.system} />}
             {(route.page === 'details' || route.page === 'central') && (
               <div className="content dossier" key={route.page === 'details' ? `${system.id}/planet/${route.planet.id}` : centralHref(system)}>
-                <nav className="breadcrumbs" aria-label="현재 위치">
-                  <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
-                  {system.blackHole ? <span aria-current="page">블랙홀 정보</span>
-                    : <a href={systemHref(system)}>{systemName}</a>}
-                  {route.page === 'details' && (
-                    <><span aria-hidden="true">/</span><a href={systemHref(system, `planet/${route.planet.id}`)}>{route.planet.name} 관측</a></>
-                  )}
-
-                </nav>
                 {route.page === 'details' ? (
                   <>
                     <div className="dossier-header">

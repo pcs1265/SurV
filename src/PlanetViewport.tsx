@@ -6,6 +6,7 @@ import { centralHref, systemHref } from './navigation';
 import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { diskInclinations } from './black-hole';
+import { CameraControls } from './CameraControls';
 import { MapGestureHelp } from './MapGestureHelp';
 import type { SpaceRenderer } from './space-renderer';
 import type { BlackHolePose, mountViewport, ObservationView, SkyMarker } from './viewport-controls';
@@ -50,7 +51,8 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const body = view.kind === 'planet' ? view.planet : central;
   const shownBody = shown.kind === 'planet' ? shown.planet : central;
   const viewKey = view.kind === 'planet' ? `planet/${view.planet.id}` : view.kind;
-  const subtitle = (flight || travelling) && controlsEnabled ? '비행 중' : view.kind === 'map' ? '' : body.type;
+  const flying = Boolean((flight || travelling) && controlsEnabled);
+  const subtitle = view.kind === 'map' ? `행성 ${planets.length}개` : body.type;
   const timeControlLabel = blackHole ? (playing ? '원반 일시정지' : '원반 재생') : (playing ? '시간 일시정지' : '시간 재생');
 
   useEffect(() => {
@@ -102,7 +104,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
 
   return (
     <section className="viewer" data-black-hole={Boolean(blackHole)} aria-labelledby="viewer-title">
-      <div className="viewer-heading">
+      <div className="viewer-heading scene-heading">
         <div className="view-caption">
           <div key={viewKey} className="view-identity">
             <div className={`viewer-kicker ${view.kind === 'planet' || blackHole ? 'planet-code' : 'eyebrow'}`}>
@@ -110,12 +112,14 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
             </div>
             <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
           </div>
-          <p aria-live="polite">{subtitle}</p>
+          <p>{subtitle}</p>
         </div>
-        {view.kind === 'planet' && <a className="details-link" href={systemHref(system, `planet/${view.planet.id}/details`)}>행성 정보</a>}
-        {view.kind === 'central' && <a className="details-link" href={centralHref(system)}>{blackHole ? '블랙홀 정보' : '항성 정보'}</a>}
+        {view.kind === 'map' && <a className="details-link hud-button" href={systemHref(system)}>행성 목록</a>}
+        {view.kind === 'planet' && <a className="details-link hud-button" href={systemHref(system, `planet/${view.planet.id}/details`)}>행성 정보</a>}
+        {view.kind === 'central' && <a className="details-link hud-button" href={centralHref(system)}>{blackHole ? '블랙홀 정보' : '항성 정보'}</a>}
       </div>
       <div className="stage" id="planet-view">
+        <div className="flight-status" role="status">{flying ? '비행 중' : ''}</div>
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
           aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? '행성 지형' : blackHole ? '강착원반' : '광구'}`}
           aria-describedby="viewer-help" hidden={!orbitEnabled} />
@@ -166,21 +170,14 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
       </div>
       <div className="viewer-footer">
         <div className="viewer-tools">
-          <div className="controls" role="group" aria-label="관측 화면 조작">
+          <CameraControls label="관측 화면 조작" disabled={!orbitEnabled} atMin={zoom <= lowerZoom} atMax={zoom >= upperZoom}
+            onZoom={direction => viewport.current?.adjustZoom(direction * .1)} onReset={() => viewport.current?.reset()}>
             <button type="button" aria-label={timeControlLabel}
               title={!blackHole && !playing ? '시간 재생 · 초당 30분' : timeControlLabel} disabled={!controlsEnabled || travelling}
               onClick={() => setPlaying(value => !value)}>
               <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
             </button>
-            <button type="button" aria-label="축소" title="축소" disabled={!orbitEnabled || zoom <= lowerZoom}
-              onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
-            <button type="button" aria-label="확대" title="확대" disabled={!orbitEnabled || zoom >= upperZoom}
-              onClick={() => viewport.current?.adjustZoom(.1)}>+</button>
-            <button type="button" className="icon-button" aria-label="시점 초기화" title="시점 초기화"
-              disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
-              <span className="reset-icon" aria-hidden="true" />
-            </button>
-          </div>
+          </CameraControls>
           <p id="viewer-help" className="viewer-help">
             {mapControls ? <MapGestureHelp /> : blackHole ? (
               <>
