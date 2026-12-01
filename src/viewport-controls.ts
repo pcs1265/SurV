@@ -6,8 +6,8 @@ import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
 import {
-  createCameraTransfer, createDirectApproach,
-  directApproachBlend, framingFromCamera, mapReturnBlend, orbitUp, projectedSlope, type FlightPose,
+  createCameraTransfer, createDirectApproach, createMapReturn,
+  directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
@@ -122,6 +122,7 @@ export function mountViewport(
     mapOpacity: number;
     projection: typeof initialMapFraming;
     direct: boolean;
+    mapPullback?: ReturnType<typeof createMapReturn>['pullback'];
   } | undefined;
   let lastPose: FlightPose | undefined;
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
@@ -283,10 +284,12 @@ export function mountViewport(
         && (destination.view.kind === 'map' || body !== destination.body))
         .map(body => ({ position: body.positionAt(elapsedHours), radius: body.radius }));
       const direct = mapOpacity === 1 ? destination.approach : undefined;
-      const sample = direct ? createDirectApproach(lastPose, end, direct.target, obstacles)
-        : createCameraTransfer(lastPose, end, lastAnchor?.center, obstacles, destination.view.kind === 'map' ? 'map' : 'body');
+      const mapReturn = destination.view.kind === 'map'
+        ? createMapReturn(lastPose, end, lastAnchor?.center, obstacles) : undefined;
+      const sample = mapReturn?.sample ?? (direct ? createDirectApproach(lastPose, end, direct.target, obstacles)
+        : createCameraTransfer(lastPose, end, lastAnchor?.center, obstacles));
       flight = {
-        sample, direct: Boolean(direct),
+        sample, direct: Boolean(direct), mapPullback: mapReturn?.pullback,
         origin: lastAnchor, elapsed: 0, mapOpacity, projection: lastProjection,
         duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
       };
@@ -346,7 +349,7 @@ export function mountViewport(
     if (nextView && flight) {
       const enteringMap = nextView.view.kind === 'map';
       const progress = flight.elapsed / flight.duration;
-      const blend = enteringMap ? mapReturnBlend(progress) : smoothStep(Math.min(1, progress / .6));
+      const blend = flight.mapPullback?.(progress) ?? smoothStep(Math.min(1, progress / .6));
       mapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
       const start = flight.projection;
       const end = enteringMap ? mapCamera : initialMapFraming;

@@ -150,13 +150,67 @@ export function createDirectApproach(
   };
 }
 
-export function mapReturnBlend(time: number) {
-  return smoothStep(Math.max(0, (time - .4) / .6));
+export function createMapReturn(
+  start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined,
+  obstacles: readonly ApproachObstacle[],
+) {
+  const origin = new Vector3(...start.position);
+  const center = departureCenter ? new Vector3(...departureCenter) : origin;
+  const radius = origin.distanceTo(center);
+  const startOrientation = cameraOrientation(start);
+  const mapOrientation = cameraOrientation(firstEnd);
+  const back = new Vector3(0, 0, 1).applyQuaternion(mapOrientation);
+  const releasePoint = center.clone().addScaledVector(back, radius);
+  const orbitStart = departureCenter ? cameraOrientation({ ...start, target: departureCenter }) : startOrientation;
+  const needsAlignment = startOrientation.angleTo(mapOrientation) > 1e-6 || origin.distanceTo(releasePoint) > radius * 1e-6;
+  const alignmentEnd = needsAlignment ? .4 : 0;
+  const pullback = (time: number) => smoothStep(Math.max(0, (time - alignmentEnd) / (1 - alignmentEnd)));
+  const chord = new Vector3(...firstEnd.position).sub(releasePoint);
+  const chordLength = chord.length();
+  const avoidObstacles = obstacleBypasses(releasePoint, chord.normalize(), 0, chordLength, mapOrientation, obstacles);
+  const position = new Vector3();
+  const destination = new Vector3();
+  const offset = new Vector3();
+  const forward = new Vector3();
+  const up = new Vector3();
+  const rotation = new Quaternion();
+
+  function sample(end: FlightPose, time: number, anchorOffset: Vec3): FlightPose {
+    if (time <= 0) return start;
+    if (time >= 1) return end;
+    const t = pullback(time);
+    offset.set(...anchorOffset);
+    if (time < alignmentEnd) {
+      // Turn around the observed body at its current distance and keep it in view.
+      const align = smoothStep(time / alignmentEnd);
+      rotation.slerpQuaternions(orbitStart, mapOrientation, align);
+      position.set(0, 0, radius).applyQuaternion(rotation).add(center).add(offset);
+      rotation.slerpQuaternions(startOrientation, mapOrientation, align);
+    } else {
+      const departure = position.copy(releasePoint).add(offset);
+      destination.set(...end.position);
+      const span = departure.distanceTo(destination);
+      const scale = Math.max(1, radius);
+      const fraction = span > 0 ? Math.expm1(Math.log1p(span / scale) * t) * scale / span : 1;
+      position.lerp(destination, fraction);
+      avoidObstacles(position, fraction * chordLength);
+      rotation.copy(mapOrientation);
+    }
+    forward.set(0, 0, -1).applyQuaternion(rotation);
+    up.set(0, 1, 0).applyQuaternion(rotation);
+    return {
+      position: position.toArray(), target: forward.add(position).toArray(), up: up.toArray(),
+      near: logarithmicMix(start.near, end.near, t), far: Math.max(start.far, end.far),
+      exposure: logarithmicMix(start.exposure, end.exposure, t),
+    };
+  }
+
+  return { sample, pullback };
 }
 
 export function createCameraTransfer(
   start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined,
-  obstacles: readonly ApproachObstacle[], destinationKind: 'map' | 'body',
+  obstacles: readonly ApproachObstacle[],
 ) {
   const origin = new Vector3(...start.position);
   const destination = new Vector3(...firstEnd.position);
@@ -170,7 +224,7 @@ export function createCameraTransfer(
   const destinationDistance = direction.length();
   direction.normalize();
 
-  // If the map is behind the globe, make enough room for an outward chord.
+  // If the destination is behind the globe, make enough room for an outward chord.
   const needsBypass = departureCenter && direction.dot(outward) * destinationDistance < closeDistance
     && destinationDistance > closeDistance * 4;
   const exitDistance = needsBypass ? Math.min(closeDistance * 10, destinationDistance * .25) : closeDistance;
@@ -209,20 +263,17 @@ export function createCameraTransfer(
     destination.set(...end.position);
     const span = startPosition.distanceTo(destination);
     const pathLength = arcLength + span;
-    let travel = Math.expm1(Math.log1p(pathLength / closeDistance) * t) * closeDistance;
-    if (destinationKind === 'body') {
-      // Reserve screen time for both close views by interpolating the ratio
-      // of the distances from each end of the flight.
-      const ratio = logarithmicMix(closeDistance / (pathLength + endDistance), (pathLength + closeDistance) / endDistance, t);
-      travel = (ratio * (pathLength + endDistance) - closeDistance) / (1 + ratio);
-    }
+    // Reserve screen time for both close views by interpolating the ratio
+    // of the distances from each end of the flight.
+    const ratio = logarithmicMix(closeDistance / (pathLength + endDistance), (pathLength + closeDistance) / endDistance, t);
+    const travel = (ratio * (pathLength + endDistance) - closeDistance) / (1 + ratio);
     if (travel < arcLength) {
       position.copy(outward).applyAxisAngle(axis, turn * smoothStep(travel / arcLength))
         .multiplyScalar(closeDistance + travel).add(center).add(offset);
     } else {
       const fraction = span > 0 ? (travel - arcLength) / span : 1;
       position.lerpVectors(startPosition, destination, fraction);
-      if (destinationKind === 'body' && fraction > .5) {
+      if (fraction > .5) {
         // Rejoin the final line of sight before the new globe grows in frame.
         radialArrival.subVectors(destination, target.set(...end.target)).setLength(span * (1 - fraction));
         radialArrival.add(destination);
@@ -233,10 +284,9 @@ export function createCameraTransfer(
 
     // Track the destination from the camera's actual position during arrival.
     // Using the endpoint orientation alone lets the body drift on a curved path.
-    const aimProgress = destinationKind === 'map' ? mapReturnBlend(time)
-      : smoothStep(Math.max(0, Math.min(1, (time - .3) / .4)));
+    const aimProgress = smoothStep(Math.max(0, Math.min(1, (time - .3) / .4)));
     rotation.slerpQuaternions(startOrientation, endOrientation, aimProgress);
-    if (destinationKind === 'body' && aimProgress > 0) {
+    if (aimProgress > 0) {
       target.set(...end.target).sub(position).normalize();
       forward.set(0, 0, -1).applyQuaternion(endOrientation);
       const alignment = forward.dot(target);
