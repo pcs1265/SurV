@@ -75,6 +75,7 @@ function PlanetDetails({ planet }: { planet: Planet }) {
 
 export function App() {
   const [selection, setSelection] = useState({ planet: planets[0] });
+  const [observedPlanet, setObservedPlanet] = useState(planets[0]);
   const dialog = useRef<HTMLDialogElement>(null);
   const space = useRef<HTMLCanvasElement>(null);
   const { planet } = selection;
@@ -91,7 +92,7 @@ export function App() {
       </header>
 
       <main className="game">
-        <PlanetViewport selection={selection} canvas={space} onSelectPlanet={selectPlanet} />
+        <PlanetViewport selection={selection} canvas={space} onSelectPlanet={selectPlanet} onObservePlanet={setObservedPlanet} />
         <section className="dock" aria-labelledby="catalog-title">
           <div className="dock-heading">
             <h2 id="catalog-title">행성 선택 <span>{planets.length}개</span></h2>
@@ -121,12 +122,12 @@ export function App() {
           }
         }}>
         <div className="readout-heading">
-          <h2 id="readout-title">{planet.name} · 행성 정보</h2>
+          <h2 id="readout-title">{observedPlanet.name} · 행성 정보</h2>
           <form method="dialog">
             <button type="submit" className="icon-button" aria-label="행성 정보 닫기" autoFocus>×</button>
           </form>
         </div>
-        <PlanetDetails planet={planet} />
+        <PlanetDetails planet={observedPlanet} />
       </dialog>
     </>
   );

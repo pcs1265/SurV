@@ -14,6 +14,7 @@
   --accent: #cafa89;
   --line: #53638b69;
   --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --ease-out: cubic-bezier(.22, .72, .18, 1);
 }
 
 * { box-sizing: border-box; }
@@ -60,6 +61,12 @@ h1, h2, h3, p { margin: 0; }
 .planet-code { color: var(--accent); font: 700 .8125rem/1.5 var(--mono); letter-spacing: .12em; }
 .viewer-heading h1 { font-weight: 850; font-size: clamp(2.35rem, 7vw, 4rem); line-height: 1.12; letter-spacing: -.06em; margin: 2px 0 4px; }
 .viewer-heading p { color: var(--muted); font-size: .9375rem; }
+.viewer-heading, .orbit-tracks, .sky-markers { opacity: var(--view-reveal, 1); }
+.view-caption { animation: caption-in 320ms var(--ease-out) both; }
+@keyframes caption-in {
+  from { transform: translateY(6px); }
+  to { transform: translateY(0); }
+}
 .stage { position: relative; display: grid; place-items: center; min-width: 0; }
 .planet-input { position: absolute; inset: 0; cursor: grab; touch-action: none; outline-offset: -3px; }
 .planet-input.dragging { cursor: grabbing; }
@@ -75,6 +82,12 @@ h1, h2, h3, p { margin: 0; }
   position: absolute; left: 8px; top: 0; transform: translateY(-50%);
   color: inherit; background: #0e1427ed; border: 1px solid #6f82b64f; border-radius: 6px;
   min-height: 24px; padding: 2px 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;
+  animation: marker-in 140ms ease-out both;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+@keyframes marker-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 button.marker-label { pointer-events: auto; }
 .marker-label:hover { border-color: currentColor; }
@@ -85,11 +98,22 @@ button.marker-label { pointer-events: auto; }
 .viewer-footer { justify-self: center; padding: 0 12px 14px; }
 .controls, .zoom-controls { display: flex; justify-content: center; align-items: center; gap: 6px; }
 .controls { flex-wrap: wrap; }
+.orbit-control-slot {
+  display: grid; grid-template-columns: 1fr; opacity: 1; overflow: clip; overflow-clip-margin: 5px;
+  transition: grid-template-columns 240ms var(--ease-out), opacity 150ms ease, margin 240ms var(--ease-out);
+}
+.orbit-controls { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.orbit-control-slot[data-hidden="true"] { grid-template-columns: 0fr; opacity: 0; margin-inline: -3px; }
 .controls button, .icon-button {
   width: 44px; height: 44px; padding: 0;
   display: grid; place-items: center; border: 1px solid var(--line);
   border-radius: 13px; background: #151d36; font-size: 1.4rem; line-height: 1;
 }
+.controls button, .icon-button, .scan-button, .planet-card {
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease,
+    opacity 160ms ease, transform 180ms var(--ease-out), box-shadow 180ms ease;
+}
+.controls button:active:not(:disabled), .icon-button:active, .scan-button:active { transform: scale(.94); }
 .controls .zoom-controls { gap: 0; background: #151d36; border: 1px solid var(--line); border-radius: 13px; }
 .zoom-controls button { height: 42px; border: 0; background: transparent; }
 .zoom-controls output { min-width: 49px; text-align: center; color: #d2dbee; font: .8125rem/1 var(--mono); }
@@ -98,7 +122,14 @@ button.marker-label { pointer-events: auto; }
 .system-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .play-icon { width: 0; height: 0; margin-left: 3px; border-block: 7px solid transparent; border-left: 11px solid currentColor; }
 .pause-icon { width: 12px; height: 14px; border-inline: 3px solid currentColor; }
+.play-icon, .pause-icon { animation: control-icon-in 180ms var(--ease-out) both; }
+@keyframes control-icon-in {
+  from { opacity: .45; transform: scale(.82); }
+  to { opacity: 1; transform: scale(1); }
+}
 .reset-icon { width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: 50%; position: relative; }
+.icon-button:active:not(:disabled) .reset-icon { transform: rotate(-38deg); }
+.reset-icon { transition: transform 260ms var(--ease-out); }
 .reset-icon::before, .reset-icon::after { content: ''; position: absolute; inset: 50% auto auto 50%; background: currentColor; transform: translate(-50%, -50%); }
 .reset-icon::before { width: 19px; height: 1px; }
 .reset-icon::after { width: 1px; height: 19px; }
@@ -128,7 +159,12 @@ button.marker-label { pointer-events: auto; }
   background: #1c2641; text-align: center;
 }
 .planet-card[aria-pressed="true"] { border-color: var(--accent); background: #26383f; box-shadow: inset 0 -3px #cafa89a6; }
-.planet-card img { width: clamp(36px, 11vw, 49px); height: auto; aspect-ratio: 1; display: block; }
+.planet-card img {
+  width: clamp(36px, 11vw, 49px); height: auto; aspect-ratio: 1; display: block;
+  transition: transform 240ms var(--ease-out);
+}
+.planet-card[aria-pressed="true"] img { transform: translateY(-2px) scale(1.06); }
+.planet-card:active { transform: scale(.97); }
 .planet-card strong, .planet-card small { display: block; }
 .planet-card strong { font-size: .875rem; line-height: 1.3; }
 .planet-card small { font-size: .75rem; color: var(--muted); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
@@ -137,8 +173,20 @@ button.marker-label { pointer-events: auto; }
   width: min(calc(100% - 32px), 430px); max-height: calc(100% - 32px); margin: auto 18px 18px auto;
   padding: 20px; border: 1px solid #687daf; border-radius: 22px;
   color: inherit; background: #171f38; box-shadow: 0 12px 60px #050814a0; overflow: auto;
+  opacity: 0; transform: translateY(12px) scale(.99);
+  transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out),
+    display 220ms allow-discrete, overlay 220ms allow-discrete;
 }
-.readout::backdrop { background: #030512b8; }
+.readout[open] { opacity: 1; transform: none; }
+.readout::backdrop {
+  background: #03051200;
+  transition: background-color 180ms ease, display 220ms allow-discrete, overlay 220ms allow-discrete;
+}
+.readout[open]::backdrop { background: #030512b8; }
+@starting-style {
+  .readout[open] { opacity: 0; transform: translateY(12px) scale(.99); }
+  .readout[open]::backdrop { background: #03051200; }
+}
 .readout-heading { margin-bottom: 16px; }
 .readout-heading h2 { font-size: 1.3rem; }
 .type-tag { display: inline-block; color: var(--accent); background: #25363a; border: 1px solid #5d7656; border-radius: 7px; font-size: .875rem; padding: 4px 8px; }
@@ -160,4 +208,12 @@ button.marker-label { pointer-events: auto; }
 
 @media (max-width: 639px) {
   .readout { width: 100%; max-width: none; max-height: 85dvh; margin: auto 0 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-caption, .marker-label, .play-icon, .pause-icon { animation: none; }
+  .marker-label, .controls button, .icon-button, .scan-button, .planet-card, .planet-card img,
+  .reset-icon, .orbit-control-slot, .readout, .readout::backdrop { transition: none; }
+  .controls button:active:not(:disabled), .icon-button:active, .scan-button:active,
+  .planet-card:active, .planet-card[aria-pressed="true"] img, .icon-button:active:not(:disabled) .reset-icon { transform: none; }
 }

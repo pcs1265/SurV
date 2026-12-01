@@ -1,26 +1,29 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { maxZoom, minZoom, planets, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
-import type { mountViewport, SkyMarker } from './viewport-controls';
+import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
-export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
+export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePlanet }: {
   selection: { planet: Planet };
   canvas: RefObject<HTMLCanvasElement | null>;
   onSelectPlanet: (planet: Planet) => void;
+  onObservePlanet: (planet: Planet) => void;
 }) {
-  const { planet } = selection;
   const input = useRef<HTMLDivElement>(null);
   const tracks = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
-  const [overview, setOverview] = useState(false);
+  const [mapSelection, setMapSelection] = useState<typeof selection | null>(null);
+  const [shown, setShown] = useState<ObservationView>({ planet: selection.planet, overview: false });
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available;
-  const mapVisible = overview && controlsEnabled;
-  const orbitEnabled = controlsEnabled && !overview;
+  const requestMap = mapSelection === selection;
+  const mapVisible = shown.overview && controlsEnabled;
+  const orbitEnabled = controlsEnabled && !mapVisible;
+  const planet = controlsEnabled ? shown.planet : selection.planet;
 
   useEffect(() => {
     const target = canvas.current!;
@@ -31,12 +34,16 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
       setAvailable(false);
     };
     const onContextRestored = () => setAvailable(true);
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    motion.addEventListener('change', event => {
+      if (event.matches) setPlaying(false);
+    }, { signal });
 
     target.addEventListener('webglcontextlost', onContextLost, { signal });
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, tracks.current!, setZoom, setMarkers);
+      viewport.current = mountViewport(target, input.current!, tracks.current!, setZoom, setMarkers, setShown);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -51,15 +58,12 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
   }, [canvas]);
 
   useEffect(() => {
-    if (!mounted) return;
-    setMarkers([]);
-    setOverview(false);
-    viewport.current?.setPlanet(selection.planet);
-  }, [mounted, selection]);
+    if (mounted) viewport.current?.requestView(selection.planet, requestMap);
+  }, [mounted, selection, requestMap]);
 
   useEffect(() => {
-    if (mounted) viewport.current?.setOverview(overview);
-  }, [mounted, overview]);
+    onObservePlanet(planet);
+  }, [onObservePlanet, planet]);
 
   useEffect(() => {
     if (mounted) viewport.current?.setPlaying(playing);
@@ -68,9 +72,11 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
   return (
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
-        <div className="planet-code" id="planet-code">{mapVisible ? 'ORI' : planet.code}</div>
-        <h1 id="viewer-title">{mapVisible ? '오리온 항성계' : planet.name}</h1>
-        <p id="viewer-subtitle">{mapVisible ? '궤도 지도' : planet.type}</p>
+        <div className="view-caption" key={mapVisible ? 'system' : planet.id}>
+          <div className="planet-code" id="planet-code">{mapVisible ? 'ORI' : planet.code}</div>
+          <h1 id="viewer-title">{mapVisible ? '오리온 항성계' : planet.name}</h1>
+          <p id="viewer-subtitle">{mapVisible ? '궤도 지도' : planet.type}</p>
+        </div>
       </div>
       <div className="stage" id="planet-view">
         <canvas ref={tracks} className="orbit-tracks" aria-hidden="true" hidden={!mapVisible} />
@@ -106,10 +112,10 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
           <button type="button" aria-label={playing ? '시간 일시정지' : '시간 재생'}
             title={playing ? '시간 일시정지' : '시간 재생 · 초당 30분'} disabled={!controlsEnabled}
             onClick={() => setPlaying(value => !value)}>
-            <span className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
+            <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
           </button>
-          {!mapVisible && (
-            <>
+          <div className="orbit-control-slot" data-hidden={mapVisible} inert={mapVisible}>
+            <div className="orbit-controls">
               <div className="zoom-controls">
                 <button type="button" aria-label="축소" title="축소" disabled={!orbitEnabled || zoom <= minZoom}
                   onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
@@ -121,13 +127,10 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet }: {
                 disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
                 <span className="reset-icon" aria-hidden="true" />
               </button>
-            </>
-          )}
-          <button type="button" className="system-toggle" aria-pressed={mapVisible} aria-controls="planet-view" disabled={!controlsEnabled}
-            onClick={() => {
-              setMarkers([]);
-              setOverview(value => !value);
-            }}>항성계</button>
+            </div>
+          </div>
+          <button type="button" className="system-toggle" aria-pressed={requestMap && controlsEnabled} aria-controls="planet-view" disabled={!controlsEnabled}
+            onClick={() => setMapSelection(value => value === selection ? null : selection)}>항성계</button>
         </div>
       </div>
     </section>
