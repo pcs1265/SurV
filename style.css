@@ -66,6 +66,9 @@ h1, h2, h3, p { margin: 0; }
 }
 .brand-mark::before { content: ''; width: 11px; height: 11px; border: 2px solid; border-radius: 50%; }
 .brand-mark::after { content: ''; position: absolute; width: 20px; height: 6px; border: 1px solid; border-radius: 50%; transform: rotate(-32deg); }
+.header-tools { display: flex; align-items: center; gap: 6px; }
+.data-credit { padding: 6px 2px; color: var(--muted); font: .75rem var(--mono); white-space: nowrap; }
+.data-credit:hover { color: var(--accent); }
 .fullscreen-control { position: relative; flex: none; }
 .fullscreen-button[aria-pressed="true"] { color: var(--accent); }
 .fullscreen-icon { display: grid; grid-template-columns: repeat(2, 6px); gap: 5px; }

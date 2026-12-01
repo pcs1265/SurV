@@ -218,6 +218,7 @@ export function createSystemLayer(
   }
 
   return {
+    invalidateSky: restoreSky,
     setScene(world: SpaceScene) {
       light = world.light;
       blackHoleModel = world.blackHole;

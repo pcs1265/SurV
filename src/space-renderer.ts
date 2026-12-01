@@ -22,7 +22,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   renderer.debug.onShaderError = () => { shaderFailed = true; };
   const hdr = createHdrPipeline(renderer);
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
-  const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
+  const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, () => {
+    systemLayer.invalidateSky();
+    invalidate();
+  });
   const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama);
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();

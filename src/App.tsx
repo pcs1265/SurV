@@ -293,7 +293,11 @@ export function App() {
             </>
           )}
         </nav>
-        <FullscreenButton />
+        <div className="header-tools">
+          <a href={`${import.meta.env.BASE_URL}assets/gaia-sky-credit.html`} className="data-credit" target="_blank" rel="noopener"
+            aria-label="Gaia EDR3 관측 자료 및 라이선스" title="Gaia EDR3 관측 자료 및 라이선스">Gaia EDR3</a>
+          <FullscreenButton />
+        </div>
       </header>
 
       <main ref={main} className="app-main">
