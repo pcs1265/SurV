@@ -8,6 +8,7 @@ import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
 import { createGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
 import { distantStars, dust } from './galaxy-visuals';
+import { catalogSkyPoints } from './galactic-structure';
 import type { SpaceRenderer } from './space-renderer';
 import { createGalaxyFallback } from './galaxy-fallback';
 
@@ -102,7 +103,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
     if (frameReady) return;
     const target = canvas.current;
     if (!target) return;
-    fallback.current ??= createGalaxyFallback(target, dust, distantStars);
+    fallback.current ??= createGalaxyFallback(target, dust, [...distantStars, ...catalogSkyPoints]);
     fallback.current?.draw(galaxyFrame, project);
   });
 

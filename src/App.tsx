@@ -295,15 +295,13 @@ export function App() {
         </nav>
         <div className="header-tools">
           <details className="sky-credit">
-            <summary className="data-credit" aria-label="Gaia EDR3 관측 자료 및 라이선스">Gaia EDR3</summary>
+            <summary className="data-credit" aria-label="은하 모델과 관측 데이터 출처">은하 정보</summary>
             <div className="sky-credit-panel">
-              <p>ESA/Gaia/DPAC · A. Moitinho</p>
-              <p>4K 전천 가시광 지도를 WebP로 압축해 오리온 기준 시야에 투영했습니다. 다른 위치는 관측 지도를 참고한 3D 재구성입니다.</p>
+              <p>Hipparcos 별과 별 형성 영역은 관측 시차로 3D 위치를 계산했습니다. 은하 전체의 별빛과 먼지는 공간 밀도와 시선 방향의 흡수로 계산합니다.</p>
               <p>
-                <a href="https://sci.esa.int/web/gaia/-/the-colour-of-the-sky-from-gaia-s-early-data-release-3-equirectangular-projection"
-                  target="_blank" rel="noopener">ESA 관측 자료</a>
+                <a href="https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=I/311/hip2" target="_blank" rel="noopener">Hipparcos · van Leeuwen (2007)</a>
                 {' · '}
-                <a href="https://creativecommons.org/licenses/by-sa/3.0/igo/" target="_blank" rel="noopener">CC BY-SA 3.0 IGO</a>
+                <a href="https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=J/ApJ/885/131/table1" target="_blank" rel="noopener">별 형성 영역 · Reid 외 (2019)</a>
               </p>
             </div>
           </details>

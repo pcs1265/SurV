@@ -69,7 +69,7 @@ h1, h2, h3, p { margin: 0; }
 .header-tools { display: flex; align-items: center; gap: 6px; }
 .data-credit {
   display: grid; align-items: center; min-height: 44px; padding: 0 4px; color: var(--muted);
-  font: .75rem var(--mono); white-space: nowrap; list-style: none; cursor: pointer;
+  font: .75rem 'Noto Sans KR', system-ui, sans-serif; white-space: nowrap; list-style: none; cursor: pointer;
 }
 .data-credit::-webkit-details-marker { display: none; }
 .sky-credit-panel {
