@@ -1,18 +1,13 @@
 import { createSpaceRenderer } from './space-renderer';
-import type { SceneLight, Vec3 } from './space-scene';
-import { clamp, zoomBy, type Planet } from './planets';
+import type { Vec3 } from './space-scene';
+import { clamp, planetAppearance, zoomBy, type Planet } from './planets';
+import { createStellarLight, earthRadiusKm, starPosition, type Orbit } from './stellar-system';
 
 const startLongitude = .43;
 const startLatitude = .21;
 const target: Vec3 = [0, 0, 0];
-const planetRadius = 1;
 const verticalFov = 48;
-const star: SceneLight = {
-  position: [-68, 48, Math.sqrt(10_000 - 68 ** 2 - 48 ** 2)],
-  radius: .8,
-  color: [1, 1, 1],
-  irradiance: 10_000,
-};
+const simulatedHoursPerSecond = .5;
 
 export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, onZoom: (zoom: number) => void) {
   const stage = input.parentElement!;
@@ -20,11 +15,17 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string }>();
+  const light = createStellarLight();
   let pinch: { distance: number; zoom: number } | undefined;
   let longitude = startLongitude;
   let latitude = startLatitude;
   let zoom = 1;
-  let ready = false;
+  let orbit: Orbit | undefined;
+  let planetRadius = 1;
+  let playing = false;
+  let contextLost = false;
+  let previousTime: number | undefined;
+  let elapsedHours = 0;
   let frame = 0;
   let layoutDirty = true;
   let center: readonly [number, number] = [.5, .5];
@@ -45,11 +46,22 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   }
 
   function invalidate() {
-    if (ready && !frame) frame = requestAnimationFrame(draw);
+    if (orbit && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
   }
 
-  function draw() {
+  function suspend() {
+    cancelAnimationFrame(frame);
     frame = 0;
+    previousTime = undefined;
+  }
+
+  function draw(timestamp: number) {
+    frame = 0;
+    if (!orbit) return;
+    if (playing && previousTime !== undefined) {
+      elapsedHours += (timestamp - previousTime) * simulatedHoursPerSecond / 1000;
+    }
+    previousTime = playing ? timestamp : undefined;
     if (layoutDirty) {
       resize();
       layoutDirty = false;
@@ -57,10 +69,14 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
     // The tangent ray to a sphere determines its apparent radius at a fixed field of view.
     const distance = planetRadius * Math.hypot(1, focalLengthToScreenRadius / zoom);
     const horizontal = distance * Math.cos(latitude);
+    light.position = starPosition(orbit, elapsedHours);
     renderer.draw({
-      projection: 'perspective', verticalFov, center, target, near: .1, far: 300,
+      projection: 'perspective', verticalFov, center, target, near: .1 * planetRadius, far: 300 * planetRadius,
+      // Fixed for each observation so changes in orbital distance still affect brightness.
+      exposure: Math.max(1, orbit.semiMajorAxisAu ** 1.65),
       position: [-horizontal * Math.sin(longitude), -distance * Math.sin(latitude), horizontal * Math.cos(longitude)],
-    });
+    }, elapsedHours, light);
+    if (playing) invalidate();
   }
 
   function updateZoom(next: number) {
@@ -140,7 +156,18 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
     invalidate();
   }, { signal });
 
-  canvas.addEventListener('webglcontextrestored', invalidate, { signal });
+  canvas.addEventListener('webglcontextlost', () => {
+    contextLost = true;
+    suspend();
+  }, { signal });
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    invalidate();
+  }, { signal });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) suspend();
+    else invalidate();
+  }, { signal });
   function updateLayout() {
     layoutDirty = true;
     invalidate();
@@ -153,9 +180,22 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
 
   return {
     setPlanet(planet: Planet) {
-      renderer.setScene({ planets: [{ id: planet.id, appearance: planet.appearance, position: target, radius: planetRadius }], light: star });
-      ready = true;
+      planetRadius = planet.radiusKm / earthRadiusKm;
+      orbit = planet.orbit;
+      renderer.setScene({
+        planets: [{
+          id: planet.id, appearance: planetAppearance(planet), position: target, radius: planetRadius,
+          spin: { ...planet.spin, referencePlane: orbit },
+        }],
+        light,
+      });
       reset();
+    },
+    setPlaying(next: boolean) {
+      if (playing === next) return;
+      playing = next;
+      previousTime = undefined;
+      invalidate();
     },
     adjustZoom(amount: number) {
       updateZoom(zoomBy(zoom, amount));
@@ -164,7 +204,7 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
     dispose() {
       listeners.abort();
       observer.disconnect();
-      cancelAnimationFrame(frame);
+      suspend();
       renderer.dispose();
     },
   };

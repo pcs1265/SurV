@@ -13,6 +13,7 @@ export function PlanetViewport({ selection, canvas }: {
   const [zoom, setZoom] = useState(1);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available;
 
   useEffect(() => {
@@ -47,6 +48,10 @@ export function PlanetViewport({ selection, canvas }: {
     if (mounted) viewport.current?.setPlanet(selection.planet);
   }, [mounted, selection]);
 
+  useEffect(() => {
+    if (mounted) viewport.current?.setPlaying(playing);
+  }, [mounted, playing]);
+
   return (
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
@@ -67,6 +72,11 @@ export function PlanetViewport({ selection, canvas }: {
       <div className="viewer-footer">
         <p id="viewer-help" className="visually-hidden">드래그나 방향키로 행성 주위를 둘러보고, 두 손가락을 벌리거나 스크롤해 확대합니다.</p>
         <div className="controls" role="group" aria-label="관측 화면 조작">
+          <button type="button" aria-label={playing ? '시간 일시정지' : '시간 재생'}
+            title={playing ? '시간 일시정지' : '시간 재생 · 초당 30분'} disabled={!controlsEnabled}
+            onClick={() => setPlaying(value => !value)}>
+            <span className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
+          </button>
           <div className="zoom-controls">
             <button type="button" aria-label="축소" title="축소" disabled={!controlsEnabled || zoom <= minZoom}
               onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>

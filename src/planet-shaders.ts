@@ -17,6 +17,7 @@ const optics = /* glsl */ `
   uniform vec3 sunlight;
   uniform float solarAngularRadius;
   uniform float bodyRadius;
+  uniform float exposure;
   uniform float atmosphereRadius;
   uniform bool perspective;
   uniform vec3 scaleHeights;
@@ -120,6 +121,7 @@ const optics = /* glsl */ `
   }
 
   vec3 displayColor(vec3 radiance) {
+    radiance *= exposure;
     float peak = max(radiance.r, max(radiance.g, radiance.b));
     // Compress overexposed highlights while keeping the spectral color ratios.
     if (peak > 0.65) {

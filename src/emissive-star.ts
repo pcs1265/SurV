@@ -1,5 +1,6 @@
-import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, Vector4 } from 'three';
+import { Camera, Matrix3, Matrix4, Mesh, PerspectiveCamera, PlaneGeometry, Quaternion, Scene, ShaderMaterial, Vector3, Vector4 } from 'three';
 import type { SceneLight } from './space-scene';
+import { createSpinTransform } from './render-rotation';
 
 const skyDistance = 40;
 const diskOverscan = 2;
@@ -7,8 +8,15 @@ const diskOverscan = 2;
 export function createEmissiveStar(world: Scene, sky: Scene) {
   const geometry = new PlaneGeometry(2, 2);
   const emission = new Vector3();
+  const diskToStar = new Matrix3();
+  const spinTransform = createSpinTransform();
+  const orientation = new Quaternion();
+  const matrix = new Matrix4();
   const material = new ShaderMaterial({
-    uniforms: { emission: { value: emission } },
+    uniforms: {
+      emission: { value: emission }, diskToStar: { value: diskToStar },
+      limbDarkening: { value: .45 }, surfaceContrast: { value: 0 },
+    },
     vertexShader: /* glsl */ `
       varying vec2 diskPoint;
       void main() {
@@ -18,13 +26,23 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 emission;
+      uniform mat3 diskToStar;
+      uniform float limbDarkening;
+      uniform float surfaceContrast;
       varying vec2 diskPoint;
       void main() {
-        float radius = length(diskPoint) * ${diskOverscan.toFixed(1)};
+        vec2 point = diskPoint * ${diskOverscan.toFixed(1)};
+        float radius = length(point);
         float edge = max(fwidth(radius) * 0.72, 0.0001);
         float disk = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
         float cosine = sqrt(max(0.0, 1.0 - radius * radius));
-        vec3 surface = pow(min(emission * (0.55 + 0.45 * cosine), vec3(1.0)), vec3(1.0 / 2.2));
+        vec3 body = diskToStar * vec3(point, cosine);
+        float cells = sin(dot(body, vec3(17.0, 33.0, 9.0)))
+          * sin(dot(body, vec3(-28.0, 7.0, 21.0))) * sin(dot(body, vec3(11.0, -18.0, 37.0)));
+        float detail = 1.0 - smoothstep(0.025, 0.12, edge);
+        float brightness = (1.0 - limbDarkening * (1.0 - cosine))
+          * (1.0 + surfaceContrast * cells * detail);
+        vec3 surface = pow(1.0 - exp(-emission * brightness * 0.24), vec3(1.0 / 2.2));
         gl_FragColor = vec4(surface, disk);
       }
     `,
@@ -40,7 +58,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
 
   return {
     emission,
-    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera) {
+    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
       position.set(...light.position);
@@ -61,10 +79,17 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       disk.position.copy(inWorld ? position : offset.setLength(skyDistance));
       disk.scale.setScalar(angularScale * (inWorld ? distance : skyDistance) * diskOverscan);
       disk.lookAt(inWorld ? camera.position : skyOrigin);
+      const photosphere = light.photosphere;
+      material.uniforms.limbDarkening.value = photosphere?.limbDarkening ?? .45;
+      material.uniforms.surfaceContrast.value = photosphere?.surfaceContrast ?? 0;
+      if (photosphere) {
+        orientation.copy(spinTransform(photosphere.spin, elapsedHours)).invert().multiply(disk.quaternion);
+        diskToStar.setFromMatrix4(matrix.makeRotationFromQuaternion(orientation));
+      }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 1.9 * Math.log1p(light.irradiance / (light.radius * light.radius));
-      emission.set(...light.color).clampScalar(0, 1).multiplyScalar(radiance);
+      const radiance = 1.9 * Math.log1p(exposure * light.irradiance / (light.radius * light.radius));
+      emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;
       viewPosition.copy(disk.position).applyMatrix4(displayCamera.matrixWorldInverse);

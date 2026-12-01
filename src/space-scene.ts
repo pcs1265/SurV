@@ -1,5 +1,8 @@
+import type { CelestialRotation } from './celestial-rotation';
+
 export type Vec3 = readonly [number, number, number];
 export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice';
+export const rgbWavelengths = [680, 550, 440] as const;
 
 export interface AtmosphereOptics {
   // Altitudes and density scale heights are fractions of the planet radius.
@@ -28,6 +31,7 @@ export interface ScenePlanet {
   position: Vec3;
   radius: number;
   rotation?: Vec3;
+  spin?: CelestialRotation;
   appearance: PlanetAppearance;
 }
 
@@ -37,6 +41,11 @@ export interface SceneLight {
   // Linear RGB and irradiance measured at one scene unit from the source.
   color: Vec3;
   irradiance: number;
+  photosphere?: {
+    spin: CelestialRotation;
+    limbDarkening: number;
+    surfaceContrast: number;
+  };
 }
 
 export interface SpaceScene {
@@ -56,6 +65,7 @@ interface CameraPose {
   target: Vec3;
   near: number;
   far: number;
+  exposure?: number;
 }
 
 export type SpaceCamera = CameraPose & (

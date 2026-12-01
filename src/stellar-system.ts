@@ -1,0 +1,82 @@
+import { radiansPerDegree, type ReferencePlane } from './celestial-rotation';
+import { rgbWavelengths, type SceneLight, type Vec3 } from './space-scene';
+
+export const earthRadiusKm = 6378.1;
+export const standardGravity = 9.80665;
+export const earthGravityParameter = 398600.4418;
+const auKm = 149597870.7;
+const solarRadiusKm = 695700;
+const solarTemperatureK = 5772;
+const auInSceneUnits = auKm / earthRadiusKm;
+
+export const star = {
+  name: '오리온 A',
+  type: 'K형 주계열성',
+  massSolar: .88,
+  radiusSolar: .9,
+  temperatureK: 5140,
+  ageGyr: 5.2,
+  photosphere: {
+    spin: { tiltDegrees: 7.2, azimuthDegrees: 32, primeMeridianDegrees: 45, periodHours: 31 * 24 },
+    limbDarkening: .64,
+    surfaceContrast: .19,
+  },
+};
+
+export const stellarLuminosity = star.radiusSolar ** 2 * (star.temperatureK / solarTemperatureK) ** 4;
+
+export interface Orbit extends ReferencePlane {
+  semiMajorAxisAu: number;
+  eccentricity: number;
+  periapsisDegrees: number;
+  epochMeanAnomalyDegrees: number;
+}
+
+export function orbitalPeriodHours(orbit: Orbit) {
+  return 365.256 * 24 * Math.sqrt(orbit.semiMajorAxisAu ** 3 / star.massSolar);
+}
+
+export function starOffsetAu(orbit: Orbit, hours: number): Vec3 {
+  const period = orbitalPeriodHours(orbit);
+  const mean = orbit.epochMeanAnomalyDegrees * radiansPerDegree + (hours % period) / period * 2 * Math.PI;
+  const { eccentricity: e, semiMajorAxisAu: a } = orbit;
+  let eccentric = mean;
+  for (let step = 0; step < 8; step++) {
+    eccentric -= (eccentric - e * Math.sin(eccentric) - mean) / (1 - e * Math.cos(eccentric));
+  }
+  const x = a * (Math.cos(eccentric) - e);
+  const z = a * Math.sqrt(1 - e * e) * Math.sin(eccentric);
+  const periapsis = orbit.periapsisDegrees * radiansPerDegree;
+  const tilt = orbit.inclinationDegrees * radiansPerDegree;
+  const node = orbit.ascendingNodeDegrees * radiansPerDegree;
+  const alongNode = x * Math.cos(periapsis) - z * Math.sin(periapsis);
+  const acrossNode = x * Math.sin(periapsis) + z * Math.cos(periapsis);
+  const flat = acrossNode * Math.cos(tilt);
+  // The selected planet is the observation origin. Negate its heliocentric position.
+  return [-alongNode * Math.cos(node) + flat * Math.sin(node),
+    -acrossNode * Math.sin(tilt), alongNode * Math.sin(node) + flat * Math.cos(node)];
+}
+
+function stellarColor(temperature: number): Vec3 {
+  const color = rgbWavelengths.map(wavelength => {
+    const c = 1.438776877e7 / wavelength;
+    return Math.expm1(c / solarTemperatureK) / Math.expm1(c / temperature);
+  });
+  const luminance = .2126 * color[0] + .7152 * color[1] + .0722 * color[2];
+  return [color[0] / luminance, color[1] / luminance, color[2] / luminance];
+}
+
+export function createStellarLight(): SceneLight {
+  return {
+    position: [0, 0, 0],
+    radius: star.radiusSolar * solarRadiusKm / earthRadiusKm,
+    color: stellarColor(star.temperatureK),
+    irradiance: stellarLuminosity * auInSceneUnits ** 2,
+    photosphere: star.photosphere,
+  };
+}
+
+export function starPosition(orbit: Orbit, hours: number): Vec3 {
+  const [x, y, z] = starOffsetAu(orbit, hours);
+  return [x * auInSceneUnits, y * auInSceneUnits, z * auInSceneUnits];
+}

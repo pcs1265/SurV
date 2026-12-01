@@ -3,14 +3,13 @@ import {
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
   ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
-import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
+import { rgbWavelengths, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createStarField } from './star-field';
 import { createEmissiveStar } from './emissive-star';
 import { createStellarBloom } from './stellar-bloom';
-
-const rgbWavelengths = [680, 550, 440] as const;
+import { createSpinTransform } from './render-rotation';
 
 function spectralCoefficient(depth: number, height: number, exponent: number) {
   return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
@@ -32,6 +31,7 @@ function setOptics(uniforms: ReturnType<typeof opticalUniforms>, optics?: Atmosp
 function opticalUniforms() {
   return {
     bodyRadius: { value: 1 },
+    exposure: { value: 1 },
     centerInView: { value: new Vector3() },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
@@ -76,6 +76,8 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
   group.add(new Mesh(geometry, surfaceMaterial), atmosphere);
   const rotation = new Euler();
   const transform = new Matrix4();
+  const spinTransform = createSpinTransform();
+  let spin: ScenePlanet['spin'];
 
   return {
     group,
@@ -84,7 +86,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
       group.setRotationFromEuler(rotation.set(...angles));
-      group.updateMatrixWorld(true);
+      spin = planet.spin;
       optics.bodyRadius.value = planet.radius;
       terrain.value = texture;
       cloudAltitude.value = planet.appearance.cloudAltitude ?? 0;
@@ -92,7 +94,9 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       atmosphere.visible = Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
-    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean) {
+    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number) {
+      if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
+      group.updateMatrixWorld(true);
       // Atmospheric opacity attenuates the star mask only in the offscreen pass.
       atmosphereMaterial.blendSrcAlpha = captureStellarCoverage.value ? ZeroFactor : OneFactor;
       const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
@@ -101,6 +105,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       optics.solarAngularRadius.value = Math.max(0.0001, Math.asin(Math.min(1, light.radius / distance)));
       direction.transformDirection(camera.matrixWorldInverse);
       optics.perspective.value = perspective;
+      optics.exposure.value = exposure;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       viewToBody.value.setFromMatrix4(transform);
@@ -182,7 +187,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       renderer.setSize(width, height, false);
       sky.resize(width, height, density);
     },
-    draw(view: SpaceCamera) {
+    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light) {
       const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
       camera.near = view.near;
       camera.far = view.far;
@@ -206,10 +211,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.camera.quaternion.copy(camera.quaternion);
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
-      const starBounds = star.update(light, camera, sky.camera);
+      const exposure = view.exposure ?? 1;
+      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure);
       captureStellarCoverage.value = Boolean(starBounds);
-      if (light) {
-        for (const body of bodies.values()) body.prepareView(camera, light, view.projection === 'perspective');
+      if (frameLight) {
+        for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
       }
       if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
       renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);

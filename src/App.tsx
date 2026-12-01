@@ -1,26 +1,74 @@
 import { useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
-import { planets, type Planet } from './planets';
+import { planetPhysicalMetrics, planets, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
+import { gases } from './atmosphere';
+import { orbitalPeriodHours, star, stellarLuminosity } from './stellar-system';
+
+const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
+
+function Metrics({ entries }: { entries: [string, string][] }) {
+  return (
+    <dl className="metrics">
+      {entries.map(([label, value]) => (
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      ))}
+    </dl>
+  );
+}
 
 function PlanetDetails({ planet }: { planet: Planet }) {
-  const metrics = [
-    ['표면 중력', planet.gravity], ['평균 기온', planet.temperature],
-    ['대기 조성', planet.air], ['자전 주기', planet.day],
-  ];
+  const { gravityEarth, density, equilibriumTemperatureK } = planetPhysicalMetrics(planet);
+  const { atmosphere, orbit, spin } = planet;
+  const isGasGiant = planet.appearance.terrain === 'gas';
+  const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';
   return (
     <div>
       <div className="type-tag">{planet.type}</div>
       <p className="summary">{planet.description}</p>
-      <dl className="metrics">
-        {metrics.map(([label, value]) => (
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
-        ))}
-      </dl>
+      <Metrics entries={[
+        [isGasGiant ? '구름층 반지름' : '반지름', `${number.format(planet.radiusKm)} km`],
+        ['질량', `지구의 ${number.format(planet.massEarth)}배`],
+        ['평균 밀도', `${density.toFixed(2)} g/cm³`],
+        [isGasGiant ? '구름층 중력' : '표면 중력', `${gravityEarth.toFixed(2)} g`],
+        ['평균 기온', `${number.format(planet.temperatureC)} °C`],
+        ['복사 평형 온도', `${Math.round(equilibriumTemperatureK)} K`],
+        ['본드 반사율', `${number.format(100 * planet.bondAlbedo)}%`],
+      ]} />
+      <h3>자전과 공전</h3>
+      <Metrics entries={[
+        ['자전 주기', `${number.format(spin.periodHours)}시간 · ${rotationSense}`],
+        ['자전축 기울기', `${spin.tiltDegrees}°`],
+        ['공전 주기', `${number.format(Math.round(orbitalPeriodHours(orbit) / 24))}일`],
+        ['궤도 긴반지름', `${orbit.semiMajorAxisAu} AU`],
+        ['궤도 이심률', String(orbit.eccentricity)],
+        ['궤도 경사', `${orbit.inclinationDegrees}°`],
+        ['승교점 경도', `${orbit.ascendingNodeDegrees}°`],
+        ['근일점 편각', `${orbit.periapsisDegrees}°`],
+      ]} />
+      <h3>대기 조성</h3>
+      <Metrics entries={[
+        [isGasGiant ? '구름층 기준 압력' : '지표 기압', `${atmosphere.pressureBar} bar`],
+        ...atmosphere.composition.map(({ gas, percent }): [string, string] => {
+          const { name, formula } = gases[gas];
+          return [`${name} · ${formula}`, `${number.format(percent)}%`];
+        }),
+      ]} />
       <h3>확인된 자원</h3>
       <ul className="resources">
         {planet.resources.map(resource => <li key={resource}>{resource}</li>)}
       </ul>
+      <h3>중심 항성 · {star.name}</h3>
+      <Metrics entries={[
+        ['항성 유형', star.type],
+        ['나이', `${number.format(star.ageGyr * 10)}억 년`],
+        ['질량', `태양의 ${star.massSolar}배`],
+        ['반지름', `태양의 ${star.radiusSolar}배`],
+        ['광도', `태양의 ${stellarLuminosity.toFixed(2)}배`],
+        ['광구 유효 온도', `${number.format(star.temperatureK)} K`],
+        ['자전 주기', `${number.format(star.photosphere.spin.periodHours / 24)}일`],
+        ['자전축 기울기', `${star.photosphere.spin.tiltDegrees}°`],
+      ]} />
     </div>
   );
 }
