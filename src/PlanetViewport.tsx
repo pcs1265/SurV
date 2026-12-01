@@ -5,6 +5,7 @@ import type { StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { OrbitMapPreview } from './OrbitMapPreview';
 import { PlanetPreview } from './PlanetPreview';
+import { planetFallbackSize } from './planet-preview-source';
 import { BlackHolePreview } from './BlackHolePreview';
 import { diskInclinations } from './black-hole';
 import { CameraControls } from './CameraControls';
@@ -167,7 +168,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
               ? <BlackHolePreview className="black-hole-fallback" alt={`${central.name}의 그림자와 강착원반`} />
               : <div className="star-preview" role="img" aria-label={`${central.name} 미리보기`} />
             ) : (
-              <PlanetPreview planet={view.planet} className="planet-fallback-preview" alt={`${view.planet.name} 미리보기`} />
+              <PlanetPreview planet={view.planet} className="planet-fallback-preview" alt={`${view.planet.name} 미리보기`} size={planetFallbackSize} />
             )}
             {observationUnavailable && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
           </div>

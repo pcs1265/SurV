@@ -1,13 +1,8 @@
-import { createAtmosphereTexture, layerTextureHeight, layerTextureWidth, orderedAtmosphereLayers } from './atmosphere-layers';
+import { createAtmosphereTexture, orderedAtmosphereLayers } from './atmosphere-layers';
 import { createTexture } from './terrain';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
-
-export const planetPreviewSize = 124;
-const size = planetPreviewSize;
-const textureWidth = 256;
-const textureHeight = 128;
 
 function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
   const longitude = Math.atan2(x, z) / TAU + .23;
@@ -26,15 +21,17 @@ function textureSample(data: Uint8Array, width: number, height: number, stride: 
 
 const solarElevation = (x: number, y: number, z: number) => -.59 * x + .44 * y + .67 * z;
 
-export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCanvasElement | OffscreenCanvas) {
+export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCanvasElement | OffscreenCanvas, size: number) {
   const layers = orderedAtmosphereLayers(appearance.atmosphere);
   canvas.width = canvas.height = size;
   const context = canvas.getContext('2d');
   if (!context) return;
   const image = context.createImageData(size, size);
+  const textureWidth = size * 2, textureHeight = size;
+  const layerTextureWidth = size, layerTextureHeight = size / 2;
   const texture = createTexture(appearance, textureWidth, textureHeight);
   const gasGiant = appearance.terrain === 'gas';
-  const masks = createAtmosphereTexture(layers, appearance.seed);
+  const masks = createAtmosphereTexture(layers, appearance.seed, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight;
   const shells = layers.map((layer, index) => ({
     layer, radius: 1 + layer.altitude, mask: masks.subarray(index * shellSize, (index + 1) * shellSize),
@@ -44,7 +41,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
     for (let column = 0; column < size; column++) {
       const x = ((column + .5) / size - .5) * 2.24;
       const radiusSquared = x * x + y * y;
-      let alpha = Math.min(1, Math.max(0, (1 - radiusSquared) * 64));
+      let alpha = Math.min(1, Math.max(0, .5 + (1 - radiusSquared) * size / 4.48));
       if (gasGiant) {
         const radial = Math.sqrt(radiusSquared);
         const tangentColumn = Math.sqrt(TAU / cloudDeckScaleHeight) * Math.exp((1 - radial) / cloudDeckScaleHeight);

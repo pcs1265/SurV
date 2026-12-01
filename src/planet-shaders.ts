@@ -1,4 +1,5 @@
 import { cloudDeckScaleHeight } from './space-scene';
+import { weatherHeight, weatherWidth } from './atmosphere-simulation';
 
 export const vertexShader = /* glsl */ `
   varying vec3 viewPoint;
@@ -34,21 +35,31 @@ const optics = /* glsl */ `
   uniform bool gasGiant;
   uniform sampler2D terrain;
   uniform mat3 viewToBody;
+  // Longitude drift in turns and the gas deck's weather phase in radians.
+  uniform vec2 atmosphereMotion;
 
   const float cloudDeckScaleHeight = ${cloudDeckScaleHeight};
   // The remaining transmission at this depth is negligible.
   const float opaqueDeckRadius = 0.95;
 
   #if ATMOSPHERE_LAYERS > 0
-    uniform sampler2D atmosphereMask;
+    uniform sampler2D weatherMap;
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec3 layerParameters[ATMOSPHERE_LAYERS];
-    uniform float layerTextureHeight;
   #endif
 
   vec2 terrainUv(vec3 direction) {
     return vec2(atan(direction.x, direction.z) / 6.2831853,
       asin(clamp(-direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+  }
+
+  vec2 cloudUv(vec3 direction, float drift, float phase) {
+    vec2 uv = terrainUv(direction);
+    float latitudeWarp = sin(direction.y * 12.0 + phase);
+    float poleFade = 1.0 - direction.y * direction.y;
+    uv.x += drift + 0.034 * latitudeWarp;
+    uv.y += 0.012 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
+    return uv;
   }
 
   struct ViewRay {
@@ -147,7 +158,8 @@ const optics = /* glsl */ `
         vec3 direct = sunTransmission(point) * visibleSun * sunlight;
         result.light += transmission * direct * phaseWeighted;
         if (deckDepth > 0.0002) {
-          vec3 color = sRGBTransferEOTF(texture2D(terrain, terrainUv(normalize(viewToBody * point)))).rgb;
+          vec2 uv = cloudUv(normalize(viewToBody * point), atmosphereMotion.x, atmosphereMotion.y);
+          vec3 color = sRGBTransferEOTF(texture2D(terrain, uv)).rgb;
           float coverage = 1.0 - exp(-deckDepth);
           result.light += result.transmission * exp(-gasExtinction * 0.5) * coverage * color * (0.012 + direct);
         }
@@ -163,22 +175,31 @@ const optics = /* glsl */ `
     void traceLayer(ViewRay ray, float depth, int layer, inout AtmosphereSample result) {
       vec3 point = ray.closestPoint + depth * ray.towardCamera;
       vec3 normal = normalize(point);
-      vec2 uv = terrainUv(normalize(viewToBody * normal));
-      // Sample between the first and last texel centers of this layer's mask.
-      uv.y = (float(layer) + (uv.y * (layerTextureHeight - 1.0) + 0.5) / layerTextureHeight)
-        / float(ATMOSPHERE_LAYERS);
-      float mask = texture2D(atmosphereMask, uv).r;
-      if (mask <= 0.0) return;
+      vec3 direction = normalize(viewToBody * normal);
       vec3 parameters = layerParameters[layer];
+      vec2 uv = terrainUv(direction);
+      uv.x += 0.5 / ${weatherWidth.toFixed(1)};
+      float row = float(layer) * ${weatherHeight.toFixed(1)} + 0.5;
+      float atlasHeight = float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)};
       vec3 color = layerColors[layer];
       float slant = 1.0 / max(0.3, abs(dot(normal, ray.towardCamera)));
-      if (parameters.y == 0.0) {
+      if (parameters.y < 0.0) {
+        uv.y = (row + uv.y * ${(weatherHeight - 1).toFixed(1)}) / atlasHeight;
+        float mask = texture2D(weatherMap, uv).r;
+        if (mask <= 0.0) return;
         float opacity = 1.0 - pow(1.0 - mask * parameters.z, slant);
         float light = max(0.0, dot(normal, sunDirection));
         vec3 illumination = sunlight * sunTransmission(point) * light;
         result.light += result.transmission * color * opacity * (0.005 + illumination);
         result.transmission *= 1.0 - opacity;
       } else {
+        float latitude = abs(uv.y - 0.5) * 180.0;
+        uv.y = (row + (direction.y < 0.0 ? 0.0 : 1.0)) / atlasHeight;
+        vec3 arc = texture2D(weatherMap, uv).rgb;
+        float center = clamp(parameters.y + (arc.r * 2.0 - 1.0) * 9.0, 0.0, 90.0);
+        float width = 0.38 + 2.6 * arc.g;
+        float shape = 1.0 - smoothstep(0.35 * width, 1.6 * width, abs(latitude - center));
+        float mask = arc.b * shape;
         float night = 1.0 - smoothstep(-0.25, 0.3, dot(normal, sunDirection));
         result.light += result.transmission * color * (mask * parameters.z * slant * mix(0.16, 1.0, night));
       }
@@ -233,7 +254,13 @@ export const surfaceShader = /* glsl */ `
   void main() {
     ViewRay ray = viewRay();
     vec3 point = (viewPoint - centerInView) / bodyRadius;
-    vec4 texel = texture2D(terrain, terrainUv(normalize(localPoint)));
+    vec2 uv = terrainUv(normalize(localPoint));
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+    // Use the short longitude difference across the wrap seam when selecting mip levels.
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
+    vec4 texel = textureGrad(terrain, uv, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     float direct = max(0.0, dot(surfaceNormal(point, texel.a), sunDirection));
     float horizon = rockyRelief ? sunVisibility(normalize(point)) : 1.0;

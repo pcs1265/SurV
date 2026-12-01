@@ -1,8 +1,8 @@
 import type { AtmosphereLayer, AtmosphereOptics } from './space-scene';
 import { fractalNoise, hash, noise, TAU } from './spherical-noise';
 
-export const layerTextureWidth = 256;
-export const layerTextureHeight = 128;
+export const layerTextureWidth = 768;
+export const layerTextureHeight = 384;
 
 export function orderedAtmosphereLayers(atmosphere?: Pick<AtmosphereOptics, 'layers'>) {
   return [...(atmosphere?.layers ?? [])].sort((a, b) => b.altitude - a.altitude);
@@ -12,7 +12,10 @@ export function createAtmosphereTexture(
   layers: readonly AtmosphereLayer[], seed: number, width = layerTextureWidth, height = layerTextureHeight,
 ) {
   const mask = new Uint8Array(width * height * layers.length);
-  const longitude = Array.from({ length: width }, (_, column) => column * TAU / width);
+  const longitude = Array.from({ length: width }, (_, column) => {
+    const angle = column * TAU / width;
+    return { angle, cos: Math.cos(angle), sin: Math.sin(angle) };
+  });
   for (const [index, layer] of layers.entries()) {
     const layerSeed = seed + (index + 1) * 31337;
     const phase = hash(index, 0, 1, seed) * TAU;
@@ -21,9 +24,9 @@ export function createAtmosphereTexture(
       const y = Math.sin(latitude);
       const horizontal = Math.cos(latitude);
       for (let column = 0; column < width; column++) {
-        const angle = longitude[column];
-        const x = horizontal * Math.cos(angle);
-        const z = horizontal * Math.sin(angle);
+        const { angle, cos, sin } = longitude[column];
+        const x = horizontal * cos;
+        const z = horizontal * sin;
         let density: number;
         if (layer.kind === 'cloud') {
           const warp = noise(x * 4, y * 4, z * 4, layerSeed - 1) - .5;

@@ -1,9 +1,10 @@
-import { paintPlanetPreview, planetPreviewSize } from './planet-preview';
+import { paintPlanetPreview } from './planet-preview';
 import type { PlanetAppearance } from './space-scene';
 
 export interface PreviewRequest {
   key: string;
   appearance: PlanetAppearance;
+  size: number;
 }
 
 export interface PreviewResponse {
@@ -12,11 +13,11 @@ export interface PreviewResponse {
 }
 
 self.addEventListener('message', async ({ data }: MessageEvent<PreviewRequest>) => {
-  const { key, appearance } = data;
-  const canvas = new OffscreenCanvas(planetPreviewSize, planetPreviewSize);
+  const { key, appearance, size } = data;
   const result: PreviewResponse = { key };
   try {
-    if (paintPlanetPreview(appearance, canvas)) {
+    const canvas = new OffscreenCanvas(size, size);
+    if (paintPlanetPreview(appearance, canvas, size)) {
       const blob = await canvas.convertToBlob();
       const reader = new FileReader();
       result.image = await new Promise<string | undefined>(resolve => {

@@ -3,8 +3,8 @@ import type { PlanetAppearance } from './space-scene';
 
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
-export const textureWidth = 768;
-export const textureHeight = 384;
+export const textureWidth = 2048;
+export const textureHeight = 1024;
 
 const palettes = {
   ocean: [
@@ -69,7 +69,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
     const angle = column * TAU / width;
-    return [Math.cos(angle), Math.sin(angle)];
+    return { angle, cos: Math.cos(angle), sin: Math.sin(angle) };
   });
   const { seed, surfaceVariant = 0 } = planet;
   const terrainScale = [4.1, 2.8, 5.4, 6.7][surfaceVariant];
@@ -77,18 +77,24 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
   const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
   const coast = [.455, .39, .54, .49][surfaceVariant];
   const bandScale = [1, .54, .77, 1.32][surfaceVariant];
+  const detailWeight = clamp((width - 192) / 384, 0, 1);
+  const fineWeight = clamp((width - 768) / 768, 0, 1);
 
   for (let row = 0; row < height; row++) {
     const latitude = (row / (height - 1) - .5) * Math.PI;
     const y = Math.sin(latitude);
     const radius = Math.cos(latitude);
+    const rowCraters = craters.filter(crater => Math.abs(y - crater.y) < crater.radius);
+    const rowStorms = storms.filter(storm => Math.abs(latitude - storm.latitude) < storm.height);
     for (let column = 0; column < width; column++) {
-      const x = radius * longitudes[column][0];
-      const z = radius * longitudes[column][1];
+      const longitude = longitudes[column];
+      const x = radius * longitude.cos;
+      const z = radius * longitude.sin;
       const offset = (row * width + column) * 4;
       const relief = fractalNoise(x, y, z, seed, terrainScale);
-      const grain = noise(x * 113, y * 113, z * 113, seed + 8);
-      const clouds = fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
+      const grain = (detailWeight > 0 ? detailWeight * (noise(x * 113, y * 113, z * 113, seed + 8) - .5) : 0)
+        + (fineWeight > 0 ? fineWeight * .35 * (noise(x * 235, y * 235, z * 235, seed + 83) - .5) : 0);
+      const clouds = planet.terrain === 'ocean' ? 0 : fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
 
       switch (planet.terrain) {
         case 'ocean': {
@@ -97,14 +103,15 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
           const frost = clamp((Math.abs(y) + relief * .21 - .88) * 8, 0, 1);
           const low = land ? palette.grass : palette.deep;
           const high = land ? palette.stone : palette.shallow;
-          const weight = land ? clamp((relief - coast - .015) * 4.4 + grain * .16, 0, 1) : clamp((relief - coast + .135) * 5.8, 0, .76);
+          const weight = land ? clamp((relief - coast - .015) * 4.4 + .08 + grain * .23, 0, 1) : clamp((relief - coast + .135) * 5.8, 0, .76);
           paintPixel(texture, offset, low, high, weight, palette.snow, frost);
           break;
         }
         case 'desert': {
           const palette = palettes.desert[surfaceVariant];
-          const dunes = Math.sin(y * 37 + relief * 27 + x * 4) * .055;
-          paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * 1.2 + dunes + grain * .11, 0, 1), palette.dust, clamp((clouds - .54) * 1.5, 0, 1));
+          const dunePhase = y * 37 + relief * 27 + x * 4;
+          const dunes = Math.sin(dunePhase) * .055 + Math.sin(dunePhase * 4 + clouds * 6) * .022 * detailWeight;
+          paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * 1.2 + dunes + .055 + grain * .16, 0, 1), palette.dust, clamp((clouds - .54) * 1.5, 0, 1));
           break;
         }
         case 'gas': {
@@ -113,25 +120,24 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
           const bandPhase = (latitude + drift) * bandScale;
           const band = Math.sin(bandPhase * 22) * .22 + Math.sin(bandPhase * 61) * .105 + Math.sin(bandPhase * 144) * .069;
           let stormDetail = 0;
-          for (const storm of storms) {
+          for (const storm of rowStorms) {
             const vertical = (latitude - storm.latitude) / storm.height;
-            if (Math.abs(vertical) >= 1) continue;
-            const delta = column * TAU / width - storm.longitude;
+            const delta = longitude.angle - storm.longitude;
             const horizontal = (delta - TAU * Math.round(delta / TAU)) / storm.width;
             const distance = Math.hypot(horizontal, vertical);
             if (distance >= 1) continue;
             const spiral = Math.sin(Math.atan2(vertical, horizontal) * 2 + storm.spin * distance * 17 + relief * 4);
             stormDetail += (1 - distance) ** 1.5 * (.17 + .29 * spiral);
           }
-          const shade = clamp(.53 + band + (relief - .5) * .75 + stormDetail, 0, 1);
+          const filaments = Math.sin(bandPhase * 285 + clouds * 9) * .028 * detailWeight;
+          const shade = clamp(.53 + band + filaments + grain * .08 + (relief - .5) * .75 + stormDetail, 0, 1);
           paintPixel(texture, offset, palette.dark, palette.light, shade, palette.cloud, clamp((clouds - .47) * 1.1, 0, .55));
           break;
         }
         case 'rock': {
           const palette = palettes.rock[surfaceVariant];
           let impactRelief = 0;
-          for (const crater of craters) {
-            if (Math.abs(y - crater.y) >= crater.radius) continue;
+          for (const crater of rowCraters) {
             const distanceSquared = 2 - 2 * (x * crater.x + y * crater.y + z * crater.z);
             if (distanceSquared >= crater.radius ** 2) continue;
             const distance = Math.sqrt(Math.max(0, distanceSquared)) / crater.radius;
@@ -140,10 +146,10 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
             impactRelief += crater.radius * (.75 * rim ** 2 - 1.45 * basin);
           }
           const ridges = (1 - Math.abs(clouds * 2 - 1)) ** 5;
-          const elevation = clamp(.2 + relief * .43 + ridges * .29 + impactRelief + grain * .035, 0, 1);
+          const elevation = clamp(.218 + relief * .43 + ridges * .29 + impactRelief + grain * .026, 0, 1);
           const veins = Math.max(0, 1 - Math.abs(relief - .425) * 37);
           const deposits = clamp((clouds - .43) * 2.4, 0, 1);
-          paintPixel(texture, offset, palette.dark, palette.light, clamp(elevation * 1.55 - .32, 0, 1),
+          paintPixel(texture, offset, palette.dark, palette.light, clamp(elevation * 1.55 - .32 + grain * .075, 0, 1),
             palette.mineral, veins * deposits * .7);
           texture[offset + 3] = Math.round(elevation * 255);
           break;
@@ -151,7 +157,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
         case 'ice': {
           const palette = palettes.ice[surfaceVariant];
           const fracture = Math.max(0, 1 - Math.abs(relief - .43) * 75) * .65;
-          paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * .95 + clouds * .75 + grain * .14, 0, 1), palette.fissure, fracture);
+          paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * .95 + clouds * .75 + .07 + grain * .19, 0, 1), palette.fissure, fracture);
           break;
         }
       }
