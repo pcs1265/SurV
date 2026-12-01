@@ -85,7 +85,7 @@ h1, h2, h3, p { margin: 0; }
 .sky-marker::before {
   content: ''; position: absolute; left: 0; top: 0; width: 5px; height: 5px;
   border: 1px solid currentColor; border-radius: 50%; transform: translate(-50%, -50%);
-  opacity: calc(1 - var(--map-opacity, 0));
+  opacity: var(--point-opacity, 1);
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }

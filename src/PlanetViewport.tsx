@@ -13,7 +13,6 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
-  const [mapOpacity, setMapOpacity] = useState(0);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
@@ -45,7 +44,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, setZoom, setMapOpacity, setMarkers, setShown, setFlight);
+      viewport.current = mountViewport(target, input.current!, setZoom, setMarkers, setShown, setFlight);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -91,15 +90,17 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
           aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'star' ? '광구' : '행성 지형'}`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
         {controlsEnabled && (
-          <div className="sky-markers" style={{ '--map-opacity': mapOpacity } as CSSProperties}>
-            {markers.map(({ id, name, x, y, distanceAu, selected, opacity }) => {
+          <div className="sky-markers">
+            {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
               const entry = planets.find(candidate => candidate.id === id);
               const left = x > .84 || (x > .16 && entry && planets.indexOf(entry) % 2 === 0);
               const destination = flight?.kind === 'planet' ? flight.planet.id === id
                 : flight?.kind === 'star' && id === star.id;
               return (
                 <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
-                  style={{ left: `${x * 100}%`, top: `${y * 100}%`, opacity }}>
+                  style={{
+                    left: `${x * 100}%`, top: `${y * 100}%`, opacity, '--point-opacity': pointOpacity,
+                  } as CSSProperties}>
                   <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
                     aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
                     onClick={() => onSelectBody(id)}>{name}</button>

@@ -49,13 +49,13 @@ export function createCenteredFlight(start: FlightPose, firstEnd: FlightPose) {
 }
 
 export function createPlanetMapFlight(
-  start: FlightPose, end: FlightPose, departureCenter: Vec3 | undefined, mapDistance: number, arriving: boolean,
+  start: FlightPose, end: FlightPose, departureCenter: Vec3 | undefined, handoffDistance: number, arriving: boolean,
 ) {
   const close = arriving ? end : start;
   const position = new Vector3();
   const target = new Vector3();
   const closeDistance = position.set(...close.position).distanceTo(target.set(...close.target));
-  const relayDistance = Math.max(closeDistance, mapDistance);
+  const relayDistance = Math.max(closeDistance, handoffDistance);
 
   function fromBody(pose: FlightPose, distance: number, offset: Vec3 = [0, 0, 0]): FlightPose {
     const [x, y, z] = pose.target;
@@ -65,7 +65,7 @@ export function createPlanetMapFlight(
     return { ...pose, target: center, position: position.toArray() };
   }
 
-  // Join the long flight to a radial zoom at the distance where the globe reaches its map size.
+  // Begin the radial zoom when the real globe first becomes large enough to replace its position marker.
   const relay = fromBody(close, relayDistance);
   const travel = arriving
     ? createCameraFlight(start, relay, departureCenter, true)
