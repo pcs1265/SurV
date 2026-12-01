@@ -11,26 +11,13 @@ export const dust = Array.from({ length: 6400 }, (_, index) => {
   const tone = random();
   return { position, size, tone, central };
 });
-export const backgroundStars = Array.from({ length: 340 }, () => ({
-  x: random(), y: random(), size: .3 + random() ** 3 * 1.15, opacity: .12 + random() * .34,
-}));
-
-export interface GalaxyFrame {
-  width: number;
-  height: number;
-  scale: number;
-  x: number;
-  y: number;
-  longitude: number;
-  latitude: number;
-}
-
-export function galaxyProjection(frame: GalaxyFrame) {
-  const { longitude, latitude, scale, x, y } = frame;
-  const cosLongitude = Math.cos(longitude), sinLongitude = Math.sin(longitude);
-  const cosLatitude = Math.cos(latitude), sinLatitude = Math.sin(latitude);
-  return ([px, py, pz]: readonly [number, number, number]) => ({
-    x: x + (px * cosLongitude + pz * sinLongitude) * scale,
-    y: y + ((-px * sinLongitude + pz * cosLongitude) * sinLatitude - py * cosLatitude) * scale,
-  });
-}
+export const distantStars = Array.from({ length: 1900 }, () => {
+  const distance = 330000;
+  const y = random() * 2 - 1;
+  const angle = random() * 2 * Math.PI;
+  const plane = Math.sqrt(1 - y * y) * distance;
+  return {
+    position: [Math.cos(angle) * plane, y * distance, Math.sin(angle) * plane] as const,
+    size: .32 + random() ** 3 * 1.15, tone: .14 + random() * .4,
+  };
+});

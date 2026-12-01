@@ -12,7 +12,7 @@ import {
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
-const defaultMapView = { longitude: .36, latitude: .73, roll: 0, ...initialMapFraming };
+const defaultMapView = { longitude: .36, latitude: .38, roll: 0, ...initialMapFraming };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
 const markerHandoffRadius = 1.25;

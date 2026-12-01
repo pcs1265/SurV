@@ -1,4 +1,5 @@
 import { linearToDisplay } from './hdr-color';
+import { galaxyScale, type GalaxyFrame } from './galaxy-camera';
 import type { Vec3 } from './space-scene';
 
 const background: Vec3 = [.0028, .0037, .011];
@@ -15,7 +16,7 @@ const displayLookup = Uint8ClampedArray.from({ length: 4096 }, (_, index) => {
 export function createGalaxyFallback(
   canvas: HTMLCanvasElement,
   dust: readonly { position: Vec3; size: number; tone: number; central: boolean }[],
-  stars: readonly { x: number; y: number; size: number; opacity: number }[],
+  stars: readonly { position: Vec3; size: number; tone: number }[],
 ) {
   const context = canvas.getContext('2d');
   if (!context) return;
@@ -25,9 +26,12 @@ export function createGalaxyFallback(
 
   return {
     draw(
-      width: number, height: number, scale: number, flattening: number,
-      center: { x: number; y: number }, project: (point: Vec3) => { x: number; y: number },
+      frame: GalaxyFrame, project: (point: Vec3) => { x: number; y: number } | undefined,
     ) {
+      const { width, height } = frame;
+      const center = project([0, 0, 0]);
+      const scale = center ? galaxyScale(frame, [0, 0, 0]) : 0;
+      const flattening = Math.max(.18, Math.abs(frame.forward[1]));
       const density = Math.min(1, Math.sqrt(350_000 / (width * height)));
       const w = Math.max(1, Math.round(width * density)), h = Math.max(1, Math.round(height * density));
       if (!image || image.width !== w || image.height !== h) {
@@ -37,7 +41,7 @@ export function createGalaxyFallback(
         radiance = new Float32Array(w * h * 3);
       }
       const radius = Math.max(1, 24000 * scale * density);
-      const coreX = center.x * density, coreY = center.y * density;
+      const coreX = (center?.x ?? -width) * density, coreY = (center?.y ?? -height) * density;
       for (let y = 0; y < h; y++) {
         const dy = ((y - coreY) / (radius * flattening)) ** 2;
         for (let x = 0; x < w; x++) {
@@ -63,13 +67,17 @@ export function createGalaxyFallback(
           }
         }
       }
-      for (const star of stars) splat(star.x * width, star.y * height, star.size, distant, star.opacity * .78);
+      for (const star of stars) {
+        const point = project(star.position);
+        if (point) splat(point.x, point.y, star.size, distant, star.tone * .78);
+      }
       for (const star of dust) {
-        const { x, y } = project(star.position);
+        const point = project(star.position);
+        if (!point) continue;
         const color = star.central ? gold : star.tone < .76 ? blue : purple;
         const light = star.central ? .13 + star.tone * .56 + 1.9 * Math.max(0, (star.tone - .975) / .025)
           : .10 + star.tone * .39;
-        splat(x, y, star.size, color, light);
+        splat(point.x, point.y, star.size, color, light);
       }
 
       for (let source = 0, pixel = 0; source < radiance.length; source += 3, pixel += 4) {

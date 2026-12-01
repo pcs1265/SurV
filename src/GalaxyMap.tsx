@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { distanceFromOrion, galaxyRadius, systems, type StarSystem } from './galaxy';
+import { distanceFromOrion, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
 import { CameraControls } from './CameraControls';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
-import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
-import { backgroundStars, dust, galaxyProjection } from './galaxy-visuals';
+import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
+import { createGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
+import { distantStars, dust } from './galaxy-visuals';
 import type { SpaceRenderer } from './space-renderer';
 import { createGalaxyFallback } from './galaxy-fallback';
 
-const initialCamera = { longitude: .24, latitude: Math.PI / 2 - .69, ...initialMapFraming };
+const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
@@ -69,7 +70,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
       event.preventDefault();
       const anchor = mapPoint(element, event.clientX, event.clientY);
       const factor = mapWheelFactor(event, element.clientHeight);
-      setCamera(previous => transformMap(previous, factor, anchor));
+      setCamera(previous => moveGalaxyCamera(previous, element.clientWidth, element.clientHeight, factor, anchor));
     };
     const observer = new ResizeObserver(size);
     const release = (event: globalThis.PointerEvent) => {
@@ -90,21 +91,19 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
   }, [active]);
 
   const { width, height } = bounds;
-  const scale = Math.min(width * .9, height * 1.23) / (2 * galaxyRadius) * camera.zoom;
-  const x = (.5 + camera.panX) * width;
-  const y = (.5 + camera.panY) * height;
-  const { longitude, latitude } = camera;
-  const project = galaxyProjection({ width, height, scale, x, y, longitude, latitude });
+  const galaxyFrame = createGalaxyFrame(camera, width, height);
+  const scale = galaxyScale(galaxyFrame, camera.pivot);
+  const project = galaxyProjection(galaxyFrame);
 
   useEffect(() => {
     if (frameReady) fallback.current = undefined;
     if (!active || width <= 1 || height <= 1) return;
-    renderer?.setGalaxy({ width, height, scale, x, y, longitude, latitude });
+    renderer?.setGalaxy(galaxyFrame);
     if (frameReady) return;
     const target = canvas.current;
     if (!target) return;
-    fallback.current ??= createGalaxyFallback(target, dust, backgroundStars);
-    fallback.current?.draw(width, height, scale, Math.max(.18, Math.abs(Math.sin(latitude))), { x, y }, project);
+    fallback.current ??= createGalaxyFallback(target, dust, distantStars);
+    fallback.current?.draw(galaxyFrame, project);
   });
 
   function rotate(longitude: number, latitude: number) {
@@ -115,14 +114,14 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
   }
 
   function zoom(factor: number) {
-    setCamera(previous => transformMap(previous, factor));
+    setCamera(previous => moveGalaxyCamera(previous, width, height, factor));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget || pointers.current.size || event.ctrlKey || event.metaKey) return;
     const direction = arrowPan(event.key, event.shiftKey ? undefined : orbitStep);
     if (direction) {
-      if (event.shiftKey) setCamera(previous => transformMap(previous, 1, undefined, direction));
+      if (event.shiftKey) setCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, direction));
       else rotate(-direction.x, direction.y);
     } else if (event.key === '+' || event.key === '=') zoom(1.2);
     else if (event.key === '-') zoom(1 / 1.2);
@@ -171,11 +170,11 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
     const previousPinch = pinch.current;
     if (previousPinch) {
       const next = mapPinch(event.currentTarget, pointers.current.values());
-      setCamera(previous => transformMap(previous, next.distance / previousPinch.distance, previousPinch.midpoint, next.midpoint));
+      setCamera(previous => moveGalaxyCamera(previous, width, height, next.distance / previousPinch.distance, previousPinch.midpoint, next.midpoint));
       pinch.current = next;
     } else if (point.pan) {
       const pan = { x: dx / width, y: dy / height };
-      setCamera(previous => transformMap(previous, 1, undefined, pan));
+      setCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, pan));
     } else {
       const sensitivity = orbitSensitivity(width, height);
       rotate(dx * sensitivity, dy * sensitivity);
@@ -197,10 +196,8 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
 
   function selectFromSearch(system: StarSystem) {
     const point = project(system.position);
-    if (point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
-      setCamera(previous => transformMap(previous, 1, undefined, {
-        x: .5 - point.x / width, y: .46 - point.y / height,
-      }));
+    if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
+      setCamera(previous => ({ ...previous, pivot: system.position }));
     }
     onSelect(system);
     setSearchOpen(false);
@@ -234,7 +231,7 @@ export function GalaxyMap({ active, selected, onSelect, renderer, frameReady, tr
         <div className="galaxy-markers" hidden={travelling}>
           {systems.map(system => {
             const point = project(system.position);
-            if (point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
+            if (!point || point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
             return (
               <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
                 aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}

@@ -1,10 +1,9 @@
 import { Color, Vector3, WebGLRenderer } from 'three';
-import { smoothStep, smootherStep } from './camera-motion';
 import { createGalaxyLayer } from './galaxy-layer';
-import { galaxyProjection, type GalaxyFrame } from './galaxy-visuals';
+import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
+import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import type { StarSystem } from './galaxy';
 import { createHdrPipeline } from './hdr-pipeline';
-import { clamp } from './planets';
 import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
@@ -24,12 +23,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const hdr = createHdrPipeline(renderer);
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama);
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();
   const { signal } = listeners;
   let destination: SpaceDestination = null;
-  let focus: StarSystem | undefined;
   let sceneSystem: StarSystem | undefined;
   let galaxy: GalaxyFrame | undefined;
   let local: { camera: SpaceCamera; hours: number } | undefined;
@@ -66,7 +64,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     density = nextDensity;
     renderer.setPixelRatio(density);
     renderer.setSize(width, height, false);
-    systemLayer.resize(width, height, density);
+    systemLayer.resize(width, height);
   }
 
   function begin(emission?: Vector3) {
@@ -102,46 +100,35 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
     // Galaxy coordinates are in light-years. The local camera stays in system units
     // so its clip planes retain enough precision for surfaces and atmospheres.
-    const canFly = !motion.matches && galaxy && local && focus === sceneSystem;
+    const canFly = !motion.matches && galaxy && local && sceneSystem;
     if (progress === undefined || !canFly) progress = end;
     else {
       const delta = Math.min(48, time - (previousTime ?? time - 16));
-      progress = enteringGalaxy ? Math.max(end, progress - delta / 1150) : Math.min(end, progress + delta / 1150);
+      progress = enteringGalaxy ? Math.max(end, progress - delta / 2300) : Math.min(end, progress + delta / 2300);
     }
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
     resize();
 
-    const localOpacity = smoothStep(clamp((progress - .23) / .46, 0, 1));
-    if (local && localOpacity > 0) {
+    const overview = galaxy && fitGalaxyFrame(galaxy, width, height);
+    if (progress === 0 && overview) {
+      begin();
+      galaxyLayer.draw(overview, density);
+    } else if (local && sceneSystem) {
       const { camera, hours } = local;
-      const approach = smootherStep(clamp((progress - .23) / .77, 0, 1));
-      const distance = 16 ** (1 - approach);
-      const pose: SpaceCamera = distance === 1 || camera.projection !== 'perspective' ? camera : {
-        ...camera,
-        position: [
-          camera.target[0] + (camera.position[0] - camera.target[0]) * distance,
-          camera.target[1] + (camera.position[1] - camera.target[1]) * distance,
-          camera.target[2] + (camera.position[2] - camera.target[2]) * distance,
-        ],
-        near: camera.near * distance,
-        far: camera.far * distance,
-      };
-      systemLayer.draw(pose, hours, begin);
-    } else begin();
-
-    if (galaxy && localOpacity < 1) {
-      const target = focus ? galaxyProjection(galaxy)(focus.position) : { x: galaxy.x, y: galaxy.y };
-      const zoom = 90 ** smootherStep(clamp(progress / .69, 0, 1));
-      const aim = smoothStep(clamp(progress / .55, 0, 1));
-      const center = local?.camera.projection === 'perspective' ? local.camera.center : undefined;
-      const x = target.x + ((center?.[0] ?? .5) * width - target.x) * aim;
-      const y = target.y + ((center?.[1] ?? .5) * height - target.y) * aim;
-      galaxyLayer.draw(width, height, density, {
-        ...galaxy, scale: galaxy.scale * zoom,
-        x: x + (galaxy.x - target.x) * zoom,
-        y: y + (galaxy.y - target.y) * zoom,
-      }, 1 - localOpacity, x, y, aim);
+      const sample = overview
+        ? sampleScaleFlight(overview, sceneSystem.position, camera, progress)
+        : { view: camera, drawSystem: true };
+      const sky = systemGalaxyFrame(sample.view, sceneSystem.position, width, height);
+      if (sample.drawSystem) {
+        systemLayer.draw(sample.view, hours, sceneSystem.position, emission => {
+          begin(emission);
+          if (!sceneSystem?.blackHole) galaxyLayer.draw(sky, density);
+        });
+      } else {
+        begin();
+        galaxyLayer.draw(sky, density);
+      }
     }
     hdr.present();
     const gl = renderer.getContext();
@@ -191,7 +178,6 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
-      if (next && next !== 'galaxy') focus = next;
       if (!next) {
         progress = undefined;
         previousTime = undefined;
