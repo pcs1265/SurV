@@ -1,7 +1,7 @@
 import {
-  Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh,
+  BufferGeometry, Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
-  ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, ZeroFactor,
+  ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { rgbWavelengths, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -127,6 +127,24 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const bloom = createStellarBloom(renderer);
   const captureStellarCoverage = { value: false };
   const scene = new Scene();
+  const orbitGroup = new Group();
+  orbitGroup.visible = false;
+  scene.add(orbitGroup);
+  const orbitMaterial = new LineBasicMaterial({
+    color: 0xa3baf1, opacity: .55, transparent: true, depthWrite: false,
+    blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
+    // Map paths annotate the scene without changing the stellar coverage mask.
+    blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+  });
+  const selectedOrbitMaterial = orbitMaterial.clone();
+  selectedOrbitMaterial.color.setHex(0xcafa89);
+  selectedOrbitMaterial.opacity = .75;
+  const orbits = new Map<string, LineLoop<BufferGeometry, LineBasicMaterial>>();
+  function clearOrbits() {
+    for (const line of orbits.values()) line.geometry.dispose();
+    orbitGroup.clear();
+    orbits.clear();
+  }
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
   const geometry = new SphereGeometry(1, 80, 56);
@@ -143,6 +161,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   return {
     setScene(world: SpaceScene) {
       light = world.light;
+      clearOrbits();
+      orbitGroup.visible = false;
+      for (const { planetId, points } of world.orbits ?? []) {
+        const geometry = new BufferGeometry().setFromPoints(points.map(point => new Vector3(...point)));
+        const line = new LineLoop(geometry, orbitMaterial);
+        orbitGroup.add(line);
+        orbits.set(planetId, line);
+      }
       const active = new Set<string>();
       const inUse = new Set<string>();
       for (const planet of world.planets) {
@@ -191,6 +217,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     },
     setPlanetPosition(id: string, position: Vec3) {
       bodies.get(id)?.group.position.set(...position);
+    },
+    showOrbits(selectedId?: string) {
+      orbitGroup.visible = selectedId !== undefined;
+      if (selectedId === undefined) return;
+      for (const [planetId, line] of orbits) {
+        line.material = planetId === selectedId ? selectedOrbitMaterial : orbitMaterial;
+      }
     },
     project(position: Vec3) {
       projected.set(...position).applyMatrix4(activeCamera.matrixWorldInverse);
@@ -242,6 +275,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       for (const body of bodies.values()) body.dispose();
       for (const texture of textures.values()) texture.dispose();
       geometry.dispose();
+      clearOrbits();
+      orbitMaterial.dispose();
+      selectedOrbitMaterial.dispose();
       star.dispose();
       bloom.dispose();
       sky.dispose();

@@ -79,7 +79,7 @@ h1, h2, h3, p { margin: 0; }
 .stage { position: relative; display: grid; place-items: center; min-width: 0; }
 .planet-input { position: absolute; inset: 0; cursor: grab; touch-action: none; outline-offset: -3px; }
 .planet-input.dragging { cursor: grabbing; }
-.orbit-tracks, .sky-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.sky-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .sky-marker { position: absolute; color: #c2d0ee; }
 .sky-marker::before {
   content: ''; position: absolute; left: 0; top: 0; width: 5px; height: 5px;
@@ -101,18 +101,24 @@ h1, h2, h3, p { margin: 0; }
 button.marker-label { pointer-events: auto; }
 .marker-label:hover { border-color: currentColor; }
 .marker-left .marker-label { left: auto; right: 8px; }
+.map-markers .sky-marker:has(.map-planet)::before { display: none; }
+.map-markers .sky-marker:has(.marker-star)::before {
+  width: 8px; height: 8px; border: 0; background: #fff2d0;
+  box-shadow: 0 0 5px 2px #ffd184b0, 0 0 12px 4px #e3874780;
+}
+.map-planet {
+  position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 4px #a3baf17a);
+}
+.map-markers .marker-label { left: 13px; }
+.map-markers .marker-left .marker-label { left: auto; right: 13px; }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
 .planet-fallback img { width: min(48vw, 168px); }
 
 .viewer-footer { justify-self: center; padding: 0 12px max(20px, env(safe-area-inset-bottom)); }
 .controls, .zoom-controls { display: flex; justify-content: center; align-items: center; gap: 6px; }
 .controls { flex-wrap: wrap; }
-.orbit-control-slot {
-  display: grid; grid-template-columns: 1fr; opacity: 1; overflow: clip; overflow-clip-margin: 5px;
-  transition: grid-template-columns 240ms var(--ease-out), opacity 150ms ease, margin 240ms var(--ease-out);
-}
-.orbit-controls { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.orbit-control-slot[data-hidden="true"] { grid-template-columns: 0fr; opacity: 0; margin-inline: -3px; }
+.viewer-help { margin-top: 8px; color: var(--muted); font-size: .875rem; text-align: center; }
 .controls button, .icon-button {
   width: 44px; height: 44px; padding: 0;
   display: grid; place-items: center; border: 1px solid var(--line);
@@ -271,7 +277,7 @@ button.marker-label { pointer-events: auto; }
 
 @media (prefers-reduced-motion: reduce) {
   .marker-label, .play-icon, .pause-icon { animation: none; }
-  .marker-label, .controls button, .icon-button, .reset-icon, .orbit-control-slot,
+  .marker-label, .controls button, .icon-button, .reset-icon,
   .map-card, .planet-card, .planet-card img, .star-link, .main-nav a, .details-link { transition: none; }
   .controls button:active:not(:disabled), .icon-button:active, .planet-card:hover img,
   .icon-button:active:not(:disabled) .reset-icon { transform: none; }

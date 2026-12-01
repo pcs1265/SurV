@@ -51,6 +51,7 @@ export interface SceneLight {
 export interface SpaceScene {
   planets: readonly ScenePlanet[];
   light: SceneLight;
+  orbits?: readonly { planetId: string; points: readonly Vec3[] }[];
 }
 
 export interface OrthographicBounds {
