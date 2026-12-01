@@ -67,8 +67,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     systemLayer.resize(width, height);
   }
 
-  function begin(emission?: Vector3) {
-    hdr.begin(canvas.width, canvas.height, emission);
+  function begin(emission?: Vector3, multisample = true) {
+    hdr.begin(canvas.width, canvas.height, emission, multisample);
     renderer.setClearColor(background, 0);
     renderer.clear();
   }
@@ -112,7 +112,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
     const overview = galaxy && fitGalaxyFrame(galaxy, width, height);
     if (progress === 0 && overview) {
-      begin();
+      begin(undefined, false);
       galaxyLayer.draw(overview, density);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
@@ -126,7 +126,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           if (!sceneSystem?.blackHole) galaxyLayer.draw(sky, density);
         });
       } else {
-        begin();
+        begin(undefined, false);
         galaxyLayer.draw(sky, density);
       }
     }

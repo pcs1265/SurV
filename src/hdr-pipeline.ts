@@ -110,8 +110,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
 
   return {
     radianceScale,
-    begin(width: number, height: number, starEmission?: Vector3) {
-      const samples = width * height <= 1_200_000 ? sampleCount : 0;
+    begin(width: number, height: number, starEmission?: Vector3, multisample = true) {
+      const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
       if (capture.samples !== samples) {
         capture.dispose();
         capture.samples = samples;

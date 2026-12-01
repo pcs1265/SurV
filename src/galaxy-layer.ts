@@ -142,24 +142,26 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 point = origin / extent;
         vec3 rate = ray / extent;
         float speed = length(rate);
-        float middle = -dot(point, rate / speed);
+        vec3 axis = rate / speed;
+        float middle = -dot(point, axis);
+        vec3 closest = point + axis * middle;
+        if (dot(closest, closest) > 13.0) return 0.0;
         float first = max(0.0, middle - 2.8);
         float last = max(first, middle + 2.8);
-        float stepLength = (last - first) / (6.0 * speed);
+        float stepLength = (last - first) / (3.0 * speed);
         if (stepLength < 1.0) return 0.0;
 
         float columnDensity = 0.0;
-        for (int step = 0; step < 6; step++) {
+        for (int step = 0; step < 3; step++) {
           vec3 samplePoint = origin + ray * (first / speed + stepLength * (float(step) + 0.5));
           vec3 normalized = samplePoint / extent;
           float radius = length(samplePoint.xz);
           // Use the same winding as the seeded points along the four arms.
           float phase = atan(samplePoint.z, samplePoint.x) - 1.65 * log(1.0 + radius / 3600.0);
-          float arm = pow(0.5 + 0.5 * cos(4.0 * phase), 4.0);
-          float clouds = 0.58 + 0.24 * sin(radius * 0.0011 + 13.0 * phase)
-            + 0.17 * cos(19.0 * phase - radius * 0.00073);
+          float crest = 0.5 + 0.5 * cos(4.0 * phase);
+          float arm = crest * crest * crest;
           float lane = mix(0.3, 1.0, smoothstep(70.0, 580.0, abs(samplePoint.y)));
-          columnDensity += exp(-0.5 * dot(normalized, normalized)) * arm * clouds * lane;
+          columnDensity += exp(-0.5 * dot(normalized, normalized)) * arm * lane;
         }
         return columnDensity * stepLength / 48000.0;
       }
