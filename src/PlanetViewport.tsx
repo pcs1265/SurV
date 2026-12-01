@@ -106,9 +106,10 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
                     left: `${x * 100}%`, top: `${y * 100}%`, opacity,
                     '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
                   } as CSSProperties}>
-                  <button type="button" className={entry ? 'marker-hit' : 'marker-hit marker-star'}
+                  <span className="marker-dot" aria-hidden="true" onClick={() => onSelectBody(id)} />
+                  <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
                     aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
-                    onClick={() => onSelectBody(id)}><span className="marker-label">{name}</span></button>
+                    onClick={() => onSelectBody(id)}>{name}</button>
                 </div>
               );
             })}

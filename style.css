@@ -85,22 +85,20 @@ h1, h2, h3, p { margin: 0; }
   container-type: inline-size; overflow: clip; pointer-events: none;
 }
 .sky-marker { position: absolute; color: #c2d0ee; }
-.sky-marker::before {
-  content: ''; position: absolute; left: 0; top: 0; width: 5px; height: 5px;
+.marker-dot {
+  position: absolute; left: 0; top: 0; width: 16px; height: 16px;
+  transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer;
+}
+.marker-dot::before {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px;
   border: 1px solid currentColor; border-radius: 50%; transform: translate(-50%, -50%);
   opacity: var(--point-opacity, 1);
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }
-.marker-hit {
-  position: absolute; inset: 0 auto auto 0; width: 20px; height: 20px;
-  transform: translate(-50%, -50%);
-  padding: 0; border: 0; background: transparent; pointer-events: auto;
-}
-.marker-hit:focus-visible { outline: none; }
-.marker-hit:focus-visible .marker-label { outline: 2px solid var(--accent); outline-offset: 2px; }
+.marker-label { outline: 2px solid var(--accent); outline-offset: 2px; }
 .marker-label {
-  position: absolute; inset: 50% auto auto 50%; display: block;
+  position: absolute; inset: 0 auto auto 0; display: block; pointer-events: auto;
   width: max-content; max-width: calc(100cqw - 12px); overflow: hidden; text-overflow: ellipsis;
   transform: translate(
     clamp(calc(6px - var(--marker-x)), var(--marker-offset, 13px), calc(100cqw - var(--marker-x) - 100% - 6px)),
@@ -115,7 +113,7 @@ h1, h2, h3, p { margin: 0; }
   from { opacity: 0; }
   to { opacity: 1; }
 }
-.marker-hit:hover .marker-label { border-color: currentColor; }
+.marker-label:hover, .marker-dot:hover + .marker-label { border-color: currentColor; }
 .marker-left .marker-label { --marker-offset: calc(-100% - 13px); }
 .planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
 .planet-fallback img { width: min(48vw, 168px); }
