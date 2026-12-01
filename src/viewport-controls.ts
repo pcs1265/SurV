@@ -6,8 +6,8 @@ import { approach, nearestAngle, smoothStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
 import {
-  createCameraFlight, createCenteredFlight, createDaylightOrbit, createDirectApproach, createPlanetDepartureFlight,
-  directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
+  createCameraTransfer, createCenteredFlight, createDaylightOrbit, createDirectApproach,
+  directApproachBlend, framingFromCamera, mapReturnBlend, orbitUp, projectedSlope, type FlightPose,
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
@@ -117,7 +117,7 @@ export function mountViewport(
   let lastPlanet: Planet | undefined;
   let nextView: RequestedView | undefined;
   let flight: {
-    sample: ReturnType<typeof createCameraFlight>;
+    sample: ReturnType<typeof createCameraTransfer>;
     origin?: { body: ObservationTarget; center: Vec3 };
     elapsed: number;
     duration: number;
@@ -207,6 +207,10 @@ export function mountViewport(
       Object.assign(planetGoal, currentView.initialFraming);
       Object.assign(planetCamera, planetGoal);
     }
+    if (view.kind === 'star' && approach) {
+      Object.assign(starGoal, currentView.initialFraming);
+      Object.assign(starCamera, starGoal);
+    }
     camera = view.kind === 'map' ? mapCamera : view.kind === 'star' ? starCamera : planetCamera;
     goal = view.kind === 'map' ? mapGoal : view.kind === 'star' ? starGoal : planetGoal;
     if (view.kind === 'planet' && approach) {
@@ -279,8 +283,8 @@ export function mountViewport(
       };
     }
     const target = body.positionAt(elapsedHours);
-    const framing = view.kind === 'star' ? starCamera :
-      view.planet === lastPlanet && !approach ? planetCamera : initialFraming;
+    const framing = approach ? initialFraming : view.kind === 'star' ? starCamera
+      : view.planet === lastPlanet ? planetCamera : initialFraming;
     // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
     const distance = body.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
     const horizontal = distance * Math.cos(framing.latitude);
@@ -306,20 +310,17 @@ export function mountViewport(
       );
       const centered = currentView.body === centralStar && nextView.body === centralStar
         && lastPose.target.every((coordinate, axis) => coordinate === light.position[axis]);
-      const departing = currentView.view.kind === 'planet' && nextView.view.kind === 'map'
-        && lastPose.target.every((coordinate, axis) => coordinate === lastAnchor?.center[axis]);
+      const destination = nextView;
+      const obstacles = targets.filter(body => body !== lastAnchor?.body
+        && (destination.view.kind === 'map' || body !== destination.body))
+        .map(body => ({ position: body.positionAt(elapsedHours), radius: body.radius }));
       let sample;
-      if (centered) {
+      if (destination.view.kind === 'star' && centered) {
         sample = createCenteredFlight(lastPose, end);
-      } else if (nextView.approach) {
-        const obstacles = targets.filter(body => body !== nextView?.body)
-          .map(body => ({ position: body.positionAt(elapsedHours), radius: body.radius }));
-        sample = createDirectApproach(lastPose, end, nextView.approach.target, obstacles);
-      } else if (departing) {
-        const tangentRatio = focalLength / markerHandoffRadius;
-        sample = createPlanetDepartureFlight(lastPose, end, lastAnchor?.center, currentView.body.radius * Math.hypot(1, tangentRatio));
+      } else if (destination.approach && mapOpacity === 1) {
+        sample = createDirectApproach(lastPose, end, destination.approach.target, obstacles);
       } else {
-        sample = createCameraFlight(lastPose, end, lastAnchor?.center, nextView.view.kind !== 'map');
+        sample = createCameraTransfer(lastPose, end, lastAnchor?.center, obstacles, destination.view.kind === 'map' ? 'map' : 'body');
       }
       flight = {
         sample,
@@ -382,11 +383,11 @@ export function mountViewport(
     if (nextView && flight) {
       const enteringMap = nextView.view.kind === 'map';
       const progress = flight.elapsed / flight.duration;
-      const blend = smoothStep(clamp((progress - (enteringMap ? .4 : 0)) / .6, 0, 1));
+      const blend = enteringMap ? mapReturnBlend(progress) : smoothStep(Math.min(1, progress / .6));
       mapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
       const start = flight.projection;
       const end = enteringMap ? mapCamera : initialMapFraming;
-      const movement = smoothStep(progress);
+      const movement = enteringMap ? blend : smoothStep(progress);
       projection = {
         panX: start.panX + (end.panX - start.panX) * movement,
         panY: start.panY + (end.panY - start.panY) * movement,
@@ -653,15 +654,16 @@ export function mountViewport(
       if (requested?.view.kind === view.kind && requested.body === body) return;
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultOrbitView;
       let approach: RequestedView['approach'];
-      if (view.kind === 'planet' && currentView?.view.kind === 'map' && lastPose) {
+      const fromMap = currentView?.view.kind === 'map' && !nextView;
+      if (view.kind !== 'map' && lastPose && (view.kind === 'planet' || !fromMap)) {
         const target = body.positionAt(elapsedHours);
-        const point = projectToStage(target);
+        const point = fromMap ? projectToStage(target) : undefined;
         approach = { target, screen: point && {
           x: point.x / layout.stageWidth - .5, y: point.y / layout.stageHeight - .5,
         } };
         initialFraming = {
           ...initialFraming, ...framingFromCamera(lastPose, target),
-          zoom: lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
+          zoom: view.kind === 'star' ? starCamera.zoom : lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
         };
       }
       daylight = undefined;
