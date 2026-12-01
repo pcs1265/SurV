@@ -3,11 +3,11 @@ import { maxZoom, minZoom, planets, type Planet } from './planets';
 import { thumbnails } from './thumbnails';
 import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
-export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePlanet }: {
-  selection: { planet: Planet };
+export function PlanetViewport({ view, canvas, active, onSelectPlanet }: {
+  view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
   onSelectPlanet: (planet: Planet) => void;
-  onObservePlanet: (planet: Planet) => void;
+  active: boolean;
 }) {
   const input = useRef<HTMLDivElement>(null);
   const tracks = useRef<HTMLCanvasElement>(null);
@@ -15,19 +15,15 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
   const [zoom, setZoom] = useState(1);
   const [available, setAvailable] = useState(true);
   const [mounted, setMounted] = useState(false);
-  const [mapSelection, setMapSelection] = useState<typeof selection | null>(null);
-  const [shown, setShown] = useState<ObservationView>({ planet: selection.planet, overview: false });
+  const [shown, setShown] = useState(view);
   const [flight, setFlight] = useState<ObservationView | null>(null);
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const controlsEnabled = mounted && available;
-  const requestMap = mapSelection === selection;
   const mapVisible = shown.overview && controlsEnabled;
   const orbitEnabled = controlsEnabled && !mapVisible && !flight;
-  const planet = controlsEnabled ? shown.planet : selection.planet;
-  const subtitle = flight && controlsEnabled
-    ? `${flight.overview ? '궤도 지도' : flight.planet.name} · 비행 중`
-    : mapVisible ? '궤도 지도' : planet.type;
+  const planet = controlsEnabled ? shown.planet : view.planet;
+  const subtitle = flight && controlsEnabled ? '비행 중' : view.overview ? '' : view.planet.type;
 
   useEffect(() => {
     const target = canvas.current!;
@@ -62,12 +58,12 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
   }, [canvas]);
 
   useEffect(() => {
-    if (mounted) viewport.current?.requestView(selection.planet, requestMap);
-  }, [mounted, selection, requestMap]);
+    if (mounted) viewport.current?.requestView(view.planet, view.overview);
+  }, [mounted, view]);
 
   useEffect(() => {
-    onObservePlanet(planet);
-  }, [onObservePlanet, planet]);
+    if (mounted) viewport.current?.setActive(active);
+  }, [mounted, active]);
 
   useEffect(() => {
     if (mounted) viewport.current?.setPlaying(playing);
@@ -76,11 +72,17 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
   return (
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
-        <div className="view-caption" key={mapVisible ? 'system' : planet.id}>
-          <div className="planet-code" id="planet-code">{mapVisible ? 'ORI' : planet.code}</div>
-          <h1 id="viewer-title">{mapVisible ? '오리온 항성계' : planet.name}</h1>
-          <p id="viewer-subtitle" aria-live="polite">{subtitle}</p>
+        <nav className="breadcrumbs" aria-label="현재 위치">
+          <a href="#">오리온 항성계</a>
+        </nav>
+        <div className="view-caption">
+          {!view.overview && <div className="planet-code">{view.planet.code}</div>}
+          <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.overview ? '궤도 지도' : view.planet.name}</h1>
+          <p aria-live="polite">{subtitle}</p>
         </div>
+        {!view.overview && (
+          <a className="details-link" href={`#planet/${view.planet.id}/details`}>행성 정보</a>
+        )}
       </div>
       <div className="stage" id="planet-view">
         <canvas ref={tracks} className="orbit-tracks" aria-hidden="true" hidden={!mapVisible || Boolean(flight)} />
@@ -106,7 +108,13 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
         )}
         {!controlsEnabled && (
           <div className="planet-fallback">
-            <img src={thumbnails[planet.id]} alt={`${planet.name} 행성`} />
+            {view.overview ? (
+              <ul className="fallback-list">
+                {planets.map(entry => (
+                  <li key={entry.id}><a href={`#planet/${entry.id}`}>{entry.name}</a></li>
+                ))}
+              </ul>
+            ) : <img src={thumbnails[planet.id]} alt={`${planet.name} 행성`} />}
             {!available && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
           </div>
         )}
@@ -134,8 +142,6 @@ export function PlanetViewport({ selection, canvas, onSelectPlanet, onObservePla
               </button>
             </div>
           </div>
-          <button type="button" className="system-toggle" aria-pressed={requestMap && controlsEnabled} aria-controls="planet-view" disabled={!controlsEnabled}
-            onClick={() => setMapSelection(value => value === selection ? null : selection)}>항성계</button>
         </div>
       </div>
     </section>

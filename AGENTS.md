@@ -3,7 +3,7 @@
 ## Project Structure
 
 - `index.html` loads the React application at `src/main.tsx`.
-- `src/App.tsx` and `src/PlanetViewport.tsx` define the Korean game screen and its overlay controls. `style.css` contains the responsive layout.
+- `src/App.tsx` and `src/PlanetViewport.tsx` define the Korean catalog, detail pages, observation screen, and its controls. `style.css` contains the responsive layout.
 - `src/planets.ts` defines the planet catalog, optical parameters, and zoom limits. Keep game data and future simulation rules independent of React and Three.js.
 - `src/space-scene.ts` defines the renderer inputs for world-space planets, a star light, and perspective or orthographic cameras. `src/space-renderer.ts` owns the WebGL scene and resources. `src/viewport-controls.ts` frames the selected planet for the observation screen.
 - `src/planet-shaders.ts` calculates wavelength-dependent single scattering, absorption, and surface illumination. `src/terrain.ts` generates texture data. `src/star-field.ts` renders distant stars, `src/emissive-star.ts` draws the scene light as a stellar disk, and `src/stellar-bloom.ts` spreads that light using the depth-tested visibility mask stored in the captured frame's alpha channel.
@@ -30,7 +30,7 @@ The offscreen bloom capture stores scene color in RGB and visible stellar covera
 
 ## Testing
 
-There is currently no automated test runner. For a manual smoke check, choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. On a narrow viewport, confirm all four cards fit and the details dialog can open and close. With WebGL disabled, confirm the selected planet's preview and information remain available. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
+There is currently no automated test runner. For a manual smoke check, choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. On a narrow viewport, confirm all four cards fit the catalog grid. Open a planet detail page and use browser Back to confirm the observation camera is preserved. With WebGL disabled, confirm the selected planet's preview and information remain available. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
 
 ## Commits and Pull Requests
 

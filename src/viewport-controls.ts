@@ -85,6 +85,7 @@ export function mountViewport(
   } | undefined;
   let lastPose: FlightPose | undefined;
   let lastAnchor: { planet: CatalogPlanet; center: Vec3 } | undefined;
+  let active = true;
   let playing = false;
   let contextLost = false;
   let previousTime: number | undefined;
@@ -127,7 +128,7 @@ export function mountViewport(
   }
 
   function invalidate() {
-    if (selected && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
+    if (active && selected && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
   }
 
   function suspend() {
@@ -457,6 +458,15 @@ export function mountViewport(
       if (!selected || !lastPose || contextLost || document.hidden || motionPreference.matches) finishFlight();
       else onFlightChange(nextView);
       invalidate();
+    },
+    setActive(next: boolean) {
+      if (active === next) return;
+      active = next;
+      if (active) updateLayout();
+      else {
+        clearPointers();
+        suspend();
+      }
     },
     setPlaying(next: boolean) {
       if (playing === next) return;
