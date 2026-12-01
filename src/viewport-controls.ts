@@ -1,11 +1,12 @@
 import { createSpaceRenderer } from './space-renderer';
-import type { OrthographicBounds, SceneLight, Vec3 } from './space-scene';
+import type { SceneLight, Vec3 } from './space-scene';
 import { clamp, zoomBy, type Planet } from './planets';
 
 const startLongitude = .43;
 const startLatitude = .21;
 const target: Vec3 = [0, 0, 0];
-const orbitRadius = 4;
+const planetRadius = 1;
+const verticalFov = 48;
 const star: SceneLight = {
   position: [-68, 48, Math.sqrt(10_000 - 68 ** 2 - 48 ** 2)],
   radius: .8,
@@ -26,19 +27,21 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
   let ready = false;
   let frame = 0;
   let layoutDirty = true;
-  let bounds: OrthographicBounds = { left: -1, right: 1, top: 1, bottom: -1 };
+  let center: readonly [number, number] = [.5, .5];
+  let focalLengthToScreenRadius = 1;
 
   function resize() {
     const viewport = canvas.getBoundingClientRect();
     const anchor = stage.getBoundingClientRect();
-    renderer.resize(viewport.width, viewport.height);
-    const pixelsPerUnit = Math.max(1, Math.min(anchor.width * .76, anchor.height * .79) / 2);
+    const width = Math.max(1, viewport.width);
+    const height = Math.max(1, viewport.height);
+    renderer.resize(width, height);
+    const screenRadius = Math.max(1, Math.min(anchor.width * .76, anchor.height * .79) / 2);
+    const focalLength = height / (2 * Math.tan(verticalFov * Math.PI / 360));
+    focalLengthToScreenRadius = focalLength / screenRadius;
     const x = anchor.left + anchor.width / 2 - viewport.left;
     const y = anchor.top + anchor.height / 2 - viewport.top;
-    bounds = {
-      left: -x / pixelsPerUnit, right: (viewport.width - x) / pixelsPerUnit,
-      top: y / pixelsPerUnit, bottom: (y - viewport.height) / pixelsPerUnit,
-    };
+    center = [x / width, y / height];
   }
 
   function invalidate() {
@@ -51,11 +54,12 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
       resize();
       layoutDirty = false;
     }
-    const horizontal = orbitRadius * Math.cos(latitude);
+    // The tangent ray to a sphere determines its apparent radius at a fixed field of view.
+    const distance = planetRadius * Math.hypot(1, focalLengthToScreenRadius / zoom);
+    const horizontal = distance * Math.cos(latitude);
     renderer.draw({
-      projection: 'orthographic', target, near: .1, far: 12,
-      position: [-horizontal * Math.sin(longitude), -orbitRadius * Math.sin(latitude), horizontal * Math.cos(longitude)],
-      bounds: { left: bounds.left / zoom, right: bounds.right / zoom, top: bounds.top / zoom, bottom: bounds.bottom / zoom },
+      projection: 'perspective', verticalFov, center, target, near: .1, far: 300,
+      position: [-horizontal * Math.sin(longitude), -distance * Math.sin(latitude), horizontal * Math.cos(longitude)],
     });
   }
 
@@ -149,7 +153,7 @@ export function mountViewport(canvas: HTMLCanvasElement, input: HTMLDivElement, 
 
   return {
     setPlanet(planet: Planet) {
-      renderer.setScene({ planets: [{ id: planet.id, appearance: planet.appearance, position: target, radius: 1 }], light: star });
+      renderer.setScene({ planets: [{ id: planet.id, appearance: planet.appearance, position: target, radius: planetRadius }], light: star });
       ready = true;
       reset();
     },

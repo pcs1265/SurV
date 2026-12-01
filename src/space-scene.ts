@@ -60,5 +60,10 @@ interface CameraPose {
 
 export type SpaceCamera = CameraPose & (
   { projection: 'orthographic'; bounds: OrthographicBounds }
-  | { projection: 'perspective'; verticalFov: number }
+  | {
+    projection: 'perspective';
+    verticalFov: number;
+    // Position of the optical axis in viewport coordinates, with (0, 0) at top left.
+    center?: readonly [number, number];
+  }
 );

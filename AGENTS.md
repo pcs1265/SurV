@@ -24,7 +24,7 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 
 Use TypeScript and keep data and rendering independent of React. Use PascalCase for React components and kebab-case for other multiword source modules. Follow neighboring files for indentation and strings. If you introduce a formatter or linter, check in its configuration and record its command.
 
-The renderer takes a scene and an independent camera. Each planet has a world position and radius. Atmospheric heights are expressed as fractions of that radius. Optical depths are vertical columns at 550 nm for molecular and aerosol scattering, or three representative wavelengths for absorption. The shader integrates incoming and outgoing light paths using the same equations for every planet. The catalog uses illustrative optical parameters for its fictional atmospheres. The model uses single scattering and a spherical density profile.
+The renderer takes a scene and an independent camera. The observation screen uses a perspective camera with a fixed field of view. Zoom moves the camera along the orbit radius, and the percentage describes the apparent size of the selected globe. Each planet has a world position and radius. Atmospheric heights are expressed as fractions of that radius. Optical depths are vertical columns at 550 nm for molecular and aerosol scattering, or three representative wavelengths for absorption. The shader integrates incoming and outgoing light paths using the same equations for every planet. The catalog uses illustrative optical parameters for its fictional atmospheres. The model uses single scattering and a spherical density profile.
 
 ## Testing
 

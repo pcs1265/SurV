@@ -112,7 +112,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
   const geometry = new SphereGeometry(1, 80, 56);
-  const orbitCamera = new OrthographicCamera();
+  const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
@@ -170,32 +170,32 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.resize(width, height, density);
     },
     draw(view: SpaceCamera) {
-      let camera: OrthographicCamera | PerspectiveCamera;
-      if (view.projection === 'orthographic') {
-        Object.assign(orbitCamera, view.bounds);
-        camera = orbitCamera;
-      } else {
-        perspectiveCamera.aspect = Math.max(1, width) / Math.max(1, height);
-        perspectiveCamera.fov = view.verticalFov;
-        camera = perspectiveCamera;
-      }
+      const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
       camera.near = view.near;
       camera.far = view.far;
+      let centerX: number, centerY: number;
+      if (view.projection === 'orthographic') {
+        const { left, right, top, bottom } = view.bounds;
+        Object.assign(orthographicCamera, view.bounds);
+        orthographicCamera.updateProjectionMatrix();
+        centerX = -left / (right - left);
+        centerY = top / (top - bottom);
+      } else {
+        [centerX, centerY] = view.center ?? [.5, .5];
+        const w = Math.max(1, width);
+        const h = Math.max(1, height);
+        perspectiveCamera.fov = view.verticalFov;
+        perspectiveCamera.setViewOffset(w, h, (.5 - centerX) * w, (.5 - centerY) * h, w, h);
+      }
       camera.position.set(...view.position);
       camera.lookAt(target.set(...view.target));
       camera.updateMatrixWorld();
-      camera.updateProjectionMatrix();
       if (light) {
         for (const body of bodies.values()) body.prepareView(camera, light, view.projection === 'perspective');
       }
 
       sky.camera.quaternion.copy(camera.quaternion);
-      if (view.projection === 'perspective') {
-        sky.setProjection(view.verticalFov);
-      } else {
-        const { left, right, top, bottom } = view.bounds;
-        sky.setProjection(undefined, -left / (right - left), top / (top - bottom));
-      }
+      sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       star.update(light, camera);
       renderer.clear();
       renderer.render(sky.scene, sky.camera);
