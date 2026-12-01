@@ -77,7 +77,7 @@ h1, h2, h3, p { margin: 0; }
   padding-inline: 14px; border: 1px solid var(--line); border-radius: 9px;
   background: #151d30; font-size: .875rem; font-weight: 700;
 }
-.stage { position: relative; display: grid; place-items: center; min-width: 0; }
+.stage { position: relative; display: grid; place-items: center; min-width: 0; touch-action: none; }
 .planet-input { position: absolute; inset: 0; cursor: grab; touch-action: none; outline-offset: -3px; }
 .planet-input.dragging { cursor: grabbing; }
 .sky-markers {
@@ -96,7 +96,7 @@ h1, h2, h3, p { margin: 0; }
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }
-.marker-label { outline: 2px solid var(--accent); outline-offset: 2px; }
+.marker-label:focus-visible { outline-offset: 2px; }
 .marker-label {
   position: absolute; inset: 0 auto auto 0; display: block; pointer-events: auto;
   width: max-content; max-width: calc(100cqw - 12px); overflow: hidden; text-overflow: ellipsis;
@@ -124,7 +124,7 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .viewer-footer { justify-self: center; padding: 0 12px max(20px, env(safe-area-inset-bottom)); }
-.controls, .zoom-controls { display: flex; justify-content: center; align-items: center; gap: 6px; }
+.controls { display: flex; justify-content: center; align-items: center; gap: 6px; }
 .controls { flex-wrap: wrap; }
 .viewer-help { margin-top: 8px; color: var(--muted); font-size: .875rem; text-align: center; }
 .controls button, .icon-button {
@@ -137,9 +137,8 @@ h1, h2, h3, p { margin: 0; }
     opacity 160ms ease, transform 180ms var(--ease-out), box-shadow 180ms ease;
 }
 .controls button:active:not(:disabled), .icon-button:active { transform: scale(.94); }
-.controls .zoom-controls { gap: 0; background: #151d36; border: 1px solid var(--line); border-radius: 13px; }
-.zoom-controls button { height: 42px; border: 0; background: transparent; }
-.zoom-controls output { min-width: 49px; text-align: center; color: #d2dbee; font: .8125rem/1 var(--mono); }
+.controls .map-rotate { font-size: .8125rem; font-weight: 750; }
+.controls .map-rotate[aria-pressed="true"] { color: var(--accent); border-color: #cafa8980; background: #202d31; }
 .controls button:disabled { opacity: .42; cursor: default; }
 .play-icon { width: 0; height: 0; margin-left: 3px; border-block: 7px solid transparent; border-left: 11px solid currentColor; }
 .pause-icon { width: 12px; height: 14px; border-inline: 3px solid currentColor; }

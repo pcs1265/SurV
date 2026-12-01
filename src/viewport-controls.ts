@@ -3,11 +3,12 @@ import type { Vec3 } from './space-scene';
 import { clamp, planetAppearance, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
 import { approach, nearestAngle, smoothStep } from './camera-motion';
+import { arrowPan, initialMapFraming, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { createCameraFlight, createCenteredFlight, createPlanetMapFlight, type FlightPose } from './camera-flight';
 
-const defaultOrbitView = { longitude: .43, latitude: .21, zoom: 1 };
-const defaultMapView = { longitude: .36, latitude: .73, zoom: 1 };
+const defaultOrbitView = { longitude: .43, latitude: .21, ...initialMapFraming };
+const defaultMapView = { longitude: .36, latitude: .73, ...initialMapFraming };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
 const markerHandoffRadius = 1.25;
@@ -115,6 +116,7 @@ export function mountViewport(
     elapsed: number;
     duration: number;
     mapOpacity: number;
+    projection: typeof initialMapFraming;
   } | undefined;
   let lastPose: FlightPose | undefined;
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
@@ -133,6 +135,8 @@ export function mountViewport(
   let layout = { width: 1, height: 1, left: 0, top: 0, stageWidth: 1, stageHeight: 1 };
   let lastMarkers: SkyMarker[] | undefined;
   let mapOpacity = 0;
+  let lastProjection = initialMapFraming;
+  let rotateMap = false;
 
   renderer.setScene({
     planets: catalog.map(planet => ({
@@ -177,7 +181,7 @@ export function mountViewport(
     const activePointers = [...pointers.keys()];
     pointers.clear();
     for (const id of activePointers) {
-      if (input.hasPointerCapture(id)) input.releasePointerCapture(id);
+      if (stage.hasPointerCapture(id)) stage.releasePointerCapture(id);
     }
     pinch = undefined;
     input.classList.remove('dragging');
@@ -213,18 +217,20 @@ export function mountViewport(
     camera.longitude = approach(camera.longitude, goal.longitude, delta);
     camera.latitude = approach(camera.latitude, goal.latitude, delta);
     camera.zoom = approach(camera.zoom, goal.zoom, delta);
+    camera.panX = approach(camera.panX, goal.panX, delta);
+    camera.panY = approach(camera.panY, goal.panY, delta);
   }
 
   function initialPlanetFraming(planet: Planet, body: ObservationTarget) {
     if (system.id === 'orion') return defaultOrbitView;
     const [x, y, z] = body.positionAt(elapsedHours);
     const longitude = Math.atan2(x, -z) + (planet.appearance.seed % 2 === 0 ? .78 : -.78);
-    return { longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45, zoom: 1 };
+    return { ...defaultOrbitView, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
   }
 
   function observationPose({ view, body, initialFraming }: RequestedView): FlightPose {
     if (view.kind === 'map') {
-      const distance = overviewDistance / mapCamera.zoom;
+      const distance = overviewDistance;
       const horizontal = distance * Math.cos(mapCamera.latitude);
       return {
         position: [
@@ -276,7 +282,7 @@ export function mountViewport(
       }
       flight = {
         sample,
-        origin: lastAnchor, elapsed: 0, mapOpacity,
+        origin: lastAnchor, elapsed: 0, mapOpacity, projection: lastProjection,
         duration: span < 30 ? 560 : 1660 + 360 * Math.min(1, span / (2 * auInSceneUnits)),
       };
     } else {
@@ -331,18 +337,34 @@ export function mountViewport(
       lastAnchor = mapVisible ? undefined : { body: currentView.body, center: pose.target };
     }
     mapOpacity = Number(mapVisible);
+    let projection = mapVisible ? mapCamera : initialMapFraming;
     if (nextView && flight) {
       const enteringMap = nextView.view.kind === 'map';
       const progress = flight.elapsed / flight.duration;
       const blend = smoothStep(clamp((progress - (enteringMap ? .4 : 0)) / .6, 0, 1));
       mapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
+      const start = flight.projection;
+      const end = enteringMap ? mapCamera : initialMapFraming;
+      const movement = smoothStep(progress);
+      projection = {
+        panX: start.panX + (end.panX - start.panX) * movement,
+        panY: start.panY + (end.panY - start.panY) * movement,
+        zoom: start.zoom * (end.zoom / start.zoom) ** movement,
+      };
     }
+    lastProjection = { ...projection };
+    const screenCenter = [
+      center[0] + projection.panX * layout.stageWidth / layout.width,
+      center[1] + projection.panY * layout.stageHeight / layout.height,
+    ] as const;
+    const fov = 2 * Math.atan(Math.tan(verticalFov * Math.PI / 360) / projection.zoom) * 180 / Math.PI;
     renderer.showOrbits((lastPlanet ?? planets[0]).id, mapOpacity);
-    renderer.draw({ projection: 'perspective', verticalFov, center, ...pose }, elapsedHours);
+    renderer.draw({ projection: 'perspective', verticalFov: fov, center: screenCenter, ...pose }, elapsedHours);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
-    drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
+    drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours), focalLength * projection.zoom);
     if (playing || nextView || camera.longitude !== goal.longitude
-      || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom) invalidate();
+      || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom
+      || camera.panX !== goal.panX || camera.panY !== goal.panY) invalidate();
     else previousFrame = undefined;
   }
 
@@ -351,7 +373,7 @@ export function mountViewport(
     return point && { x: point.x * layout.width - layout.left, y: point.y * layout.height - layout.top };
   }
 
-  function drawMarkers(locations: BodyLocation[], selectedId: string | undefined, observer: Vec3, focus: Vec3) {
+  function drawMarkers(locations: BodyLocation[], selectedId: string | undefined, observer: Vec3, focus: Vec3, projectionFocalLength: number) {
     const markers: SkyMarker[] = [];
     const destination = nextView?.view.kind === 'map' ? undefined : nextView?.body.id;
     for (const body of locations) {
@@ -365,7 +387,7 @@ export function mountViewport(
       const activeBody = body.id === selectedId || body.id === destination;
       const opacity = activeBody ? smoothStep(clamp((distance / body.radius - 8) / 14, 0, 1)) : 1;
       if (opacity === 0) continue;
-      const apparentRadius = focalLength / Math.sqrt(Math.max(1, (distance / body.radius) ** 2 - 1));
+      const apparentRadius = projectionFocalLength / Math.sqrt(Math.max(1, (distance / body.radius) ** 2 - 1));
       const pointOpacity = 1 - smoothStep(clamp((apparentRadius - markerHandoffRadius) / 2, 0, 1));
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
@@ -399,6 +421,8 @@ export function mountViewport(
     const initial = currentView?.view.kind === 'map' ? defaultMapView : currentView?.initialFraming ?? defaultOrbitView;
     goal.longitude = nearestAngle(camera.longitude, initial.longitude);
     goal.latitude = initial.latitude;
+    goal.panX = initial.panX;
+    goal.panY = initial.panY;
     updateZoom(initial.zoom);
   }
 
@@ -407,49 +431,94 @@ export function mountViewport(
     return Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
   }
 
-  input.addEventListener('wheel', event => {
-    if (nextView || event.ctrlKey || !event.deltaY) return;
-    const next = zoomBy(goal.zoom, event.deltaY > 0 ? -.05 : .05);
-    if (next === goal.zoom) return;
-    event.preventDefault();
-    updateZoom(next);
+  function isMap() {
+    return currentView?.view.kind === 'map';
+  }
+
+  function applyMap(next: typeof mapCamera) {
+    Object.assign(mapCamera, next);
+    if (mapGoal.zoom !== next.zoom) onZoom(next.zoom);
+    Object.assign(mapGoal, next);
+    invalidate();
+  }
+
+  stage.addEventListener('wheel', event => {
+    if (nextView || event.ctrlKey || !event.deltaY || contextLost) return;
+    if (isMap()) {
+      event.preventDefault();
+      const anchor = mapPoint(stage, event.clientX, event.clientY);
+      applyMap(transformMap(mapCamera, mapWheelFactor(event, layout.stageHeight), anchor));
+    } else {
+      const next = zoomBy(goal.zoom, event.deltaY > 0 ? -.05 : .05);
+      if (next === goal.zoom) return;
+      event.preventDefault();
+      updateZoom(next);
+    }
   }, { passive: false, signal });
 
-  input.addEventListener('pointerdown', event => {
-    if (nextView || pointers.size >= 2 || event.button !== 0) return;
+  stage.addEventListener('contextmenu', event => {
+    if (isMap()) event.preventDefault();
+  }, { signal });
+
+  stage.addEventListener('pointerdown', event => {
+    if (nextView || !currentView || contextLost || pointers.size >= 2 || (event.button !== 0 && !(isMap() && event.button === 2))) return;
     const existing = pointers.values().next().value;
     if (existing && (event.pointerType !== 'touch' || existing.type !== 'touch')) return;
+    const marker = (event.target as HTMLElement).closest('.marker-label, .marker-dot');
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
-    input.setPointerCapture(event.pointerId);
-    if (pointers.size === 2) {
+    if (!marker) {
+      stage.setPointerCapture(event.pointerId);
+      input.classList.add('dragging');
+    }
+    if (pointers.size === 2 && !isMap()) {
       pinch = { distance: pinchDistance(), zoom: camera.zoom };
       updateZoom(Math.round(camera.zoom * 100) / 100);
     } else {
       goal.longitude = camera.longitude;
       goal.latitude = camera.latitude;
     }
-    input.classList.add('dragging');
   }, { signal });
 
-  input.addEventListener('pointermove', event => {
+  stage.addEventListener('pointermove', event => {
     const point = pointers.get(event.pointerId);
     if (!point) return;
     const dx = event.clientX - point.x;
     const dy = event.clientY - point.y;
+    if (!stage.hasPointerCapture(event.pointerId)) {
+      if (pointers.size === 1 && Math.hypot(dx, dy) < 5) return;
+      stage.setPointerCapture(event.pointerId);
+      input.classList.add('dragging');
+    }
+    const map = isMap();
+    if (map && pointers.size === 2) {
+      const previous = pinchDistance();
+      const other = [...pointers.values()].find(pointer => pointer !== point)!;
+      const from = mapPoint(stage, (point.x + other.x) / 2, (point.y + other.y) / 2);
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const to = mapPoint(stage, (point.x + other.x) / 2, (point.y + other.y) / 2);
+      applyMap(transformMap(mapCamera, pinchDistance() / previous, from, to));
+      return;
+    }
     point.x = event.clientX;
     point.y = event.clientY;
     if (pinch) {
       updateZoom(zoomBy(0, pinch.zoom * pinchDistance() / pinch.distance), true);
       return;
     }
+    if (map && !rotateMap && !event.shiftKey && event.buttons !== 2) {
+      applyMap(transformMap(mapCamera, 1, undefined, { x: dx / layout.stageWidth, y: dy / layout.stageHeight }));
+      return;
+    }
     const sensitivity = 3 / Math.max(1, Math.min(input.clientWidth, input.clientHeight));
     goal.longitude = camera.longitude += dx * sensitivity;
-    const pitch = dy * sensitivity * (currentView?.view.kind === 'map' ? 1 : -1);
+    const pitch = dy * sensitivity * (map ? 1 : -1);
     goal.latitude = camera.latitude = clamp(camera.latitude + pitch, -1.45, 1.45);
     invalidate();
   }, { signal });
 
   function releasePointer(event: PointerEvent) {
+    if (event.type === 'lostpointercapture' && event.target !== stage) return;
     if (!pointers.delete(event.pointerId)) return;
     pinch = undefined;
     if (pointers.size) return;
@@ -457,12 +526,30 @@ export function mountViewport(
   }
 
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
-    input.addEventListener(event, releasePointer, { signal });
+    stage.addEventListener(event, releasePointer, { signal });
   }
 
   input.addEventListener('keydown', event => {
-    if (nextView) return;
-    const pitch = currentView?.view.kind === 'map' ? .16 : -.16;
+    if (nextView || event.ctrlKey || event.metaKey) return;
+    const map = isMap();
+    const direction = arrowPan(event.key);
+    if (map && direction && !rotateMap && !event.shiftKey) {
+      event.preventDefault();
+      applyMap(transformMap(mapCamera, 1, undefined, direction));
+      return;
+    }
+    if (event.key === '+' || event.key === '=' || event.key === '-') {
+      event.preventDefault();
+      if (map) applyMap(transformMap(mapCamera, event.key === '-' ? 1 / 1.2 : 1.2));
+      else updateZoom(zoomBy(goal.zoom, event.key === '-' ? -.1 : .1));
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      reset();
+      return;
+    }
+    const pitch = map ? .16 : -.16;
     switch (event.key) {
       case 'ArrowLeft': goal.longitude -= .16; break;
       case 'ArrowRight': goal.longitude += .16; break;
@@ -529,8 +616,13 @@ export function mountViewport(
       previousTime = undefined;
       invalidate();
     },
+    setMapRotation(enabled: boolean) {
+      rotateMap = enabled;
+    },
     adjustZoom(amount: number) {
-      if (!nextView) updateZoom(zoomBy(goal.zoom, amount));
+      if (nextView) return;
+      if (isMap()) applyMap(transformMap(mapCamera, Math.exp(amount * 1.8)));
+      else updateZoom(zoomBy(goal.zoom, amount));
     },
     reset,
     dispose() {
