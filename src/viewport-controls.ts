@@ -1,8 +1,9 @@
 import { createSpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
-import { clamp, planetAppearance, planets, zoomBy, type Planet } from './planets';
-import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star } from './stellar-system';
+import { clamp, planetAppearance, zoomBy, type Planet } from './planets';
+import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
 import { approach, nearestAngle, smoothStep } from './camera-motion';
+import type { StarSystem } from './galaxy';
 import { createCameraFlight, createCenteredFlight, createPlanetMapFlight, type FlightPose } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, zoom: 1 };
@@ -10,7 +11,6 @@ const defaultMapView = { longitude: .36, latitude: .73, zoom: 1 };
 const verticalFov = 48;
 const simulatedHoursPerSecond = .5;
 const markerHandoffRadius = 1.25;
-const systemRadius = Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
 
 interface BodyLocation {
   id: string;
@@ -67,6 +67,7 @@ function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly Body
 export function mountViewport(
   canvas: HTMLCanvasElement,
   input: HTMLDivElement,
+  system: StarSystem,
   onZoom: (zoom: number) => void,
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
@@ -77,17 +78,20 @@ export function mountViewport(
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string }>();
-  const light = createStellarLight();
+  const { star, planets } = system;
+  const systemRadius = Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
+  const light = createStellarLight(star);
   const catalog = planets.map(planet => ({
     ...planet,
     radius: planet.radiusKm / earthRadiusKm,
     exposure: Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65),
-    positionAt: (hours: number) => planetPosition(planet.orbit, hours),
+    positionAt: (hours: number) => planetPosition(planet.orbit, hours, star.massSolar),
   }));
   const centralStar: ObservationTarget = {
     id: star.id, name: star.name, radius: light.radius,
     // The close-up exposure preserves the photosphere's brightness variations.
-    exposure: .00008, positionAt: () => light.position,
+    exposure: .00008 * stellarLuminosity / system.luminosity * (star.radiusSolar / orionStar.radiusSolar) ** 2,
+    positionAt: () => light.position,
   };
   const targets = [...catalog, centralStar];
   let pinch: { distance: number; zoom: number } | undefined;

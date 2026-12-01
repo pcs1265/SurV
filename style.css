@@ -205,9 +205,6 @@ button.marker-label { pointer-events: auto; }
   border: 1px solid var(--line); border-radius: 14px; background: #121a2a;
   --planet-glow: #315966;
 }
-.planet-card--vesper { --planet-glow: #654439; }
-.planet-card--nereid { --planet-glow: #64573d; }
-.planet-card--eira { --planet-glow: #3a4d6c; }
 .card-visual {
   position: relative; display: grid; place-items: center; min-width: 0; height: clamp(122px, 17vw, 196px);
   background: radial-gradient(ellipse at 52% 67%, var(--planet-glow), #121a2a 77%);
@@ -282,4 +279,108 @@ button.marker-label { pointer-events: auto; }
   .map-card, .planet-card, .planet-card img, .star-link, .main-nav a, .details-link { transition: none; }
   .controls button:active:not(:disabled), .icon-button:active, .planet-card:hover img,
   .icon-button:active:not(:disabled) .reset-icon { transform: none; }
+}
+
+.galaxy-screen { padding-block: clamp(20px, 3vw, 42px) max(24px, env(safe-area-inset-bottom)); }
+.galaxy-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; margin-bottom: 18px; }
+.galaxy-heading h1 { font-size: clamp(2.1rem, 5vw, 3.25rem); }
+.galaxy-heading p { color: var(--muted); font-size: .875rem; }
+.galaxy-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 288px); gap: 14px; align-items: start; }
+.galaxy-map-panel, .galaxy-selection, .galaxy-directory {
+  background: #111a2a; border: 1px solid var(--line); border-radius: 14px;
+}
+.galaxy-map-panel { overflow: hidden; }
+.galaxy-field {
+  position: relative; height: clamp(360px, 62svh, 650px); overflow: hidden;
+  background: #090c19; cursor: grab; touch-action: none; outline-offset: -3px;
+}
+.galaxy-field.dragging { cursor: grabbing; }
+.galaxy-canvas, .galaxy-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.galaxy-marker {
+  position: absolute; width: 26px; height: 26px; transform: translate(-50%, -50%); padding: 0;
+  border: 0; border-radius: 50%; background: transparent; pointer-events: auto; color: var(--star-color);
+}
+.galaxy-marker::before {
+  content: ''; position: absolute; inset: 11px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 5px currentColor;
+}
+.galaxy-marker[aria-pressed="true"] { z-index: 1; color: var(--accent); border: 1px solid #cafa8980; }
+.galaxy-marker:hover { border: 1px solid currentColor; z-index: 1; }
+.galaxy-marker span {
+  position: absolute; inset: 50% auto auto 23px; transform: translateY(-50%);
+  padding: 2px 6px; border-radius: 5px; font-size: .8125rem; white-space: nowrap;
+  background: #0b101fdf; pointer-events: none;
+}
+.galaxy-marker[data-label-left="true"] span { inset-inline: auto 23px; }
+.galaxy-scale {
+  position: absolute; inset: auto auto 13px 14px; pointer-events: none;
+  color: var(--muted); font-size: .75rem; text-shadow: 0 1px 3px #0a0f1c;
+}
+.galaxy-scale span { display: block; height: 5px; border: 1px solid #94a6c5; border-top: 0; margin-bottom: 3px; }
+.galaxy-tools {
+  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+  border-top: 1px solid var(--line); color: var(--muted); padding: 8px 12px;
+}
+.galaxy-tools p { font-size: .8125rem; word-break: keep-all; }
+.galaxy-tools .controls { flex: none; }
+.galaxy-tools .controls button { width: 38px; height: 38px; border-radius: 9px; }
+.galaxy-sidebar { display: grid; gap: 12px; min-width: 0; }
+.galaxy-selection, .galaxy-directory { padding: 15px; }
+.galaxy-selection-heading { display: flex; gap: 13px; align-items: center; margin-bottom: 12px; }
+.galaxy-selection h2 { font-size: 1.2rem; }
+.system-star {
+  width: 32px; height: 32px; flex: none; border-radius: 50%;
+  background: radial-gradient(circle, var(--star-color) 12%, #c9a57446 30%, #1b2639 64%);
+}
+.galaxy-primary {
+  display: grid; place-items: center; min-height: 44px; margin-top: 10px;
+  color: #16251a; background: var(--accent); border-radius: 8px; font-weight: 800; font-size: .9rem;
+}
+.galaxy-primary:hover { background: #defbab; }
+.galaxy-selection .details-link { display: grid; margin-top: 7px; text-align: center; }
+.galaxy-directory h2 { font-size: 1rem; margin-bottom: 8px; }
+.galaxy-directory input {
+  min-height: 42px; width: 100%; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 8px; color: inherit; background: #0b1220; font: inherit; font-size: .875rem;
+}
+.galaxy-directory input::placeholder { color: var(--muted); }
+.galaxy-directory > p { margin-top: 9px; font-size: .875rem; color: var(--muted); }
+.galaxy-results { margin: 7px -4px 0; padding: 0 4px; list-style: none; max-height: 210px; overflow-y: auto; }
+.galaxy-results button {
+  display: flex; justify-content: space-between; align-items: center; gap: 7px; width: 100%; min-height: 42px;
+  border: 0; border-radius: 6px; color: inherit; text-align: left; padding: 5px 8px; background: transparent; font-size: .875rem;
+}
+.galaxy-results button small { color: var(--muted); font: .75rem var(--mono); }
+.galaxy-results button[aria-pressed="true"], .galaxy-results button:hover { background: #202d39; }
+.galaxy-results button:focus-visible { outline-offset: -2px; }
+
+.planet-card--desert { --planet-glow: #654439; }
+.planet-card--gas { --planet-glow: #64573d; }
+.planet-card--ice { --planet-glow: #3a4d6c; }
+.generated-preview {
+  display: block; aspect-ratio: 1; border-radius: 50%; width: clamp(68px, 11vw, 130px);
+  background: radial-gradient(ellipse at 28% 29%, #8acbd5, #2d788d 39%, #164356 59%, #030a17 82%);
+  box-shadow: -2px -1px 7px #73b5dd54;
+}
+.generated-preview--desert { background: radial-gradient(ellipse at 28% 29%, #f2c39c, #bb7042 39%, #683823 62%, #170d0d 82%); box-shadow: -2px -1px 7px #e6a26a50; }
+.generated-preview--gas {
+  background: radial-gradient(ellipse at 28% 29%, #fce9ba4a, #0f071e30 52%, #160d22 80%),
+    repeating-linear-gradient(163deg, #8775a3 0%, #baa1b8 9%, #e1bdba 16%, #68608c 24%);
+  box-shadow: -2px -1px 7px #bf8ed950;
+}
+.generated-preview--ice { background: radial-gradient(ellipse at 28% 29%, #e2f5ff, #7eaecb 43%, #376088 64%, #101627 86%); }
+.card-visual .generated-preview { margin-top: 18px; }
+.generated-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
+.planet-fallback .generated-preview { width: min(48vw, 168px); }
+
+@media (max-width: 760px) {
+  .galaxy-layout { grid-template-columns: minmax(0, 1fr); }
+  .galaxy-field { height: clamp(285px, 48svh, 480px); }
+  .galaxy-sidebar { gap: 10px; }
+}
+
+@media (max-width: 390px) {
+  .brand strong { display: none; }
+  .main-nav a { padding-inline: 7px; }
+  .galaxy-tools .controls button { width: 34px; height: 34px; }
 }

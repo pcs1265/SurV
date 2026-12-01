@@ -1,0 +1,34 @@
+import { orionSystem, systems, type StarSystem } from './galaxy';
+import type { Planet } from './planets';
+
+export type SystemRoute = { system: StarSystem } & (
+  | { page: 'catalog' | 'map' | 'star' | 'observe-star' }
+  | { page: 'observe' | 'details'; planet: Planet }
+);
+export type Route = { page: 'galaxy' } | SystemRoute;
+
+export function systemHref(system: StarSystem, path = '') {
+  return `#system/${system.id}${path ? `/${path}` : ''}`;
+}
+
+export function readRoute(): Route {
+  const hash = window.location.hash.slice(1).split('/');
+  let system = orionSystem;
+  if (hash[0] === 'system') {
+    const candidate = systems.find(entry => entry.id === hash[1]);
+    if (!candidate) return { page: 'galaxy' };
+    system = candidate;
+    hash.splice(0, 2);
+  } else if (hash[0] === '' || hash[0] === 'galaxy') {
+    return { page: 'galaxy' };
+  }
+  const [page, id, section, extra] = hash;
+  if (page === 'orbits' && !id) return { page: 'map', system };
+  if (page === 'star' && !id) return { page: 'star', system };
+  if (page === 'star' && id === 'observe' && !section) return { page: 'observe-star', system };
+  const planet = system.planets.find(entry => entry.id === id);
+  if (page === 'planet' && planet && !extra && (!section || section === 'details')) {
+    return { page: section ? 'details' : 'observe', planet, system };
+  }
+  return { page: 'catalog', system };
+}

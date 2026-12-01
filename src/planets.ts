@@ -107,12 +107,12 @@ export function planetAppearance(planet: Planet): PlanetAppearance {
   return { ...planet.appearance, atmosphere: atmosphereOptics(planet.atmosphere, surfaceGravity(planet)) };
 }
 
-export function planetPhysicalMetrics(planet: Planet) {
+export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLuminosity) {
   const volumeKm3 = 4 / 3 * Math.PI * planet.radiusKm ** 3;
   return {
     gravityEarth: surfaceGravity(planet) / standardGravity,
     density: planet.massEarth * 5.9722e12 / volumeKm3,
-    equilibriumTemperatureK: 278.3 * (stellarLuminosity * (1 - planet.bondAlbedo)) ** .25
+    equilibriumTemperatureK: 278.3 * (luminosity * (1 - planet.bondAlbedo)) ** .25
       / Math.sqrt(planet.orbit.semiMajorAxisAu),
   };
 }

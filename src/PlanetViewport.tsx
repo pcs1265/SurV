@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { maxZoom, minZoom, planets } from './planets';
-import { star } from './stellar-system';
-import { thumbnails } from './thumbnails';
+import { maxZoom, minZoom } from './planets';
+import type { StarSystem } from './galaxy';
+import { systemHref } from './navigation';
+import { PlanetPreview } from './PlanetPreview';
 import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
 
-export function PlanetViewport({ view, canvas, active, onSelectBody }: {
+export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
+  system: StarSystem;
   view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
   onSelectBody: (id: string) => void;
   active: boolean;
 }) {
+  const { star, planets } = system;
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoom, setZoom] = useState(1);
@@ -44,7 +47,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
     target.addEventListener('webglcontextrestored', onContextRestored, { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, setZoom, setMarkers, setShown, setFlight);
+      viewport.current = mountViewport(target, input.current!, system, setZoom, setMarkers, setShown, setFlight);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -56,7 +59,7 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, [canvas]);
+  }, [canvas, system]);
 
   useEffect(() => {
     if (mounted) viewport.current?.requestView(view);
@@ -74,7 +77,8 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
     <section className="viewer" aria-labelledby="viewer-title">
       <div className="viewer-heading">
         <nav className="breadcrumbs" aria-label="현재 위치">
-          <a href="#">오리온 항성계</a>
+          <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
+          <a href={systemHref(system)}>{system.name} 항성계</a>
         </nav>
         <div className="view-caption">
           <div className={`viewer-kicker ${view.kind === 'planet' ? 'planet-code' : 'eyebrow'}`}>
@@ -83,8 +87,8 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
           <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
           <p aria-live="polite">{subtitle}</p>
         </div>
-        {view.kind === 'planet' && <a className="details-link" href={`#planet/${view.planet.id}/details`}>행성 정보</a>}
-        {view.kind === 'star' && <a className="details-link" href="#star">항성 정보</a>}
+        {view.kind === 'planet' && <a className="details-link" href={systemHref(system, `planet/${view.planet.id}/details`)}>행성 정보</a>}
+        {view.kind === 'star' && <a className="details-link" href={systemHref(system, 'star')}>항성 정보</a>}
       </div>
       <div className="stage" id="planet-view">
         <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
@@ -113,14 +117,14 @@ export function PlanetViewport({ view, canvas, active, onSelectBody }: {
           <div className="planet-fallback">
             {view.kind === 'map' ? (
               <ul className="fallback-list">
-                <li><a href="#star/observe">{star.name}</a></li>
+                <li><a href={systemHref(system, 'star/observe')}>{star.name}</a></li>
                 {planets.map(entry => (
-                  <li key={entry.id}><a href={`#planet/${entry.id}`}>{entry.name}</a></li>
+                  <li key={entry.id}><a href={systemHref(system, `planet/${entry.id}`)}>{entry.name}</a></li>
                 ))}
               </ul>
             ) : view.kind === 'star' ? (
               <div className="star-preview" role="img" aria-label={`${star.name} 미리보기`} />
-            ) : <img src={thumbnails[view.planet.id]} alt={`${view.planet.name} 행성`} />}
+            ) : <PlanetPreview planet={view.planet} alt={`${view.planet.name} 행성`} />}
             {!available && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
           </div>
         )}

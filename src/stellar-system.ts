@@ -24,7 +24,13 @@ export const star = {
   },
 };
 
-export const stellarLuminosity = star.radiusSolar ** 2 * (star.temperatureK / solarTemperatureK) ** 4;
+export type Star = typeof star;
+
+export function luminosityOf(centralStar: Star) {
+  return centralStar.radiusSolar ** 2 * (centralStar.temperatureK / solarTemperatureK) ** 4;
+}
+
+export const stellarLuminosity = luminosityOf(star);
 
 export interface Orbit extends ReferencePlane {
   semiMajorAxisAu: number;
@@ -33,12 +39,12 @@ export interface Orbit extends ReferencePlane {
   epochMeanAnomalyDegrees: number;
 }
 
-export function orbitalPeriodHours(orbit: Orbit) {
-  return 365.256 * 24 * Math.sqrt(orbit.semiMajorAxisAu ** 3 / star.massSolar);
+export function orbitalPeriodHours(orbit: Orbit, massSolar = star.massSolar) {
+  return 365.256 * 24 * Math.sqrt(orbit.semiMajorAxisAu ** 3 / massSolar);
 }
 
-export function planetPosition(orbit: Orbit, hours: number): Vec3 {
-  const period = orbitalPeriodHours(orbit);
+export function planetPosition(orbit: Orbit, hours: number, massSolar = star.massSolar): Vec3 {
+  const period = orbitalPeriodHours(orbit, massSolar);
   const mean = orbit.epochMeanAnomalyDegrees * radiansPerDegree + (hours % period) / period * 2 * Math.PI;
   const { eccentricity: e } = orbit;
   let eccentric = mean;
@@ -75,12 +81,12 @@ function stellarColor(temperature: number): Vec3 {
   return [color[0] / luminance, color[1] / luminance, color[2] / luminance];
 }
 
-export function createStellarLight(): SceneLight {
+export function createStellarLight(centralStar = star): SceneLight {
   return {
     position: [0, 0, 0],
-    radius: star.radiusSolar * solarRadiusKm / earthRadiusKm,
-    color: stellarColor(star.temperatureK),
-    irradiance: stellarLuminosity * auInSceneUnits ** 2,
-    photosphere: star.photosphere,
+    radius: centralStar.radiusSolar * solarRadiusKm / earthRadiusKm,
+    color: stellarColor(centralStar.temperatureK),
+    irradiance: luminosityOf(centralStar) * auInSceneUnits ** 2,
+    photosphere: centralStar.photosphere,
   };
 }
