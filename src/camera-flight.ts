@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { nearestAngle, smoothStep } from './camera-motion';
+import { smoothStep } from './camera-motion';
 import type { Vec3 } from './space-scene';
 
 export interface FlightPose {
@@ -21,37 +21,6 @@ function cameraOrientation(pose: FlightPose) {
 
 function logarithmicMix(start: number, end: number, t: number) {
   return start * (end / start) ** t;
-}
-
-export function createCenteredFlight(start: FlightPose, firstEnd: FlightPose) {
-  const center = new Vector3(...start.target);
-  const origin = new Vector3(...start.position).sub(center);
-  const destination = new Vector3(...firstEnd.position).sub(center);
-  const startDistance = origin.length();
-  const endDistance = destination.length();
-  const liveDestination = new Vector3();
-  const startLongitude = Math.atan2(origin.x, origin.z);
-  const endLongitude = nearestAngle(startLongitude, Math.atan2(destination.x, destination.z));
-  const startLatitude = Math.asin(origin.y / startDistance);
-  const endLatitude = Math.asin(destination.y / endDistance);
-  return (end: FlightPose, time: number): FlightPose => {
-    if (time <= 0) return start;
-    if (time >= 1) return end;
-    const t = smoothStep(time);
-    const longitude = startLongitude + (endLongitude - startLongitude) * t;
-    const latitude = startLatitude + (endLatitude - startLatitude) * t;
-    // Both views look at the star. Interpolate the distance as a zoom to keep its apparent growth steady.
-    const distance = logarithmicMix(startDistance, liveDestination.set(...end.position).distanceTo(center), t);
-    const horizontal = distance * Math.cos(latitude);
-    return {
-      target: start.target,
-      position: [center.x + horizontal * Math.sin(longitude), center.y + distance * Math.sin(latitude),
-        center.z + horizontal * Math.cos(longitude)],
-      near: logarithmicMix(start.near, end.near, t),
-      far: logarithmicMix(start.far, end.far, t),
-      exposure: logarithmicMix(start.exposure, end.exposure, t),
-    };
-  };
 }
 
 export function projectedSlope(pose: FlightPose, point: Vec3) {
@@ -86,34 +55,16 @@ export function framingFromCamera(start: FlightPose, target: Vec3) {
   const aim = outward.clone().negate();
   const orientation = cameraOrientation(start);
   const previousAim = new Vector3(0, 0, -1).applyQuaternion(orientation);
-  const up = new Vector3(0, 1, 0).applyQuaternion(orientation)
-    .applyQuaternion(new Quaternion().setFromUnitVectors(previousAim, aim));
-  return orbitFraming(outward, up);
-}
-
-export function createDaylightOrbit(pose: FlightPose, starPosition: Vec3) {
-  const center = new Vector3(...pose.target);
-  const outward = new Vector3(...pose.position).sub(center).normalize();
-  const towardStar = new Vector3(...starPosition).sub(center).normalize();
-  const phaseAngle = outward.angleTo(towardStar);
-  if (phaseAngle <= Math.PI * .42) return;
-  // Stop at a gibbous phase, with enough shadow left to show the surface relief.
-  const angle = phaseAngle - Math.PI * .28;
-  const up = new Vector3(0, 1, 0).applyQuaternion(cameraOrientation(pose));
-  const axis = new Vector3().crossVectors(outward, towardStar);
-  if (axis.lengthSq() < 1e-8) axis.copy(up);
-  axis.normalize();
-  const direction = new Vector3();
-  const rotatedUp = new Vector3();
-  return {
-    duration: Math.max(440, angle * 650),
-    sample(progress: number) {
-      const turn = angle * smoothStep(progress);
-      direction.copy(outward).applyAxisAngle(axis, turn);
-      rotatedUp.copy(up).applyAxisAngle(axis, turn);
-      return orbitFraming(direction, rotatedUp);
-    },
-  };
+  const up = new Vector3(0, 1, 0).applyQuaternion(orientation);
+  const turn = new Quaternion().setFromUnitVectors(previousAim, aim);
+  // At a U-turn, use the existing screen vertical to avoid an arbitrary roll.
+  const alignment = previousAim.dot(aim);
+  if (alignment < -.98) {
+    const horizontalTurn = new Quaternion().setFromAxisAngle(up, Math.PI);
+    const reversal = new Quaternion().setFromUnitVectors(previousAim.negate(), aim).multiply(horizontalTurn);
+    turn.slerp(reversal, smoothStep(Math.min(1, (-.98 - alignment) / .019)));
+  }
+  return orbitFraming(outward, up.applyQuaternion(turn));
 }
 
 export function directApproachBlend(time: number) {
@@ -247,6 +198,7 @@ export function createCameraTransfer(
   const forward = new Vector3();
   const up = new Vector3();
   const rotation = new Quaternion();
+  const tracking = new Quaternion();
 
   return (end: FlightPose, time: number, anchorOffset: Vec3): FlightPose => {
     if (time <= 0) return start;
@@ -279,11 +231,21 @@ export function createCameraTransfer(
       avoidObstacles(position, fraction * chordLength);
     }
 
-    // Hold the departure view while the globe shrinks. Finish pointing at
-    // another body before the close approach, or align as the map fades in.
+    // Track the destination from the camera's actual position during arrival.
+    // Using the endpoint orientation alone lets the body drift on a curved path.
     const aimProgress = destinationKind === 'map' ? mapReturnBlend(time)
       : smoothStep(Math.max(0, Math.min(1, (time - .3) / .4)));
     rotation.slerpQuaternions(startOrientation, endOrientation, aimProgress);
+    if (destinationKind === 'body' && aimProgress > 0) {
+      target.set(...end.target).sub(position).normalize();
+      forward.set(0, 0, -1).applyQuaternion(endOrientation);
+      const alignment = forward.dot(target);
+      if (alignment > 0) {
+        const weight = aimProgress * smoothStep(Math.min(1, alignment * 2));
+        target.lerpVectors(forward, target, weight).normalize();
+        rotation.premultiply(tracking.setFromUnitVectors(forward, target));
+      }
+    }
     forward.set(0, 0, -1).applyQuaternion(rotation);
     up.set(0, 1, 0).applyQuaternion(rotation);
     const lookDistance = Math.max(1, position.distanceTo(target.copy(center).add(offset)));

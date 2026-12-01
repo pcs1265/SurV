@@ -48,11 +48,11 @@ export function mapWheelFactor(event: WheelEvent, height: number) {
   return Math.exp(clamp(-event.deltaY * unit * .0018, -1.4, 1.4));
 }
 
-export function arrowPan(key: string): MapPoint | undefined {
+export function arrowPan(key: string, step = .09): MapPoint | undefined {
   switch (key) {
-    case 'ArrowLeft': return { x: .09, y: 0 };
-    case 'ArrowRight': return { x: -.09, y: 0 };
-    case 'ArrowUp': return { x: 0, y: .09 };
-    case 'ArrowDown': return { x: 0, y: -.09 };
+    case 'ArrowLeft': return { x: step, y: 0 };
+    case 'ArrowRight': return { x: -step, y: 0 };
+    case 'ArrowUp': return { x: 0, y: step };
+    case 'ArrowDown': return { x: 0, y: -step };
   }
 }

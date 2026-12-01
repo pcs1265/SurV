@@ -3,10 +3,11 @@ import { distanceFromOrion, galaxyRadius, seededRandom, spiralPosition, systems,
 import { systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
 import { clamp } from './planets';
+import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { Vec3 } from './space-scene';
 
-const initialCamera = { yaw: -.24, pitch: .69, ...initialMapFraming };
+const initialCamera = { longitude: .24, latitude: Math.PI / 2 - .69, ...initialMapFraming };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const random = seededRandom(7052031);
 const dust = Array.from({ length: 6400 }, (_, index) => {
@@ -35,8 +36,8 @@ export function GalaxyMap({ active, selected, onSelect }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const field = useRef<HTMLDivElement>(null);
-  const pointers = useRef(new Map<number, { x: number; y: number; type: string }>());
-  const pinchStart = useRef<(ReturnType<typeof mapPinch> & { camera: typeof initialCamera }) | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
+  const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
   const [camera, setCamera] = useState(initialCamera);
   const [dragging, setDragging] = useState(false);
   const [bounds, setBounds] = useState({ width: 1, height: 1 });
@@ -44,6 +45,16 @@ export function GalaxyMap({ active, selected, onSelect }: {
   const search = query.trim().toLowerCase();
   const orionDistance = distanceFromOrion(selected);
   const matching = systems.filter(system => `${system.name} ${system.code} ${system.architecture}`.toLowerCase().includes(search));
+
+  function clearPointers(element: HTMLElement) {
+    const activePointers = [...pointers.current.keys()];
+    pointers.current.clear();
+    pinch.current = null;
+    for (const id of activePointers) {
+      if (element.hasPointerCapture(id)) element.releasePointerCapture(id);
+    }
+    setDragging(false);
+  }
 
   useEffect(() => {
     const element = field.current;
@@ -53,34 +64,40 @@ export function GalaxyMap({ active, selected, onSelect }: {
       setBounds({ width: Math.max(1, width), height: Math.max(1, height) });
     };
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || !event.deltaY) return;
+      if (pointers.current.size || event.ctrlKey || !event.deltaY) return;
       event.preventDefault();
       const anchor = mapPoint(element, event.clientX, event.clientY);
       const factor = mapWheelFactor(event, element.clientHeight);
       setCamera(previous => transformMap(previous, factor, anchor));
     };
     const observer = new ResizeObserver(size);
+    const release = (event: globalThis.PointerEvent) => {
+      if (pointers.current.has(event.pointerId)) clearPointers(element);
+    };
     size();
     observer.observe(element);
     element.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
     return () => {
       observer.disconnect();
       element.removeEventListener('wheel', wheel);
-      pointers.current.clear();
-      pinchStart.current = null;
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      clearPointers(element);
     };
   }, [active]);
 
   const { width, height } = bounds;
   const scale = Math.min(width * .9, height * 1.23) / (2 * galaxyRadius) * camera.zoom;
-  const cosYaw = Math.cos(camera.yaw), sinYaw = Math.sin(camera.yaw);
-  const cosPitch = Math.cos(camera.pitch), sinPitch = Math.sin(camera.pitch);
+  const cosLongitude = Math.cos(camera.longitude), sinLongitude = Math.sin(camera.longitude);
+  const cosLatitude = Math.cos(camera.latitude), sinLatitude = Math.sin(camera.latitude);
   function project([x, y, z]: Vec3) {
-    const across = x * cosYaw - z * sinYaw;
-    const depth = x * sinYaw + z * cosYaw;
+    const across = x * cosLongitude + z * sinLongitude;
+    const depth = -x * sinLongitude + z * cosLongitude;
     return {
       x: (.5 + camera.panX) * width + across * scale,
-      y: (.5 + camera.panY) * height + (depth * cosPitch - y * sinPitch) * scale,
+      y: (.5 + camera.panY) * height + (depth * sinLatitude - y * cosLatitude) * scale,
     };
   }
 
@@ -105,7 +122,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
     const core = project([0, 0, 0]);
     context.save();
     context.translate(core.x, core.y);
-    context.scale(1, Math.max(.18, cosPitch));
+    context.scale(1, Math.max(.18, Math.abs(sinLatitude)));
     const radius = 24000 * scale;
     const glow = context.createRadialGradient(0, 0, 0, 0, 0, radius);
     glow.addColorStop(0, '#dfb88152');
@@ -124,9 +141,10 @@ export function GalaxyMap({ active, selected, onSelect }: {
     context.globalAlpha = 1;
   });
 
-  function rotate(yaw: number, pitch: number) {
+  function rotate(longitude: number, latitude: number) {
     setCamera(previous => ({
-      ...previous, yaw: previous.yaw + yaw, pitch: clamp(previous.pitch + pitch, 0, 1.43),
+      ...previous, longitude: previous.longitude + longitude,
+      latitude: clamp(previous.latitude + latitude, -orbitLatitudeLimit, orbitLatitudeLimit),
     }));
   }
 
@@ -135,11 +153,11 @@ export function GalaxyMap({ active, selected, onSelect }: {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey) return;
-    const pan = arrowPan(event.key);
-    if (pan) {
-      if (event.shiftKey) setCamera(previous => transformMap(previous, 1, undefined, pan));
-      else rotate(-pan.x * 1.55, -pan.y * 1.22);
+    if (event.target !== event.currentTarget || pointers.current.size || event.ctrlKey || event.metaKey) return;
+    const direction = arrowPan(event.key, event.shiftKey ? undefined : orbitStep);
+    if (direction) {
+      if (event.shiftKey) setCamera(previous => transformMap(previous, 1, undefined, direction));
+      else rotate(-direction.x, direction.y);
     } else if (event.key === '+' || event.key === '=') zoom(1.2);
     else if (event.key === '-') zoom(1 / 1.2);
     else if (event.key === 'Home') setCamera(initialCamera);
@@ -152,11 +170,17 @@ export function GalaxyMap({ active, selected, onSelect }: {
     const existing = pointers.current.values().next().value;
     if ((event.button !== 0 && event.button !== 2) || pointers.current.size >= 2
       || (existing && (event.pointerType !== 'touch' || existing.type !== 'touch'))) return;
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+    const pan = event.shiftKey || event.button === 2;
+    const dragging = !marker || pan;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType, pan, dragging });
     if (pointers.current.size === 2) {
-      pinchStart.current = { ...mapPinch(event.currentTarget, pointers.current.values()), camera };
-    }
-    if (!marker) {
+      pinch.current = mapPinch(event.currentTarget, pointers.current.values());
+      for (const [id, point] of pointers.current) {
+        point.dragging = true;
+        event.currentTarget.setPointerCapture(id);
+      }
+      setDragging(true);
+    } else if (dragging) {
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
     }
@@ -165,29 +189,31 @@ export function GalaxyMap({ active, selected, onSelect }: {
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
     const point = pointers.current.get(event.pointerId);
     if (!point) return;
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
+    if (!point.dragging) {
       const travel = Math.hypot(event.clientX - point.x, event.clientY - point.y);
-      if (pointers.current.size === 1 && travel < 5) return;
+      if (travel < 5) return;
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
+      point.dragging = true;
+      point.x = event.clientX;
+      point.y = event.clientY;
+      return;
     }
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: point.type });
-    const pinch = pinchStart.current;
-    if (pinch) {
-      const { midpoint, distance } = mapPinch(event.currentTarget, pointers.current.values());
-      setCamera(transformMap(pinch.camera, distance / pinch.distance, pinch.midpoint, midpoint));
-    } else if (event.shiftKey || event.buttons === 2) {
-      const pan = { x: (event.clientX - point.x) / width, y: (event.clientY - point.y) / height };
+    const dx = event.clientX - point.x, dy = event.clientY - point.y;
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const previousPinch = pinch.current;
+    if (previousPinch) {
+      const next = mapPinch(event.currentTarget, pointers.current.values());
+      setCamera(previous => transformMap(previous, next.distance / previousPinch.distance, previousPinch.midpoint, next.midpoint));
+      pinch.current = next;
+    } else if (point.pan) {
+      const pan = { x: dx / width, y: dy / height };
       setCamera(previous => transformMap(previous, 1, undefined, pan));
     } else {
-      rotate((event.clientX - point.x) * .007, (event.clientY - point.y) * .006);
+      const sensitivity = orbitSensitivity(width, height);
+      rotate(dx * sensitivity, dy * sensitivity);
     }
-  }
-
-  function onPointerEnd(event: PointerEvent<HTMLDivElement>) {
-    if (!pointers.current.delete(event.pointerId)) return;
-    pinchStart.current = null;
-    if (!pointers.current.size) setDragging(false);
   }
 
   const scaleDistance = 10 ** Math.floor(Math.log10(Math.min(90, width * .3) / scale));
@@ -202,8 +228,9 @@ export function GalaxyMap({ active, selected, onSelect }: {
           <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
             role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
             onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-            onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
-            onLostPointerCapture={event => { if (event.target === event.currentTarget) onPointerEnd(event); }}>
+            onLostPointerCapture={event => {
+              if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
+            }}>
             <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />
             <div className="galaxy-markers">
               {systems.map(system => {

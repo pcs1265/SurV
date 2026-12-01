@@ -11,3 +11,10 @@ export function nearestAngle(current: number, target: number) {
 export function smoothStep(progress: number) {
   return progress * progress * (3 - 2 * progress);
 }
+
+export const orbitStep = .16;
+export const orbitLatitudeLimit = 1.45;
+
+export function orbitSensitivity(width: number, height: number) {
+  return 3 / Math.max(1, Math.min(width, height));
+}
