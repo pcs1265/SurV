@@ -1,5 +1,6 @@
 import { Color, Vector3, WebGLRenderer } from 'three';
-import { createGalaxyLayer } from './galaxy-layer';
+import { smoothStep } from './camera-motion';
+import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import type { StarSystem } from './galaxy';
@@ -156,14 +157,17 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         ? sampleScaleFlight(overview, sceneSystem.position, camera, progress)
         : { view: camera, drawSystem: true };
       const sky = systemGalaxyFrame(sample.view, sceneSystem.position, width, height);
+      // Finish dimming before the black hole switches to its baked sky.
+      const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, progress * 2));
+      const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
       if (sample.drawSystem) {
         systemLayer.draw(sample.view, hours, sceneSystem.position, emission => {
           begin(emission);
-          if (!sceneSystem?.blackHole) galaxyLayer.draw(sky, density);
+          if (!sceneSystem?.blackHole) galaxyLayer.draw(sky, density, skyBrightness);
         });
       } else {
         begin(undefined, false);
-        galaxyLayer.draw(sky, density);
+        galaxyLayer.draw(sky, density, skyBrightness);
       }
     }
     hdr.present();

@@ -10,6 +10,7 @@ import { distantStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
 
 const pi = '3.141592653589793';
+export const systemGalaxyVolumeBrightness = .5;
 
 export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }) {
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
@@ -23,6 +24,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const viewToGalaxy = { value: new Matrix3() };
   const pixelRatio = { value: 1 };
   const panorama = { value: false };
+  const volumeBrightness = { value: 1 };
   const grid = formationGrid;
   const formationTexture = new Data3DTexture(formationDensity(), grid.width, grid.height, grid.depth);
   formationTexture.format = RedFormat;
@@ -145,7 +147,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
   const volumeGeometry = new PlaneGeometry(2, 2);
   const volumeMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale, volumeBrightness },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -160,6 +162,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
       uniform float radianceScale;
+      uniform float volumeBrightness;
       uniform bool panorama;
       varying vec2 screenPoint;
       ${galacticMedium}
@@ -175,7 +178,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float scale = panorama ? 1.0 : radianceScale;
-        gl_FragColor = vec4(galaxyRadiance(origin, ray) * scale, 0.0);
+        gl_FragColor = vec4(galaxyRadiance(origin, ray) * (scale * volumeBrightness), 0.0);
       }
     `,
   });
@@ -223,9 +226,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     prepareShaders() {
       return Promise.all([renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera)]);
     },
-    draw(frame: GalaxyFrame, density: number) {
+    draw(frame: GalaxyFrame, density: number, brightness = 1) {
       const [x, y] = frame.center ?? [.5, .5];
       panorama.value = false;
+      volumeBrightness.value = brightness;
       pixelRatio.value = density;
       camera.fov = frame.verticalFov;
       camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
@@ -241,6 +245,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     },
     drawPanorama(position: Vec3) {
       panorama.value = true;
+      volumeBrightness.value = systemGalaxyVolumeBrightness;
       pixelRatio.value = 1;
       placeObserver(...position);
       const output = renderer.getRenderTarget();
