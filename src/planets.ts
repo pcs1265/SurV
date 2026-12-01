@@ -26,7 +26,7 @@ export const planets: Planet[] = [
     radiusKm: 6130, massEarth: .869, bondAlbedo: .29, temperatureC: 16,
     spin: { tiltDegrees: 24.6, azimuthDegrees: 54, primeMeridianDegrees: 12, periodHours: 26 },
     orbit: { semiMajorAxisAu: .74, eccentricity: .027, inclinationDegrees: 1.4, ascendingNodeDegrees: 14, periapsisDegrees: 12, epochMeanAnomalyDegrees: 12 },
-    appearance: { terrain: 'ocean', seed: 18, cloudAltitude: .009 },
+    appearance: { terrain: 'ocean', seed: 18 },
     atmosphere: {
       pressureBar: .84,
       composition: [{ gas: 'nitrogen', percent: 77.91 }, { gas: 'oxygen', percent: 21.1 }, { gas: 'argon', percent: .94 }, { gas: 'carbonDioxide', percent: .046 }, { gas: 'ozone', percent: .004 }],
@@ -36,6 +36,10 @@ export const planets: Planet[] = [
         aerosols: { scaleHeight: .013, opticalDepth550: .034, angstromExponent: 1.1, singleScatteringAlbedo: [.97, .97, .97], asymmetry: [.48, .53, .56] },
         absorptionScaleHeight: .038,
         airglow: { altitude: .044, width: .016, emission: [.001, .008, .017] },
+        layers: [
+          { kind: 'cloud', altitude: .009, color: [.79, .87, .95], coverage: .56, opacity: .78 },
+          { kind: 'aurora', altitude: .038, color: [.08, 1, .52], latitude: 69, intensity: .23 },
+        ],
       },
     },
     description: '넓은 바다 사이로 숲이 덮인 대륙이 이어집니다. 극지의 만년설과 계절풍을 저궤도에서 관측할 수 있습니다.',
@@ -73,6 +77,11 @@ export const planets: Planet[] = [
         molecularScaleHeight: .041,
         aerosols: { scaleHeight: .019, opticalDepth550: .095, angstromExponent: .2, singleScatteringAlbedo: [.94, .95, .96], asymmetry: [.57, .59, .61] },
         absorptionScaleHeight: .033,
+        layers: [
+          { kind: 'cloud', altitude: .012, color: [.81, .66, .95], coverage: .52, opacity: .48 },
+          { kind: 'cloud', altitude: .026, color: [.88, .9, 1], coverage: .36, opacity: .29 },
+          { kind: 'aurora', altitude: .052, color: [.25, .52, 1], latitude: 66, intensity: .43 },
+        ],
       },
     },
     description: '두꺼운 대기의 구름 띠가 서로 다른 속도로 흐릅니다. 띠가 만나는 곳에서는 소용돌이가 길게 늘어납니다.',

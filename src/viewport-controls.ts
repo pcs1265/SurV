@@ -5,6 +5,7 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
+import { createBlackHoleScene } from './black-hole';
 import {
   createCameraTransfer, createDirectApproach, createMapReturn,
   directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
@@ -36,7 +37,7 @@ export interface SkyMarker {
 
 export type ObservationView =
   | { kind: 'map' }
-  | { kind: 'star' }
+  | { kind: 'central' }
   | { kind: 'planet'; planet: Planet };
 
 interface ObservationTarget {
@@ -84,30 +85,36 @@ export function mountViewport(
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>();
-  const { star, planets } = system;
-  const systemRadius = Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
-  const light = createStellarLight(star);
+  const { star, blackHole, planets } = system;
+  const centerBody = blackHole ?? star;
+  const centralScene = blackHole ? createBlackHoleScene(blackHole) : createStellarLight(star);
+  const compactObject = 'horizonRadius' in centralScene ? centralScene : undefined;
+  const systemCenter = centralScene.position;
+  const systemRadius = compactObject ? compactObject.horizonRadius * 100
+    : Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
   const catalog = planets.map(planet => ({
     ...planet,
     radius: planet.radiusKm / earthRadiusKm,
     exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
       : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / system.luminosity, .001, 12),
-    positionAt: (hours: number) => planetPosition(planet.orbit, hours, star.massSolar),
+    positionAt: (hours: number) => planetPosition(planet.orbit, hours, centerBody.massSolar),
   }));
-  const centralStar: ObservationTarget = {
-    id: star.id, name: star.name, radius: light.radius,
+  const centralTarget: ObservationTarget = {
+    id: centerBody.id, name: centerBody.name,
+    radius: 'radius' in centralScene ? centralScene.radius : centralScene.horizonRadius * (centralScene.diskOuterRadius + 2),
     // The close-up exposure preserves the photosphere's brightness variations.
-    exposure: .00008 * stellarLuminosity / system.luminosity * (star.radiusSolar / orionStar.radiusSolar) ** 2,
-    positionAt: () => light.position,
+    exposure: star ? .00008 * stellarLuminosity / system.luminosity * (star.radiusSolar / orionStar.radiusSolar) ** 2 : 1,
+    positionAt: () => systemCenter,
   };
-  const targets = [...catalog, centralStar];
+  const targets = [...catalog, centralTarget];
   let pinch: ReturnType<typeof mapPinch> | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
   const mapCamera = { ...defaultMapView };
   const mapGoal = { ...mapCamera };
-  const starCamera = { ...defaultOrbitView };
-  const starGoal = { ...starCamera };
+  const defaultCentralView = blackHole ? { ...defaultOrbitView, latitude: -.23 } : defaultOrbitView;
+  const centralCamera = { ...defaultCentralView };
+  const centralGoal = { ...centralCamera };
   let camera = planetCamera;
   let goal = planetGoal;
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -148,7 +155,8 @@ export function mountViewport(
       id: planet.id, appearance: planetAppearance(planet), position: planet.positionAt(0),
       radius: planet.radius, spin: { ...planet.spin, referencePlane: planet.orbit },
     })),
-    light,
+    light: 'irradiance' in centralScene ? centralScene : undefined,
+    blackHole: compactObject,
     orbits: catalog.map(planet => ({ planetId: planet.id, points: orbitPath(planet.orbit, 160) })),
   });
 
@@ -205,12 +213,12 @@ export function mountViewport(
       Object.assign(planetGoal, currentView.initialFraming);
       Object.assign(planetCamera, planetGoal);
     }
-    if (view.kind === 'star' && approach) {
-      Object.assign(starGoal, currentView.initialFraming);
-      Object.assign(starCamera, starGoal);
+    if (view.kind === 'central' && approach) {
+      Object.assign(centralGoal, currentView.initialFraming);
+      Object.assign(centralCamera, centralGoal);
     }
-    camera = view.kind === 'map' ? mapCamera : view.kind === 'star' ? starCamera : planetCamera;
-    goal = view.kind === 'map' ? mapGoal : view.kind === 'star' ? starGoal : planetGoal;
+    camera = view.kind === 'map' ? mapCamera : view.kind === 'central' ? centralCamera : planetCamera;
+    goal = view.kind === 'map' ? mapGoal : view.kind === 'central' ? centralGoal : planetGoal;
     onZoom(goal.zoom);
     lastMarkers = undefined;
     onViewChange(view);
@@ -245,16 +253,16 @@ export function mountViewport(
       const horizontal = distance * Math.cos(mapCamera.latitude);
       return {
         position: [
-          light.position[0] - horizontal * Math.sin(mapCamera.longitude),
-          light.position[1] + distance * Math.sin(mapCamera.latitude),
-          light.position[2] + horizontal * Math.cos(mapCamera.longitude),
+          systemCenter[0] - horizontal * Math.sin(mapCamera.longitude),
+          systemCenter[1] + distance * Math.sin(mapCamera.latitude),
+          systemCenter[2] + horizontal * Math.cos(mapCamera.longitude),
         ],
-        target: light.position, near: distance - systemRadius * 1.1,
+        target: systemCenter, near: distance - systemRadius * 1.1,
         far: distance + systemRadius * 1.2, exposure: 1,
       };
     }
     const target = body.positionAt(elapsedHours);
-    const framing = approach ? initialFraming : view.kind === 'star' ? starCamera
+    const framing = approach ? initialFraming : view.kind === 'central' ? centralCamera
       : view.planet === lastPlanet ? planetCamera : initialFraming;
     // At a fixed field of view, the tangent ray to the globe determines its apparent radius.
     const distance = body.radius * Math.hypot(1, focalLengthToScreenRadius / framing.zoom);
@@ -330,7 +338,7 @@ export function mountViewport(
       id, name, radius, position: positionAt(elapsedHours),
     }));
     for (const body of locations) {
-      if (body.id !== star.id) renderer.setPlanetPosition(body.id, body.position);
+      if (body.id !== centerBody.id) renderer.setPlanetPosition(body.id, body.position);
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
     lastPose = pose;
@@ -377,7 +385,7 @@ export function mountViewport(
       center[1] + projection.panY * layout.stageHeight / layout.height,
     ] as const;
     const fov = 2 * Math.atan(Math.tan(verticalFov * Math.PI / 360) / projection.zoom) * 180 / Math.PI;
-    renderer.showOrbits((lastPlanet ?? planets[0]).id, mapOpacity);
+    renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
     renderer.draw({ projection: 'perspective', verticalFov: fov, center: screenCenter, ...pose }, elapsedHours);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours), focalLength * projection.zoom);
@@ -411,7 +419,7 @@ export function mountViewport(
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
-        selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0]).id, opacity, pointOpacity,
+        selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0])?.id, opacity, pointOpacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
       });
@@ -609,11 +617,11 @@ export function mountViewport(
 
   return {
     requestView(view: ObservationView) {
-      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id) : centralStar;
+      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id) : centralTarget;
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultOrbitView;
+      let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       let approach: RequestedView['approach'];
       const fromMap = currentView?.view.kind === 'map' && !nextView;
       if (view.kind !== 'map' && lastPose) {
@@ -625,7 +633,7 @@ export function mountViewport(
         } : undefined };
         initialFraming = {
           ...initialFraming, ...framingFromCamera(lastPose, target),
-          zoom: view.kind === 'star' ? starCamera.zoom : lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
+          zoom: view.kind === 'central' ? centralCamera.zoom : lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
         };
       }
       nextView = { view, body, initialFraming, approach };

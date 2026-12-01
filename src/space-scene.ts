@@ -3,6 +3,14 @@ import type { CelestialRotation } from './celestial-rotation';
 export type Vec3 = readonly [number, number, number];
 export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice' | 'rock';
 export const rgbWavelengths = [680, 550, 440] as const;
+// E-folding height of the gas giant's main cloud deck, in planet radii.
+export const cloudDeckScaleHeight = .012;
+
+// Layer altitude is measured in planet radii and color is linear RGB.
+export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
+  { kind: 'cloud'; coverage: number; opacity: number }
+  | { kind: 'aurora'; latitude: number; intensity: number }
+);
 
 export interface AtmosphereOptics {
   // Altitudes and density scale heights are fractions of the planet radius.
@@ -17,13 +25,13 @@ export interface AtmosphereOptics {
   };
   absorption?: { scaleHeight: number; opticalDepth: Vec3 };
   airglow?: { altitude: number; width: number; emission: Vec3 };
+  layers?: readonly AtmosphereLayer[];
 }
 
 export interface PlanetAppearance {
   terrain: Terrain;
   seed: number;
   surfaceVariant?: 0 | 1 | 2 | 3;
-  cloudAltitude?: number;
   atmosphere?: AtmosphereOptics;
 }
 
@@ -51,8 +59,16 @@ export interface SceneLight {
 
 export interface SpaceScene {
   planets: readonly ScenePlanet[];
-  light: SceneLight;
+  light?: SceneLight;
+  blackHole?: SceneBlackHole;
   orbits?: readonly { planetId: string; points: readonly Vec3[] }[];
+}
+
+export interface SceneBlackHole {
+  position: Vec3;
+  horizonRadius: number;
+  // Outer edge of the accretion disk, in horizon radii.
+  diskOuterRadius: number;
 }
 
 export interface OrthographicBounds {

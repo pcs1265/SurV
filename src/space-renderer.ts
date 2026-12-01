@@ -1,15 +1,17 @@
 import {
   BufferGeometry, Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
-  ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
+  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RedFormat, RepeatWrapping,
+  Scene, ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
-import { rgbWavelengths, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
+import { rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
+import { createAtmosphereTexture, layerTextureHeight, layerTextureWidth, orderedAtmosphereLayers } from './atmosphere-layers';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createStarField } from './star-field';
 import { createEmissiveStar } from './emissive-star';
 import { createStellarBloom } from './stellar-bloom';
 import { createSpinTransform } from './render-rotation';
+import { createBlackHoleRenderer } from './black-hole-renderer';
 
 function spectralCoefficient(depth: number, height: number, exponent: number) {
   return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
@@ -46,20 +48,27 @@ function opticalUniforms() {
     absorptionCoefficient: { value: new Vector3() },
     emission: { value: new Vector3() },
     emissionLayer: { value: new Vector2() },
+    viewToBody: { value: new Matrix3() },
+    atmosphereMask: { value: null as DataTexture | null },
+    layerColors: { value: [] as Vector3[] },
+    layerParameters: { value: [] as Vector3[] },
+    layerTextureHeight: { value: layerTextureHeight },
+    terrain: { value: null as DataTexture | null },
+    gasGiant: { value: false },
   };
 }
 
 function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { value: boolean }) {
   const optics = opticalUniforms();
-  const terrain = { value: null as DataTexture | null };
-  const cloudAltitude = { value: 0 };
-  const viewToBody = { value: new Matrix3() };
+  const rockyRelief = { value: false };
   const surfaceMaterial = new ShaderMaterial({
-    uniforms: { ...optics, terrain, cloudAltitude, viewToBody, captureStellarCoverage },
+    defines: { ATMOSPHERE_LAYERS: 0 },
+    uniforms: { ...optics, rockyRelief, captureStellarCoverage },
     vertexShader,
     fragmentShader: surfaceShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
+    defines: { ATMOSPHERE_LAYERS: 0 },
     uniforms: optics,
     vertexShader,
     fragmentShader: atmosphereShader,
@@ -72,8 +81,9 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
     blendDstAlpha: OneMinusSrcAlphaFactor,
   });
   const atmosphere = new Mesh(geometry, atmosphereMaterial);
+  const surface = new Mesh(geometry, surfaceMaterial);
   const group = new Group();
-  group.add(new Mesh(geometry, surfaceMaterial), atmosphere);
+  group.add(surface, atmosphere);
   const rotation = new Euler();
   const transform = new Matrix4();
   const spinTransform = createSpinTransform();
@@ -81,17 +91,34 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
 
   return {
     group,
-    update(planet: ScenePlanet, texture: DataTexture) {
+    update(planet: ScenePlanet, texture: DataTexture, layers: readonly AtmosphereLayer[], mask: DataTexture | null) {
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
       group.setRotationFromEuler(rotation.set(...angles));
       spin = planet.spin;
       optics.bodyRadius.value = planet.radius;
-      terrain.value = texture;
-      cloudAltitude.value = planet.appearance.cloudAltitude ?? 0;
+      optics.terrain.value = texture;
+      const gasGiant = planet.appearance.terrain === 'gas';
+      optics.gasGiant.value = gasGiant;
+      surface.visible = !gasGiant;
+      rockyRelief.value = planet.appearance.terrain === 'rock';
       setOptics(optics, planet.appearance.atmosphere);
-      atmosphere.visible = Boolean(planet.appearance.atmosphere);
+      if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
+      optics.atmosphereMask.value = mask;
+      optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
+      optics.layerParameters.value = layers.map(layer => {
+        optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1 + layer.altitude);
+        return layer.kind === 'cloud'
+          ? new Vector3(1 + layer.altitude, 0, layer.opacity)
+          : new Vector3(1 + layer.altitude, 1, layer.intensity);
+      });
+      for (const material of [surfaceMaterial, atmosphereMaterial]) {
+        if (material.defines.ATMOSPHERE_LAYERS === layers.length) continue;
+        material.defines.ATMOSPHERE_LAYERS = layers.length;
+        material.needsUpdate = true;
+      }
+      atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
     prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number) {
@@ -108,7 +135,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
       optics.exposure.value = exposure;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
-      viewToBody.value.setFromMatrix4(transform);
+      optics.viewToBody.value.setFromMatrix4(transform);
     },
     dispose() {
       surfaceMaterial.dispose();
@@ -147,6 +174,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   }
   const sky = createStarField();
   const star = createEmissiveStar(scene, sky.scene);
+  const blackHole = createBlackHoleRenderer(scene);
   const geometry = new SphereGeometry(1, 80, 56);
   const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
@@ -155,12 +183,15 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   let activeCamera: OrthographicCamera | PerspectiveCamera;
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
   const textures = new Map<string, DataTexture>();
+  const layerMasks = new Map<string, DataTexture>();
   let light: SceneLight | undefined;
+  let blackHoleModel: SpaceScene['blackHole'];
   let width = 0, height = 0, density = 0;
 
   return {
     setScene(world: SpaceScene) {
       light = world.light;
+      blackHoleModel = world.blackHole;
       clearOrbits();
       orbitGroup.visible = false;
       for (const { planetId, points } of world.orbits ?? []) {
@@ -171,6 +202,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       }
       const active = new Set<string>();
       const inUse = new Set<string>();
+      const masksInUse = new Set<string>();
       for (const planet of world.planets) {
         active.add(planet.id);
         const key = `${planet.appearance.terrain}:${planet.appearance.seed}:${planet.appearance.surfaceVariant ?? 0}`;
@@ -190,7 +222,23 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, texture);
+        const layers = orderedAtmosphereLayers(planet.appearance.atmosphere);
+        let mask = null;
+        if (layers.length) {
+          const seed = planet.appearance.seed;
+          const maskKey = JSON.stringify([seed, layers]);
+          masksInUse.add(maskKey);
+          mask = layerMasks.get(maskKey);
+          if (!mask) {
+            mask = new DataTexture(createAtmosphereTexture(layers, seed), layerTextureWidth, layerTextureHeight * layers.length, RedFormat);
+            mask.wrapS = RepeatWrapping;
+            mask.magFilter = LinearFilter;
+            mask.minFilter = LinearFilter;
+            mask.needsUpdate = true;
+            layerMasks.set(maskKey, mask);
+          }
+        }
+        body.update(planet, texture, layers, mask);
       }
       for (const [id, body] of bodies) {
         if (active.has(id)) continue;
@@ -201,6 +249,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
         if (inUse.has(key)) continue;
         texture.dispose();
         textures.delete(key);
+      }
+      for (const [key, mask] of layerMasks) {
+        if (masksInUse.has(key)) continue;
+        mask.dispose();
+        layerMasks.delete(key);
       }
     },
     resize(pixelWidth: number, pixelHeight: number) {
@@ -218,7 +271,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     setPlanetPosition(id: string, position: Vec3) {
       bodies.get(id)?.group.position.set(...position);
     },
-    showOrbits(selectedId: string, opacity: number) {
+    showOrbits(selectedId: string | undefined, opacity: number) {
       orbitGroup.visible = opacity > 0;
       if (!orbitGroup.visible) return;
       orbitMaterial.opacity = .55 * opacity;
@@ -261,6 +314,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.camera.updateMatrixWorld();
       const exposure = view.exposure ?? 1;
       const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure);
+      blackHole.update(blackHoleModel, camera, elapsedHours);
       captureStellarCoverage.value = Boolean(starBounds);
       if (frameLight) {
         for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
@@ -276,11 +330,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     dispose() {
       for (const body of bodies.values()) body.dispose();
       for (const texture of textures.values()) texture.dispose();
+      for (const mask of layerMasks.values()) mask.dispose();
       geometry.dispose();
       clearOrbits();
       orbitMaterial.dispose();
       selectedOrbitMaterial.dispose();
       star.dispose();
+      blackHole.dispose();
       bloom.dispose();
       sky.dispose();
       renderer.dispose();

@@ -2,13 +2,18 @@ import { orionSystem, systems, type StarSystem } from './galaxy';
 import type { Planet } from './planets';
 
 export type SystemRoute = { system: StarSystem } & (
-  | { page: 'catalog' | 'map' | 'star' | 'observe-star' }
+  | { page: 'catalog' | 'map' | 'central' | 'observe-central' }
   | { page: 'observe' | 'details'; planet: Planet }
 );
 export type Route = { page: 'galaxy' } | SystemRoute;
 
 export function systemHref(system: StarSystem, path = '') {
   return `#system/${system.id}${path ? `/${path}` : ''}`;
+}
+
+export function centralHref(system: StarSystem, observe = false) {
+  const path = system.blackHole ? 'black-hole' : 'star';
+  return systemHref(system, observe ? `${path}/observe` : path);
 }
 
 export function readRoute(): Route {
@@ -23,9 +28,12 @@ export function readRoute(): Route {
     return { page: 'galaxy' };
   }
   const [page, id, section, extra] = hash;
+  if (system.blackHole) {
+    return { page: page === 'black-hole' && id === 'observe' && !section ? 'observe-central' : 'central', system };
+  }
   if (page === 'orbits' && !id) return { page: 'map', system };
-  if (page === 'star' && !id) return { page: 'star', system };
-  if (page === 'star' && id === 'observe' && !section) return { page: 'observe-star', system };
+  if (page === 'star' && !id) return { page: 'central', system };
+  if (page === 'star' && id === 'observe' && !section) return { page: 'observe-central', system };
   const planet = system.planets.find(entry => entry.id === id);
   if (page === 'planet' && planet && !extra && (!section || section === 'details')) {
     return { page: section ? 'details' : 'observe', planet, system };

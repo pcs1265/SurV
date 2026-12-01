@@ -1,17 +1,17 @@
 import { planets, planetPhysicalMetrics, type Planet } from './planets';
 import { luminosityOf, star, type Star } from './stellar-system';
 import type { Vec3 } from './space-scene';
+import { blackHole, type BlackHole } from './black-hole';
 
-export interface StarSystem {
+export type StarSystem = {
   id: string;
   name: string;
   code: string;
   position: Vec3;
-  star: Star;
   luminosity: number;
   architecture: string;
   planets: readonly Planet[];
-}
+} & ({ star: Star; blackHole?: never } | { blackHole: BlackHole; star?: never });
 
 // Coordinates are in light-years and are separate from each system's AU-scale scene.
 export const galaxyRadius = 48000;
@@ -64,7 +64,9 @@ const rocky: Planet = {
   atmosphere: {
     ...planets[1].atmosphere, pressureBar: .016,
     optics: { height: .024, molecularScaleHeight: .007,
-      aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 } },
+      aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 },
+      layers: [{ kind: 'cloud', altitude: .006, color: [.58, .38, .25], coverage: .34, opacity: .38 }],
+    },
   },
   description: '검은 용암 지각 사이로 주황색 화산 지대가 이어집니다.',
   resources: ['철', '규산염', '황'],
@@ -162,6 +164,10 @@ export const orionSystem: StarSystem = {
 
 export const systems: readonly StarSystem[] = [
   orionSystem, ...Array.from({ length: 63 }, (_, index) => generateSystem(index + 1)),
+  {
+    id: 'noctis', name: blackHole.name, code: 'BH-001', position: spiralPosition(17600, 3, .23, -280),
+    blackHole, luminosity: 0, planets: [], architecture: '블랙홀',
+  },
 ];
 
 export function distanceFromOrion(system: StarSystem) {

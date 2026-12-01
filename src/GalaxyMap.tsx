@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { distanceFromOrion, galaxyRadius, seededRandom, spiralPosition, systems, type StarSystem } from './galaxy';
-import { systemHref } from './navigation';
+import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
@@ -25,6 +25,7 @@ const backgroundStars = Array.from({ length: 340 }, () => ({
 }));
 
 function spectralColor(system: StarSystem) {
+  if (system.blackHole) return '#ffb36e';
   const temperature = system.star.temperatureK;
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
@@ -47,7 +48,10 @@ export function GalaxyMap({ active, selected, onSelect }: {
   const searchInput = useRef<HTMLInputElement>(null);
   const search = query.trim().toLowerCase();
   const orionDistance = distanceFromOrion(selected);
-  const matching = systems.filter(system => `${system.name} ${system.code} ${system.architecture}`.toLowerCase().includes(search));
+  const matching = systems.filter(system => {
+    const central = system.blackHole ?? system.star;
+    return `${system.name} ${system.code} ${system.architecture} ${central.type}`.toLowerCase().includes(search);
+  });
 
   function clearPointers(element: HTMLElement) {
     const activePointers = [...pointers.current.keys()];
@@ -225,7 +229,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
       <section className="galaxy-map-panel" aria-label="은하 전경">
         <div className="galaxy-heading">
           <h1 data-page-heading tabIndex={-1}>은하 지도</h1>
-          <p>{systems.length}개 항성계</p>
+          <p>{systems.length}개 관측 대상</p>
         </div>
         <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
           role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
@@ -239,8 +243,8 @@ export function GalaxyMap({ active, selected, onSelect }: {
               const point = project(system.position);
               if (point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
               return (
-                <button key={system.id} type="button" className="galaxy-marker"
-                  aria-label={`${system.name} 항성계 선택`} aria-pressed={system === selected}
+                <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
+                  aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
                   data-label-left={point.x > width - 85}
                   title={system.name} onClick={() => onSelect(system)}
                   style={{ left: point.x, top: point.y, '--star-color': spectralColor(system) } as CSSProperties}>
@@ -265,34 +269,43 @@ export function GalaxyMap({ active, selected, onSelect }: {
           </div>
         </div>
       </section>
-      <aside className="galaxy-sidebar" data-search-open={searchOpen} aria-label="항성계 탐색">
+      <aside className="galaxy-sidebar" data-search-open={searchOpen} aria-label="관측 대상 탐색">
         <button className="galaxy-search-toggle" type="button" aria-controls="galaxy-directory"
           aria-expanded={searchOpen} onClick={() => {
             setSearchOpen(!searchOpen);
             if (!searchOpen) requestAnimationFrame(() => searchInput.current?.focus());
-          }}>{searchOpen ? '선택한 항성계' : '항성계 검색'}</button>
+          }}>{searchOpen ? '선택한 대상' : '관측 대상 검색'}</button>
         <section className="galaxy-selection" aria-labelledby="galaxy-selection-title">
-          <div className="galaxy-selection-heading">
-            <span className="system-star" style={{ '--star-color': spectralColor(selected) } as CSSProperties} aria-hidden="true" />
+          <div className="galaxy-selection-heading" key={selected.id}>
+            <span className={`system-star${selected.blackHole ? ' black-hole-icon' : ''}`}
+              style={{ '--star-color': spectralColor(selected) } as CSSProperties} aria-hidden="true" />
             <div>
               <p className="planet-code">{selected.code}</p>
-              <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name} 항성계</h2>
+              <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name}{selected.blackHole ? '' : ' 항성계'}</h2>
             </div>
           </div>
-          <dl className="metrics">
-            <div><dt>궤도 배치</dt><dd>{selected.architecture}</dd></div>
-            <div><dt>중심 항성</dt><dd>{selected.star.type}</dd></div>
-            <div><dt>행성</dt><dd>{selected.planets.length}개</dd></div>
+          <dl className="metrics" key={`metrics/${selected.id}`}>
+            {selected.blackHole ? <div><dt>유형</dt><dd>{selected.blackHole.type}</dd></div> : (
+              <>
+                <div><dt>궤도 배치</dt><dd>{selected.architecture}</dd></div>
+                <div><dt>중심 항성</dt><dd>{selected.star.type}</dd></div>
+                <div><dt>행성</dt><dd>{selected.planets.length}개</dd></div>
+              </>
+            )}
             {orionDistance > 0 && <div><dt>오리온에서</dt><dd>{number.format(orionDistance)} 광년</dd></div>}
           </dl>
           <div className="galaxy-actions">
-            <a className="galaxy-primary" href={systemHref(selected, 'orbits')}>궤도 지도 열기</a>
-            <a className="details-link" href={systemHref(selected)}>행성 목록</a>
+            <a className="galaxy-primary" href={selected.blackHole ? centralHref(selected, true) : systemHref(selected, 'orbits')}>
+              {selected.blackHole ? '블랙홀 관측' : '궤도 지도 열기'}
+            </a>
+            <a className="details-link" href={selected.blackHole ? centralHref(selected) : systemHref(selected)}>
+              {selected.blackHole ? '블랙홀 정보' : '행성 목록'}
+            </a>
           </div>
         </section>
         <section className="galaxy-directory" id="galaxy-directory" aria-labelledby="galaxy-directory-title">
-          <h2 id="galaxy-directory-title">항성계 목록</h2>
-          <input ref={searchInput} aria-label="항성계 검색" type="search" placeholder="이름, 코드, 궤도 배치 검색" value={query}
+          <h2 id="galaxy-directory-title">관측 대상 목록</h2>
+          <input ref={searchInput} aria-label="관측 대상 검색" type="search" placeholder="이름, 코드, 유형 검색" value={query}
             onChange={event => setQuery(event.currentTarget.value)} />
           <ul className="galaxy-results">
             {matching.map(system => (
@@ -309,7 +322,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
               </li>
             ))}
           </ul>
-          {matching.length === 0 && <p role="status">일치하는 항성계가 없습니다.</p>}
+          {matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
         </section>
       </aside>
     </div>

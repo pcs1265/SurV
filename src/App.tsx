@@ -6,9 +6,10 @@ import { planetPhysicalMetrics, type Planet } from './planets';
 import { orionSystem, type StarSystem } from './galaxy';
 import { GalaxyMap } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
-import { readRoute, systemHref, type Route } from './navigation';
+import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
+import { eventHorizonKm } from './black-hole';
 
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
 
@@ -46,7 +47,7 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
         <Metrics entries={[
           ['자전 주기', `${number.format(spin.periodHours)}시간 · ${rotationSense}`],
           ['자전축 기울기', `${spin.tiltDegrees}°`],
-          ['공전 주기', `${number.format(Math.round(orbitalPeriodHours(orbit, system.star.massSolar) / 24))}일`],
+          ['공전 주기', `${number.format(Math.round(orbitalPeriodHours(orbit, (system.blackHole ?? system.star).massSolar) / 24))}일`],
           ['궤도 긴반지름', `${orbit.semiMajorAxisAu} AU`],
           ['궤도 이심률', String(orbit.eccentricity)],
           ['궤도 경사', `${orbit.inclinationDegrees}°`],
@@ -74,8 +75,18 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   );
 }
 
-function StarDetails({ system }: { system: StarSystem }) {
-  const { star, luminosity } = system;
+function CentralDetails({ system }: { system: StarSystem }) {
+  const { star, blackHole, luminosity } = system;
+  if (blackHole) return (
+    <section className="detail-panel">
+      <h2>블랙홀 특성</h2>
+      <Metrics entries={[
+        ['질량', `태양의 ${blackHole.massSolar}배`],
+        ['사건의 지평선 반지름', `${number.format(eventHorizonKm(blackHole))} km`],
+        ['강착원반 바깥 반지름', `${number.format(eventHorizonKm(blackHole) * blackHole.diskOuterRadius)} km`],
+      ]} />
+    </section>
+  );
   return (
     <section className="detail-panel">
       <h2>항성 특성</h2>
@@ -96,12 +107,13 @@ function StarDetails({ system }: { system: StarSystem }) {
 function requestedView(route: Route): { system: StarSystem; view: ObservationView } | null {
   if (route.page === 'observe') return { system: route.system, view: { kind: 'planet', planet: route.planet } };
   if (route.page === 'map') return { system: route.system, view: { kind: 'map' } };
-  if (route.page === 'observe-star') return { system: route.system, view: { kind: 'star' } };
+  if (route.page === 'observe-central') return { system: route.system, view: { kind: 'central' } };
   return null;
 }
 
 function Catalog({ system }: { system: StarSystem }) {
   const { star, planets } = system;
+  if (!star) return null;
   return (
     <div className="content catalog">
       <div className="catalog-header">
@@ -147,7 +159,8 @@ function Observation({ system, view, active }: { system: StarSystem; view: Obser
       <div className="space-background" aria-hidden="true"><canvas ref={canvas} id="space-canvas" /></div>
       <PlanetViewport system={system} view={view} canvas={canvas} active={active}
         onSelectBody={id => {
-          window.location.hash = systemHref(system, id === system.star.id ? 'star/observe' : `planet/${id}`);
+          window.location.hash = id === (system.blackHole ?? system.star).id
+            ? centralHref(system, true) : systemHref(system, `planet/${id}`);
         }} />
     </div>
   );
@@ -162,7 +175,9 @@ export function App() {
   const focusPage = useRef(false);
   const inGalaxy = route.page === 'galaxy';
   const system = inGalaxy ? selectedSystem : route.system;
-  const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-star';
+  const viewing = route.page === 'map' || route.page === 'observe' || route.page === 'observe-central';
+  const central = system.blackHole ?? system.star;
+  const systemName = system.blackHole ? system.name : `${system.name} 항성계`;
   const scrollPanel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -193,8 +208,8 @@ export function App() {
     );
     if (heading) {
       const section = route.page === 'details' ? ' 행성 정보'
-        : route.page === 'star' ? ' 항성 정보'
-        : route.page === 'observe' || route.page === 'observe-star' ? ' 관측' : '';
+        : route.page === 'central' ? ` ${route.system.blackHole ? '블랙홀 정보' : '항성 정보'}`
+        : route.page === 'observe' || route.page === 'observe-central' ? ' 관측' : '';
       document.title = `${heading.textContent}${section} · 성간 항로`;
     }
     if (!focusPage.current) return;
@@ -209,15 +224,21 @@ export function App() {
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}><span className="nav-glyph nav-glyph--galaxy" aria-hidden="true" />은하 지도</a>
-          <a href={systemHref(system)} data-active={!inGalaxy && route.page !== 'map'}
-            aria-current={route.page === 'catalog' ? 'page' : undefined}><span className="nav-glyph nav-glyph--system" aria-hidden="true" />항성계</a>
-          <a href={systemHref(system, 'orbits')} aria-current={route.page === 'map' ? 'page' : undefined}><span className="nav-glyph nav-glyph--orbit" aria-hidden="true" />궤도 지도</a>
+          <a href={system.blackHole ? centralHref(system) : systemHref(system)}
+            data-active={system.blackHole ? route.page === 'central' : !inGalaxy && route.page !== 'map'}
+            aria-current={route.page === 'catalog' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
+            <span className="nav-glyph nav-glyph--system" aria-hidden="true" />{system.blackHole ? '블랙홀' : '항성계'}
+          </a>
+          <a href={system.blackHole ? centralHref(system, true) : systemHref(system, 'orbits')}
+            aria-current={route.page === (system.blackHole ? 'observe-central' : 'map') ? 'page' : undefined}>
+            <span className="nav-glyph nav-glyph--orbit" aria-hidden="true" />{system.blackHole ? '관측' : '궤도 지도'}
+          </a>
         </nav>
       </div>
       <header className="topbar">
         <div className="app-location">
           <strong>성간 항로</strong>
-          <span>{inGalaxy ? '은하 지도' : `${system.name} 항성계`}</span>
+          <span>{inGalaxy ? '은하 지도' : systemName}</span>
         </div>
         <FullscreenButton />
       </header>
@@ -227,15 +248,17 @@ export function App() {
         {observation && <Observation key={observation.system.id} {...observation} active={viewing} />}
         {!inGalaxy && !viewing && (
           <div className="app-scroll" ref={scrollPanel}>
-            {route.page === 'catalog' && <Catalog system={route.system} />}
-            {(route.page === 'details' || route.page === 'star') && (
-              <div className="content dossier">
+            {route.page === 'catalog' && <Catalog key={system.id} system={route.system} />}
+            {(route.page === 'details' || route.page === 'central') && (
+              <div className="content dossier" key={route.page === 'details' ? `${system.id}/planet/${route.planet.id}` : centralHref(system)}>
                 <nav className="breadcrumbs" aria-label="현재 위치">
                   <a href="#galaxy">은하 지도</a><span aria-hidden="true">/</span>
-                  <a href={systemHref(system)}>{system.name} 항성계</a>
+                  {system.blackHole ? <span aria-current="page">블랙홀 정보</span>
+                    : <a href={systemHref(system)}>{systemName}</a>}
                   {route.page === 'details' && (
                     <><span aria-hidden="true">/</span><a href={systemHref(system, `planet/${route.planet.id}`)}>{route.planet.name} 관측</a></>
                   )}
+
                 </nav>
                 {route.page === 'details' ? (
                   <>
@@ -254,13 +277,14 @@ export function App() {
                   <>
                     <div className="dossier-header">
                       <div>
-                        <p className="eyebrow">중심 항성</p>
-                        <h1 data-page-heading tabIndex={-1}>{system.star.name}</h1>
-                        <p className="type-label">{system.star.type}</p>
+                        <p className="eyebrow">{system.blackHole ? system.code : '중심 항성'}</p>
+                        <h1 data-page-heading tabIndex={-1}>{central.name}</h1>
+                        <p className="type-label">{central.type}</p>
+                        {system.blackHole && <p className="summary">강착원반의 빛이 블랙홀 주변에서 휘어져 어두운 그림자 위아래로 보입니다.</p>}
                       </div>
-                      <a className="details-link" href={systemHref(system, 'star/observe')}>항성 관측</a>
+                      <a className="details-link" href={centralHref(system, true)}>{system.blackHole ? '블랙홀 관측' : '항성 관측'}</a>
                     </div>
-                    <StarDetails system={system} />
+                    <CentralDetails system={system} />
                   </>
                 )}
               </div>
