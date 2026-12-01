@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
+import { FullscreenButton } from './FullscreenButton';
 import type { ObservationView } from './viewport-controls';
 import { planetPhysicalMetrics, type Planet } from './planets';
 import { orionSystem, type StarSystem } from './galaxy';
@@ -216,6 +217,7 @@ export function App() {
               aria-current={route.page === 'catalog' ? 'page' : undefined}>항성계</a>
             <a href={systemHref(system, 'orbits')} aria-current={route.page === 'map' ? 'page' : undefined}>궤도 지도</a>
           </nav>
+          <FullscreenButton />
         </div>
       </header>
 
