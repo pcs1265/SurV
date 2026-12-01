@@ -184,8 +184,8 @@ export const atmosphereShader = /* glsl */ `
     AtmosphereSample atmosphere = traceAtmosphere(ray, back);
     vec3 color = displayColor(atmosphere.light);
     float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
-    float alpha = max(extinctionAlpha, max(color.r, max(color.g, color.b)));
     float coverage = smoothstep(1.0 - 0.75 * edge, 1.0, radial);
-    gl_FragColor = vec4(color / max(alpha, 0.0001), alpha * coverage);
+    // Add scattered light while attenuating the background only by optical extinction.
+    gl_FragColor = vec4(color * coverage, extinctionAlpha * coverage);
   }
 `;

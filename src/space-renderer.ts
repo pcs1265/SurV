@@ -1,7 +1,7 @@
 import {
   Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
-  ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
+  ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, ZeroFactor,
 } from 'three';
 import type { AtmosphereOptics, SceneLight, ScenePlanet, SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -66,7 +66,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
     transparent: true,
     depthWrite: false,
     blending: CustomBlending,
-    blendSrc: SrcAlphaFactor,
+    blendSrc: OneFactor,
     blendDst: OneMinusSrcAlphaFactor,
     blendSrcAlpha: OneFactor,
     blendDstAlpha: OneMinusSrcAlphaFactor,
