@@ -12,6 +12,10 @@ export function smoothStep(progress: number) {
   return progress * progress * (3 - 2 * progress);
 }
 
+export function smootherStep(progress: number) {
+  return progress ** 3 * (10 + progress * (-15 + 6 * progress));
+}
+
 export const orbitStep = .16;
 export const orbitLatitudeLimit = 1.45;
 

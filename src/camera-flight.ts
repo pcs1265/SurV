@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { smoothStep } from './camera-motion';
+import { smootherStep, smoothStep } from './camera-motion';
 import type { Vec3 } from './space-scene';
 
 export interface FlightPose {
@@ -159,43 +159,46 @@ export function createMapReturn(
   const radius = origin.distanceTo(center);
   const startOrientation = cameraOrientation(start);
   const mapOrientation = cameraOrientation(firstEnd);
+  const inverseMapOrientation = mapOrientation.clone().invert();
   const back = new Vector3(0, 0, 1).applyQuaternion(mapOrientation);
   const releasePoint = center.clone().addScaledVector(back, radius);
   const orbitStart = departureCenter ? cameraOrientation({ ...start, target: departureCenter }) : startOrientation;
   const needsAlignment = startOrientation.angleTo(mapOrientation) > 1e-6 || origin.distanceTo(releasePoint) > radius * 1e-6;
-  const alignmentEnd = needsAlignment ? .4 : 0;
-  const pullback = (time: number) => smoothStep(Math.max(0, (time - alignmentEnd) / (1 - alignmentEnd)));
+  const alignmentEnd = needsAlignment ? .56 : 0;
+  const pullbackStart = needsAlignment ? .16 : 0;
+  const pullback = (time: number) => smootherStep(Math.max(0, (time - pullbackStart) / (1 - pullbackStart)));
   const chord = new Vector3(...firstEnd.position).sub(releasePoint);
   const chordLength = chord.length();
   const avoidObstacles = obstacleBypasses(releasePoint, chord.normalize(), 0, chordLength, mapOrientation, obstacles);
   const position = new Vector3();
   const destination = new Vector3();
-  const offset = new Vector3();
+  const departure = new Vector3();
+  const pivot = new Vector3();
   const forward = new Vector3();
   const up = new Vector3();
   const rotation = new Quaternion();
+  const orbitOffset = new Quaternion();
+  const scale = Math.max(1, radius);
 
   function sample(end: FlightPose, time: number, anchorOffset: Vec3): FlightPose {
     if (time <= 0) return start;
     if (time >= 1) return end;
     const t = pullback(time);
-    offset.set(...anchorOffset);
-    if (time < alignmentEnd) {
-      // Turn around the observed body at its current distance and keep it in view.
-      const align = smoothStep(time / alignmentEnd);
-      rotation.slerpQuaternions(orbitStart, mapOrientation, align);
-      position.set(0, 0, radius).applyQuaternion(rotation).add(center).add(offset);
-      rotation.slerpQuaternions(startOrientation, mapOrientation, align);
-    } else {
-      const departure = position.copy(releasePoint).add(offset);
-      destination.set(...end.position);
-      const span = departure.distanceTo(destination);
-      const scale = Math.max(1, radius);
-      const fraction = span > 0 ? Math.expm1(Math.log1p(span / scale) * t) * scale / span : 1;
-      position.lerp(destination, fraction);
-      avoidObstacles(position, fraction * chordLength);
-      rotation.copy(mapOrientation);
+    pivot.set(...anchorOffset).add(center);
+    departure.copy(pivot).addScaledVector(back, radius);
+    destination.set(...end.position);
+    const span = departure.distanceTo(destination);
+    const fraction = span > 0 ? Math.expm1(Math.log1p(span / scale) * t) * scale / span : 1;
+    position.lerpVectors(departure, destination, fraction);
+    avoidObstacles(position, fraction * chordLength);
+
+    const align = time < alignmentEnd ? smootherStep(time / alignmentEnd) : 1;
+    if (align < 1 && radius > 0) {
+      // Keep pulling back along the turning view until it reaches the map angle.
+      orbitOffset.slerpQuaternions(orbitStart, mapOrientation, align).multiply(inverseMapOrientation);
+      position.sub(pivot).applyQuaternion(orbitOffset).add(pivot);
     }
+    rotation.slerpQuaternions(startOrientation, mapOrientation, align);
     forward.set(0, 0, -1).applyQuaternion(rotation);
     up.set(0, 1, 0).applyQuaternion(rotation);
     return {
