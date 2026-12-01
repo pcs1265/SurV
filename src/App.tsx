@@ -6,10 +6,11 @@ import { planetPhysicalMetrics, type Planet } from './planets';
 import { orionSystem, type StarSystem } from './galaxy';
 import { GalaxyMap } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
+import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
-import { eventHorizonKm } from './black-hole';
+import { criticalImpact, diskInnerRadius, eventHorizonKm } from './black-hole';
 
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
 
@@ -77,16 +78,30 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
 
 function CentralDetails({ system }: { system: StarSystem }) {
   const { star, blackHole, luminosity } = system;
-  if (blackHole) return (
-    <section className="detail-panel">
-      <h2>블랙홀 특성</h2>
-      <Metrics entries={[
-        ['질량', `태양의 ${blackHole.massSolar}배`],
-        ['사건의 지평선 반지름', `${number.format(eventHorizonKm(blackHole))} km`],
-        ['강착원반 바깥 반지름', `${number.format(eventHorizonKm(blackHole) * blackHole.diskOuterRadius)} km`],
-      ]} />
-    </section>
-  );
+  if (blackHole) {
+    const horizon = eventHorizonKm(blackHole);
+    return (
+      <div className="detail-grid black-hole-details">
+        <section className="detail-panel">
+          <h2>물리 특성</h2>
+          <Metrics entries={[
+            ['질량', `태양의 ${number.format(blackHole.massSolar)}배`],
+            ['사건의 지평선 반지름', `${number.format(horizon)} km`],
+            ['원거리 그림자 기준 반지름', `${number.format(horizon * criticalImpact)} km`],
+            ['강착원반 안쪽 반지름', `${number.format(horizon * diskInnerRadius)} km`],
+            ['강착원반 바깥 반지름', `${number.format(horizon * blackHole.diskOuterRadius)} km`],
+          ]} />
+        </section>
+        <section className="detail-panel">
+          <h2>관측 포인트</h2>
+          <dl className="black-hole-guide">
+            <div><dt>그림자와 빛의 고리</dt><dd>빛을 포획하는 영역이 사건의 지평선보다 큰 그림자로 보입니다. 멀리 있는 별빛과 원반 뒷면의 빛은 중심을 돌아 고리와 호를 이룹니다.</dd></div>
+            <div><dt>강착원반의 밝기 차이</dt><dd>관측자에게 다가오는 쪽이 더 밝게 보입니다. 정면과 측면을 바꿔 보며 고리의 모양과 밝기 차이를 비교할 수 있습니다.</dd></div>
+          </dl>
+        </section>
+      </div>
+    );
+  }
   return (
     <section className="detail-panel">
       <h2>항성 특성</h2>
@@ -275,14 +290,20 @@ export function App() {
                   </>
                 ) : (
                   <>
-                    <div className="dossier-header">
+                    <div className={`dossier-header${system.blackHole ? ' black-hole-dossier' : ''}`}>
                       <div>
-                        <p className="eyebrow">{system.blackHole ? system.code : '중심 항성'}</p>
+                        <p className={system.blackHole ? 'planet-code' : 'eyebrow'}>{system.blackHole ? system.code : '중심 항성'}</p>
                         <h1 data-page-heading tabIndex={-1}>{central.name}</h1>
                         <p className="type-label">{central.type}</p>
-                        {system.blackHole && <p className="summary">강착원반의 빛이 블랙홀 주변에서 휘어져 어두운 그림자 위아래로 보입니다.</p>}
+                        {system.blackHole && (
+                          <>
+                            <p className="summary">태양 질량의 {number.format(system.blackHole.massSolar)}배인 가상의 블랙홀입니다. 관측 화면은 비회전 블랙홀과 얇은 강착원반을 모델링합니다.</p>
+                            <a className="details-link" href={centralHref(system, true)}>블랙홀 관측</a>
+                          </>
+                        )}
                       </div>
-                      <a className="details-link" href={centralHref(system, true)}>{system.blackHole ? '블랙홀 관측' : '항성 관측'}</a>
+                      {system.blackHole ? <BlackHolePreview className="black-hole-cover" alt="휘어진 별빛과 강착원반 사이에 보이는 블랙홀 그림자" />
+                        : <a className="details-link" href={centralHref(system, true)}>항성 관측</a>}
                     </div>
                     <CentralDetails system={system} />
                   </>

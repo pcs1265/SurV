@@ -173,6 +173,30 @@ h1, h2, h3, p { margin: 0; }
 .body-dock a[aria-current="page"] { border-color: #779256; background: #26332b; color: var(--accent); }
 .body-dock a:focus-visible { outline-offset: -3px; }
 .body-dock img, .body-dock .star-icon, .body-dock .generated-preview { width: 26px; height: 26px; }
+.viewer[data-black-hole="true"] { --observation-accent: #ffbf8d; }
+.viewer[data-black-hole="true"] .planet-code { color: var(--observation-accent); }
+.black-hole-fallback {
+  display: block; width: min(100%, 760px); height: auto; max-height: 54dvh;
+  object-fit: contain; border-radius: 10px;
+}
+.black-hole-dock {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 3px 16px;
+  min-height: 57px; padding: 6px clamp(10px, 2.4vw, 28px); border-top: 1px solid var(--line); background: var(--chrome);
+}
+.disk-presets { display: flex; gap: 4px; }
+.disk-presets button {
+  min-width: 44px; min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: var(--muted); font: inherit; font-size: .875rem; font-weight: 650; white-space: nowrap;
+}
+.disk-presets button[aria-pressed="true"] { color: var(--observation-accent); border-color: #996644; background: #352621; }
+.disk-presets button:disabled { opacity: .5; cursor: default; }
+@media (hover: hover) {
+  .disk-presets button:hover:enabled { border-color: #996644; }
+}
+.black-hole-readings { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }
+.black-hole-readings div { display: flex; align-items: baseline; gap: 7px; }
+.black-hole-readings dt { color: var(--muted); font-size: .8125rem; }
+.black-hole-readings dd { margin: 0; color: #f3e6dd; font: .875rem var(--mono); font-variant-numeric: tabular-nums; }
 .controls button, .icon-button {
   width: 44px; height: 44px; padding: 0;
   display: grid; place-items: center; border: 1px solid var(--line);
@@ -248,6 +272,18 @@ h1, h2, h3, p { margin: 0; }
 .summary { margin-top: 10px; max-width: 58ch; color: #d3ddf5; line-height: 1.65; word-break: keep-all; }
 .dossier-planet { display: block; width: clamp(60px, 17vw, 144px); height: auto; flex: none; }
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+.black-hole-dossier {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 0;
+  padding: 0; overflow: hidden;
+}
+.black-hole-dossier > div { padding: clamp(16px, 3.4vw, 32px); }
+.black-hole-dossier .planet-code { color: #ffbf8d; }
+.black-hole-dossier .details-link { margin-top: 16px; }
+.black-hole-cover { display: block; width: 100%; height: 100%; object-fit: cover; }
+.black-hole-details { align-items: stretch; }
+.black-hole-guide { display: grid; gap: 14px; margin: 0; }
+.black-hole-guide dt { color: #f5e6dd; font-weight: 700; }
+.black-hole-guide dd { margin: 5px 0 0; color: var(--muted); line-height: 1.65; word-break: keep-all; }
 .detail-panel { padding: clamp(14px, 2.4vw, 22px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .detail-panel h2 { margin-bottom: 12px; font-size: 1.0625rem; }
 .metrics { margin: 0; }
@@ -313,6 +349,7 @@ h1, h2, h3, p { margin: 0; }
 .galaxy-marker[data-black-hole="true"]::before {
   inset: 8px; border: 1px solid #ffb36e; background: #080b17; color: #ffb36e;
 }
+.galaxy-marker[data-black-hole="true"] span { color: #ffbf8d; }
 .galaxy-marker::after {
   content: ''; position: absolute; inset: 0; border: 1px solid currentColor;
   border-radius: 50%; opacity: 0; pointer-events: none;
@@ -359,6 +396,10 @@ h1, h2, h3, p { margin: 0; }
     radial-gradient(ellipse 51% 8% at 48% 55%, #ffd597 48%, #b85122 84%, transparent 100%),
     radial-gradient(circle, #05050b 20%, #ffa954 24%, #6f291f 28%, transparent 36%);
   box-shadow: none;
+}
+.black-hole-map-preview {
+  display: block; width: 100%; height: auto; aspect-ratio: 2.65; object-fit: cover;
+  margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px;
 }
 .galaxy-primary {
   display: grid; place-items: center; min-height: 44px; padding-inline: 8px;
@@ -430,6 +471,7 @@ h1, h2, h3, p { margin: 0; }
   .galaxy-selection .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
   .galaxy-selection .metrics div { display: block; padding: 4px 0; }
   .galaxy-selection .metrics dd { text-align: start; }
+  .black-hole-map-preview { display: none; }
 }
 
 .map-touch-help { display: none; }
@@ -440,6 +482,13 @@ h1, h2, h3, p { margin: 0; }
 @media (max-width: 540px) {
   .viewer-help, .galaxy-tools p { font-size: .75rem; }
   .controls { gap: 2px; }
+  .black-hole-dossier { grid-template-columns: minmax(0, 1fr); }
+  .black-hole-cover { height: auto; }
+  .black-hole-dock { gap: 2px 8px; }
+  .disk-presets { gap: 1px; }
+  .disk-presets button { padding: 0 6px; }
+  .black-hole-readings { display: grid; gap: 3px; }
+  .black-hole-readings div { justify-content: space-between; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

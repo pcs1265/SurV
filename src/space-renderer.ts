@@ -9,9 +9,10 @@ import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders'
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createStarField } from './star-field';
 import { createEmissiveStar } from './emissive-star';
-import { createStellarBloom } from './stellar-bloom';
+import { createHdrPipeline } from './hdr-pipeline';
 import { createSpinTransform } from './render-rotation';
 import { createBlackHoleRenderer } from './black-hole-renderer';
+import { createBlackHoleSky } from './black-hole-sky';
 
 function spectralCoefficient(depth: number, height: number, exponent: number) {
   return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
@@ -58,12 +59,12 @@ function opticalUniforms() {
   };
 }
 
-function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { value: boolean }) {
-  const optics = opticalUniforms();
+function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: number }) {
+  const optics = { ...opticalUniforms(), radianceScale };
   const rockyRelief = { value: false };
   const surfaceMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0 },
-    uniforms: { ...optics, rockyRelief, captureStellarCoverage },
+    uniforms: { ...optics, rockyRelief },
     vertexShader,
     fragmentShader: surfaceShader,
   });
@@ -77,7 +78,7 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
     blending: CustomBlending,
     blendSrc: OneFactor,
     blendDst: OneMinusSrcAlphaFactor,
-    blendSrcAlpha: OneFactor,
+    blendSrcAlpha: ZeroFactor,
     blendDstAlpha: OneMinusSrcAlphaFactor,
   });
   const atmosphere = new Mesh(geometry, atmosphereMaterial);
@@ -124,8 +125,6 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
     prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
-      // Atmospheric opacity attenuates the star mask only in the offscreen pass.
-      atmosphereMaterial.blendSrcAlpha = captureStellarCoverage.value ? ZeroFactor : OneFactor;
       const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
       const distance = Math.max(direction.length(), 0.0001);
       optics.sunlight.value.set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
@@ -148,11 +147,8 @@ function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { va
 export function createSpaceRenderer(canvas: HTMLCanvasElement) {
   const renderer = new WebGLRenderer({ canvas, antialias: true, premultipliedAlpha: false, powerPreference: 'low-power' });
   renderer.autoClear = false;
-  const background = new Color(0x080b17);
-  const captureBackground = background.clone().convertLinearToSRGB();
-  renderer.setClearColor(background, 1);
-  const bloom = createStellarBloom(renderer);
-  const captureStellarCoverage = { value: false };
+  const hdr = createHdrPipeline(renderer);
+  const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const scene = new Scene();
   const orbitGroup = new Group();
   orbitGroup.visible = false;
@@ -164,7 +160,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
   });
   const selectedOrbitMaterial = orbitMaterial.clone();
-  selectedOrbitMaterial.color.setHex(0xcafa89);
+  orbitMaterial.color.multiplyScalar(hdr.radianceScale.value);
+  selectedOrbitMaterial.color.setHex(0xcafa89).multiplyScalar(hdr.radianceScale.value);
   selectedOrbitMaterial.opacity = .75;
   const orbits = new Map<string, LineLoop<BufferGeometry, LineBasicMaterial>>();
   function clearOrbits() {
@@ -172,9 +169,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     orbitGroup.clear();
     orbits.clear();
   }
-  const sky = createStarField();
-  const star = createEmissiveStar(scene, sky.scene);
-  const blackHole = createBlackHoleRenderer(scene);
+  const sky = createStarField(hdr.radianceScale);
+  const star = createEmissiveStar(scene, sky.scene, hdr.radianceScale);
+  const blackHoleSkyScene = new Scene();
+  let blackHoleSky: ReturnType<typeof createBlackHoleSky> | undefined;
+  let blackHole: ReturnType<typeof createBlackHoleRenderer> | undefined;
+  const restoreSky = () => blackHoleSky?.invalidate();
+  canvas.addEventListener('webglcontextrestored', restoreSky);
   const geometry = new SphereGeometry(1, 80, 56);
   const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
@@ -218,7 +219,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, captureStellarCoverage);
+          body = createPlanetMesh(geometry, hdr.radianceScale);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -259,7 +260,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
     resize(pixelWidth: number, pixelHeight: number) {
       const nextWidth = Math.max(1, Math.round(pixelWidth));
       const nextHeight = Math.max(1, Math.round(pixelHeight));
-      const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5);
+      const pixelBudget = blackHoleModel ? 1_450_000 : 2_250_000;
+      const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(pixelBudget / (nextWidth * nextHeight)));
       if (width === nextWidth && height === nextHeight && density === nextDensity) return;
       width = nextWidth;
       height = nextHeight;
@@ -313,19 +315,25 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
       sky.camera.updateMatrixWorld();
       const exposure = view.exposure ?? 1;
-      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure);
-      blackHole.update(blackHoleModel, camera, elapsedHours);
-      captureStellarCoverage.value = Boolean(starBounds);
+      const starBounds = star.update(blackHoleModel ? undefined : frameLight, camera, sky.camera, elapsedHours, exposure);
+      if (blackHoleModel) {
+        if (!blackHoleSky) {
+          blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, hdr.radianceScale);
+          blackHole = createBlackHoleRenderer(scene, blackHoleSky, hdr.radianceScale);
+        }
+        blackHoleSky.update(camera);
+      }
+      blackHole?.update(blackHoleModel, camera, elapsedHours);
       if (frameLight) {
         for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
       }
-      if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
-      renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);
+      hdr.begin(canvas.width, canvas.height, starBounds ? star.emission : undefined);
+      renderer.setClearColor(background, 0);
       renderer.clear();
-      renderer.render(sky.scene, sky.camera);
+      renderer.render(blackHoleModel ? blackHoleSkyScene : sky.scene, sky.camera);
       renderer.clearDepth();
       renderer.render(scene, camera);
-      if (starBounds) bloom.present();
+      hdr.present();
     },
     dispose() {
       for (const body of bodies.values()) body.dispose();
@@ -336,8 +344,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement) {
       orbitMaterial.dispose();
       selectedOrbitMaterial.dispose();
       star.dispose();
-      blackHole.dispose();
-      bloom.dispose();
+      blackHole?.dispose();
+      blackHoleSky?.dispose();
+      canvas.removeEventListener('webglcontextrestored', restoreSky);
+      hdr.dispose();
       sky.dispose();
       renderer.dispose();
     },

@@ -20,6 +20,7 @@ const optics = /* glsl */ `
   uniform float solarAngularRadius;
   uniform float bodyRadius;
   uniform float exposure;
+  uniform float radianceScale;
   uniform float atmosphereRadius;
   uniform bool perspective;
   uniform vec3 scaleHeights;
@@ -146,7 +147,7 @@ const optics = /* glsl */ `
         vec3 direct = sunTransmission(point) * visibleSun * sunlight;
         result.light += transmission * direct * phaseWeighted;
         if (deckDepth > 0.0002) {
-          vec3 color = pow(texture2D(terrain, terrainUv(normalize(viewToBody * point))).rgb, vec3(2.2));
+          vec3 color = sRGBTransferEOTF(texture2D(terrain, terrainUv(normalize(viewToBody * point)))).rgb;
           float coverage = 1.0 - exp(-deckDepth);
           result.light += result.transmission * exp(-gasExtinction * 0.5) * coverage * color * (0.012 + direct);
         }
@@ -209,23 +210,11 @@ const optics = /* glsl */ `
     return result;
   }
 
-  vec3 displayColor(vec3 radiance) {
-    radiance *= exposure;
-    float peak = max(radiance.r, max(radiance.g, radiance.b));
-    // Compress overexposed highlights while keeping the spectral color ratios.
-    if (peak > 0.65) {
-      float mapped = 0.65 + 0.34 * (1.0 - exp(-(peak - 0.65) / 0.34));
-      radiance *= mapped / peak;
-    }
-    return mix(radiance * 12.92, 1.055 * pow(max(radiance, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
-      step(vec3(0.0031308), radiance));
-  }
 `;
 
 export const surfaceShader = /* glsl */ `
   ${optics}
   uniform bool rockyRelief;
-  uniform bool captureStellarCoverage;
   varying vec3 localPoint;
 
   vec3 surfaceNormal(vec3 point, float elevation) {
@@ -245,7 +234,7 @@ export const surfaceShader = /* glsl */ `
     ViewRay ray = viewRay();
     vec3 point = (viewPoint - centerInView) / bodyRadius;
     vec4 texel = texture2D(terrain, terrainUv(normalize(localPoint)));
-    vec3 albedo = pow(texel.rgb, vec3(2.2));
+    vec3 albedo = sRGBTransferEOTF(texel).rgb;
     float direct = max(0.0, dot(surfaceNormal(point, texel.a), sunDirection));
     float horizon = rockyRelief ? sunVisibility(normalize(point)) : 1.0;
     vec3 transmitted = atmosphereRadius > 1.0 && direct > 0.0 ? sunTransmission(point) : vec3(1.0);
@@ -254,7 +243,7 @@ export const surfaceShader = /* glsl */ `
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
-    gl_FragColor = vec4(displayColor(surface), captureStellarCoverage ? 0.0 : 1.0);
+    gl_FragColor = vec4(surface * exposure * radianceScale, 0.0);
   }
 `;
 
@@ -271,7 +260,7 @@ export const atmosphereShader = /* glsl */ `
       ? sqrt(opaqueDeckRadius * opaqueDeckRadius - ray.radialSquared)
       : -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
     AtmosphereSample atmosphere = traceAtmosphere(ray, back);
-    vec3 color = displayColor(atmosphere.light);
+    vec3 color = atmosphere.light * exposure * radianceScale;
     float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
     float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);
     // Add scattered light while attenuating the background only by optical extinction.

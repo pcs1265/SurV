@@ -163,11 +163,12 @@ export const orionSystem: StarSystem = {
 };
 
 export const systems: readonly StarSystem[] = [
-  orionSystem, ...Array.from({ length: 63 }, (_, index) => generateSystem(index + 1)),
+  orionSystem,
   {
     id: 'noctis', name: blackHole.name, code: 'BH-001', position: spiralPosition(17600, 3, .23, -280),
     blackHole, luminosity: 0, planets: [], architecture: '블랙홀',
   },
+  ...Array.from({ length: 63 }, (_, index) => generateSystem(index + 1)),
 ];
 
 export function distanceFromOrion(system: StarSystem) {

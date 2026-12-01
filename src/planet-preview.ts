@@ -2,6 +2,7 @@ import { createAtmosphereTexture, layerTextureHeight, layerTextureWidth, ordered
 import { createTexture } from './terrain';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
+import { linearToDisplay, srgbToLinear } from './hdr-color';
 
 const previews = new Map<string, string>();
 const size = 124;
@@ -61,7 +62,7 @@ export function generatedPlanetPreview(appearance: PlanetAppearance) {
         const normalX = x / surfaceRadius, normalY = y / surfaceRadius;
         const sample = textureSample(texture, textureWidth, textureHeight, 4, normalX, normalY, z);
         const shade = .028 + Math.max(0, solarElevation(normalX, normalY, z)) * .9;
-        for (let channel = 0; channel < 3; channel++) color[channel] = sample(channel) ** 2.2 * shade * alpha;
+        for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
       for (const { layer, radius, mask } of shells) {
@@ -86,8 +87,10 @@ export function generatedPlanetPreview(appearance: PlanetAppearance) {
       }
       if (alpha <= 0) continue;
       const pixel = (row * size + column) * 4;
+      for (let channel = 0; channel < 3; channel++) color[channel] /= alpha;
+      linearToDisplay(color);
       for (let channel = 0; channel < 3; channel++) {
-        image.data[pixel + channel] = 255 * Math.min(1, color[channel] ** (1 / 2.2) / alpha);
+        image.data[pixel + channel] = 255 * color[channel];
       }
       image.data[pixel + 3] = alpha * 255;
     }

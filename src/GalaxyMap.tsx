@@ -2,10 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import { distanceFromOrion, galaxyRadius, seededRandom, spiralPosition, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
+import { BlackHolePreview } from './BlackHolePreview';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { Vec3 } from './space-scene';
+import type { createGalaxyRenderer } from './galaxy-renderer';
+import { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera = { longitude: .24, latitude: Math.PI / 2 - .69, ...initialMapFraming };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
@@ -36,6 +39,10 @@ export function GalaxyMap({ active, selected, onSelect }: {
   onSelect: (system: StarSystem) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const hdrCanvas = useRef<HTMLCanvasElement>(null);
+  const renderer = useRef<ReturnType<typeof createGalaxyRenderer>>(null);
+  const fallback = useRef<ReturnType<typeof createGalaxyFallback>>(undefined);
+  const [hdrReady, setHdrReady] = useState(false);
   const field = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
@@ -50,7 +57,8 @@ export function GalaxyMap({ active, selected, onSelect }: {
   const orionDistance = distanceFromOrion(selected);
   const matching = systems.filter(system => {
     const central = system.blackHole ?? system.star;
-    return `${system.name} ${system.code} ${system.architecture} ${central.type}`.toLowerCase().includes(search);
+    return `${system.name} ${system.code} ${system.architecture} ${central.type} ${system.blackHole?.catalogName ?? ''}`
+      .toLowerCase().includes(search);
   });
 
   function clearPointers(element: HTMLElement) {
@@ -109,43 +117,40 @@ export function GalaxyMap({ active, selected, onSelect }: {
   }
 
   useEffect(() => {
-    const target = canvas.current;
-    if (!active || !target) return;
-    const context = target.getContext('2d');
-    if (!context) return;
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    const pixelWidth = Math.round(width * ratio), pixelHeight = Math.round(height * ratio);
-    if (target.width !== pixelWidth) target.width = pixelWidth;
-    if (target.height !== pixelHeight) target.height = pixelHeight;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.fillStyle = '#090c19';
-    context.fillRect(0, 0, width, height);
-    for (const point of backgroundStars) {
-      context.globalAlpha = point.opacity;
-      context.fillStyle = '#c1d2f2';
-      context.fillRect(point.x * width, point.y * height, point.size, point.size);
-    }
-    context.globalAlpha = 1;
+    const target = hdrCanvas.current;
+    if (!target) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    target.addEventListener('webglcontextlost', event => {
+      event.preventDefault();
+      setHdrReady(false);
+    }, { signal });
+    target.addEventListener('webglcontextrestored', () => setHdrReady(true), { signal });
+    void import('./galaxy-renderer').then(({ createGalaxyRenderer }) => {
+      if (signal.aborted) return;
+      renderer.current = createGalaxyRenderer(target, dust, backgroundStars);
+      setHdrReady(true);
+    }).catch(error => {
+      if (!signal.aborted) console.warn('Galaxy renderer is unavailable', error);
+    });
+    return () => {
+      controller.abort();
+      renderer.current?.dispose();
+      renderer.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
     const core = project([0, 0, 0]);
-    context.save();
-    context.translate(core.x, core.y);
-    context.scale(1, Math.max(.18, Math.abs(sinLatitude)));
-    const radius = 24000 * scale;
-    const glow = context.createRadialGradient(0, 0, 0, 0, 0, radius);
-    glow.addColorStop(0, '#dfb88152');
-    glow.addColorStop(.37, '#899ee22a');
-    glow.addColorStop(1, '#161d4300');
-    context.fillStyle = glow;
-    context.fillRect(-radius, -radius, 2 * radius, 2 * radius);
-    context.restore();
-    for (const point of dust) {
-      const p = project(point.position);
-      if (p.x < 0 || p.x > width || p.y < 0 || p.y > height) continue;
-      context.fillStyle = point.central ? '#ffe2b3' : point.tone < .76 ? '#8eaefa' : '#e7b5ff';
-      context.globalAlpha = (point.central ? .15 : .1) + point.tone * .42;
-      context.fillRect(p.x, p.y, point.size, point.size);
+    if (hdrReady && renderer.current) {
+      renderer.current.draw(width, height, scale, core.x, core.y, camera.longitude, camera.latitude);
+      return;
     }
-    context.globalAlpha = 1;
+    const target = canvas.current;
+    if (!target) return;
+    fallback.current ??= createGalaxyFallback(target, dust, backgroundStars);
+    fallback.current?.draw(width, height, scale, Math.max(.18, Math.abs(sinLatitude)), core, project);
   });
 
   function rotate(longitude: number, latitude: number) {
@@ -237,7 +242,8 @@ export function GalaxyMap({ active, selected, onSelect }: {
           onLostPointerCapture={event => {
             if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
           }}>
-          <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />
+          <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" hidden={hdrReady} />
+          <canvas ref={hdrCanvas} className="galaxy-canvas" aria-hidden="true" hidden={!hdrReady} />
           <div className="galaxy-markers">
             {systems.map(system => {
               const point = project(system.position);
@@ -248,7 +254,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
                   data-label-left={point.x > width - 85}
                   title={system.name} onClick={() => onSelect(system)}
                   style={{ left: point.x, top: point.y, '--star-color': spectralColor(system) } as CSSProperties}>
-                  {(system === selected || system.id === 'orion') && <span aria-hidden="true">{system.name}</span>}
+                  {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
                 </button>
               );
             })}
@@ -284,6 +290,7 @@ export function GalaxyMap({ active, selected, onSelect }: {
               <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name}{selected.blackHole ? '' : ' 항성계'}</h2>
             </div>
           </div>
+          {selected.blackHole && <BlackHolePreview className="black-hole-map-preview" />}
           <dl className="metrics" key={`metrics/${selected.id}`}>
             {selected.blackHole ? <div><dt>유형</dt><dd>{selected.blackHole.type}</dd></div> : (
               <>

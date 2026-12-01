@@ -1,0 +1,89 @@
+import { linearToDisplay } from './hdr-color';
+import type { Vec3 } from './space-scene';
+
+const background: Vec3 = [.0028, .0037, .011];
+const blue: Vec3 = [.26, .42, .83];
+const purple: Vec3 = [.67, .44, .88];
+const gold: Vec3 = [1, .74, .48];
+const distant: Vec3 = [.43, .54, .76];
+const displayLookup = Uint8ClampedArray.from({ length: 4096 }, (_, index) => {
+  const color = Array<number>(3).fill(index / 4095);
+  linearToDisplay(color);
+  return color[0] * 255;
+});
+
+export function createGalaxyFallback(
+  canvas: HTMLCanvasElement,
+  dust: readonly { position: Vec3; size: number; tone: number; central: boolean }[],
+  stars: readonly { x: number; y: number; size: number; opacity: number }[],
+) {
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  let radiance = new Float32Array();
+  let image: ImageData | undefined;
+  const display = [0, 0, 0];
+
+  return {
+    draw(
+      width: number, height: number, scale: number, flattening: number,
+      center: { x: number; y: number }, project: (point: Vec3) => { x: number; y: number },
+    ) {
+      const density = Math.min(1, Math.sqrt(350_000 / (width * height)));
+      const w = Math.max(1, Math.round(width * density)), h = Math.max(1, Math.round(height * density));
+      if (!image || image.width !== w || image.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        image = context.createImageData(w, h);
+        radiance = new Float32Array(w * h * 3);
+      }
+      const radius = Math.max(1, 24000 * scale * density);
+      const coreX = center.x * density, coreY = center.y * density;
+      for (let y = 0; y < h; y++) {
+        const dy = ((y - coreY) / (radius * flattening)) ** 2;
+        for (let x = 0; x < w; x++) {
+          const radiusSquared = ((x - coreX) / radius) ** 2 + dy;
+          const haze = radiusSquared < 3 ? Math.exp(-radiusSquared * 3.8) : 0;
+          const core = radiusSquared < 3 ? Math.exp(-Math.sqrt(radiusSquared) * 5.9) : 0;
+          const index = (y * w + x) * 3;
+          radiance[index] = background[0] + haze * .018 + core * .135;
+          radiance[index + 1] = background[1] + haze * .025 + core * .075;
+          radiance[index + 2] = background[2] + haze * .058 + core * .032;
+        }
+      }
+
+      function splat(x: number, y: number, size: number, color: Vec3, light: number) {
+        x *= density;
+        y *= density;
+        const radius = Math.max(.7, (size + .75) * density / 2);
+        for (let row = Math.max(0, Math.floor(y - radius)); row <= Math.min(h - 1, Math.ceil(y + radius)); row++) {
+          for (let column = Math.max(0, Math.floor(x - radius)); column <= Math.min(w - 1, Math.ceil(x + radius)); column++) {
+            const weight = Math.max(0, 1 - ((row - y) ** 2 + (column - x) ** 2) / (radius * radius));
+            const index = (row * w + column) * 3;
+            for (let channel = 0; channel < 3; channel++) radiance[index + channel] += weight * light * color[channel];
+          }
+        }
+      }
+      for (const star of stars) splat(star.x * width, star.y * height, star.size, distant, star.opacity * .78);
+      for (const star of dust) {
+        const { x, y } = project(star.position);
+        const color = star.central ? gold : star.tone < .76 ? blue : purple;
+        const light = star.central ? .13 + star.tone * .56 + 1.9 * Math.max(0, (star.tone - .975) / .025)
+          : .10 + star.tone * .39;
+        splat(x, y, star.size, color, light);
+      }
+
+      for (let source = 0, pixel = 0; source < radiance.length; source += 3, pixel += 4) {
+        const peak = Math.max(radiance[source], radiance[source + 1], radiance[source + 2]);
+        if (peak > .65) {
+          for (let channel = 0; channel < 3; channel++) display[channel] = radiance[source + channel];
+          linearToDisplay(display);
+          for (let channel = 0; channel < 3; channel++) image.data[pixel + channel] = display[channel] * 255;
+        } else {
+          for (let channel = 0; channel < 3; channel++) image.data[pixel + channel] = displayLookup[Math.round(radiance[source + channel] * 4095)];
+        }
+        image.data[pixel + 3] = 255;
+      }
+      context.putImageData(image, 0, 0);
+    },
+  };
+}

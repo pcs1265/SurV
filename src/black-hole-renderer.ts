@@ -1,7 +1,9 @@
 import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from 'three';
+import { sampleBlackHoleSky, type createBlackHoleSky } from './black-hole-sky';
+import { criticalImpact, diskInnerRadius } from './black-hole';
 import type { SceneBlackHole } from './space-scene';
 
-export function createBlackHoleRenderer(scene: Scene) {
+export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number }) {
   const geometry = new PlaneGeometry(2, 2);
   const uniforms = {
     centerInView: { value: new Vector3() },
@@ -11,10 +13,12 @@ export function createBlackHoleRenderer(scene: Scene) {
     diskOuterRadius: { value: 11 },
     perspective: { value: true },
     diskPhase: { value: 0 },
+    skyMap: { value: sky.texture },
+    viewToSky: { value: sky.viewToSky },
+    radianceScale,
   };
   const material = new ShaderMaterial({
     uniforms,
-    transparent: true,
     depthWrite: false,
     vertexShader: /* glsl */ `
       uniform float horizonRadius;
@@ -27,35 +31,50 @@ export function createBlackHoleRenderer(scene: Scene) {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${sampleBlackHoleSky}
       uniform vec3 centerInView;
       uniform vec3 diskNormal;
       uniform vec3 diskAxis;
       uniform float diskOuterRadius;
       uniform bool perspective;
       uniform float diskPhase;
+      uniform mat3 viewToSky;
+      uniform float radianceScale;
       varying vec3 pixelInView;
+      const vec3 shadow = vec3(0.00004, 0.00006, 0.00012);
+      const float criticalImpact = ${criticalImpact};
+      const float innerRadius = ${diskInnerRadius.toFixed(1)};
 
       float radialAcceleration(float u) {
         // Schwarzschild null geodesic in the ray's orbital plane, with u = R_s / r.
         return 1.5 * u * u - u;
       }
 
+      float diskNoise(vec2 p) {
+        vec2 cell = floor(p);
+        vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+        vec4 hash = fract(sin(vec4(dot(cell, vec2(27.1, 53.7))) + vec4(0.0, 27.1, 53.7, 80.8)) * 43758.55);
+        return mix(mix(hash.x, hash.y, f.x), mix(hash.z, hash.w, f.x), f.y);
+      }
+
       vec4 diskColor(vec3 radial, float radius, vec3 ray) {
         float azimuth = atan(dot(radial, cross(diskNormal, diskAxis)), dot(radial, diskAxis));
-        float swirl = azimuth - diskPhase + 1.9 * log(radius);
-        float bands = 0.63 + 0.16 * sin(19.0 * log(radius) + 4.0 * sin(swirl * 3.0))
-          + 0.10 * sin(61.0 * log(radius) - 5.0 * swirl)
-          + 0.08 * sin(16.0 * swirl + radius * 3.1);
+        float logR = log(radius);
+        float swirl = azimuth - diskPhase * pow(4.0 / radius, 1.5) + 2.7 * logR;
+        // Periodic azimuthal coordinates avoid a seam and stretch turbulence along the flow.
+        vec2 circle = vec2(cos(swirl), sin(swirl));
+        float flow = diskNoise(vec2(18.0 * logR, 0.0) + circle * 2.2);
+        float filaments = diskNoise(vec2(82.0 * logR + 2.1 * flow, 0.0) + circle * 7.0);
+        float turbulence = 0.32 + 0.55 * flow + 0.27 * filaments;
         vec3 orbitDirection = normalize(cross(diskNormal, radial));
         float speed = inversesqrt(2.0 * (radius - 1.0));
         float shift = sqrt((1.0 - 1.0 / radius) * (1.0 - speed * speed))
           / (1.0 + speed * dot(orbitDirection, ray));
-        float heat = pow(3.0 / radius, 1.3);
-        float glow = pow(shift, 3.0) * bands * (0.5 + 3.4 * heat);
-        vec3 tint = mix(vec3(1.0, 0.20, 0.035), vec3(1.0, 0.80, 0.46), heat);
-        vec3 color = pow(1.0 - exp(-glow * tint), vec3(1.0 / 2.2));
-        return vec4(color, (1.0 - smoothstep(diskOuterRadius - 2.0, diskOuterRadius, radius))
-          * smoothstep(3.0, 3.16, radius));
+        float heat = pow(innerRadius / radius, 1.35);
+        float glow = pow(shift, 3.0) * turbulence * (0.15 + 3.7 * heat);
+        vec3 tint = mix(vec3(1.0, 0.15, 0.025), vec3(1.0, 0.86, 0.64), clamp(heat * shift, 0.0, 1.0));
+        return vec4(glow * tint, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
+          * smoothstep(innerRadius, innerRadius + 0.24, radius));
       }
 
       void main() {
@@ -67,33 +86,39 @@ export function createBlackHoleRenderer(scene: Scene) {
         vec3 tangent = ray - radial * radialSpeed;
         float angularSpeed = length(tangent);
         if (angularSpeed < 0.00001) {
-          gl_FragColor = vec4(0.001, 0.001, 0.003, 1.0);
+          gl_FragColor = vec4(shadow * radianceScale, 0.0);
           return;
         }
         tangent /= angularSpeed;
         float u = 1.0 / distance;
         float velocity = -radialSpeed * u * sqrt(max(0.0, 1.0 - u)) / angularSpeed;
         float impact = distance * angularSpeed / sqrt(max(0.01, 1.0 - u));
-        if (impact > diskOuterRadius + 2.0) discard;
+        // Away from the disk the weak-field expansion avoids tracing unobstructed rays.
+        float weakFieldWeight = smoothstep(diskOuterRadius + 2.0, diskOuterRadius + 8.0, impact);
+        float inverseImpact = 1.0 / impact;
+        float deflection = (1.0 - radialSpeed) * inverseImpact * (1.0 + 1.47262 * inverseImpact);
+        float weakExitAngle = atan(angularSpeed, radialSpeed) + deflection;
+        vec3 weakExit = radial * cos(weakExitAngle) + tangent * sin(weakExitAngle);
+        if (weakFieldWeight >= 1.0) {
+          gl_FragColor = vec4(skyLight(viewToSky * weakExit) * radianceScale, 0.0);
+          return;
+        }
 
         // The ray crosses the disk plane at intervals of pi in its orbital plane.
-        float crossing = mod(atan(-dot(radial, diskNormal), dot(tangent, diskNormal)), 3.14159265);
+        vec2 plane = vec2(dot(tangent, diskNormal), -dot(radial, diskNormal));
+        float crossing = dot(plane, plane) < 1.0e-10 ? 20.0 : mod(atan(plane.y, plane.x), pi);
         vec4 emission = vec4(0.0);
-        const float stepSize = 0.036;
-        for (int step = 0; step < 190; step++) {
-          float angle = float(step) * stepSize;
-          if (u >= 1.0) {
-            emission.rgb += (1.0 - emission.a) * vec3(0.001, 0.001, 0.003);
-            emission.a = 1.0;
-            break;
-          }
-          if (u <= 0.0) break;
+        vec3 background = shadow;
+        float angle = 0.0;
+        // Use smaller steps around the unstable photon orbit to resolve the far side of the disk.
+        float stepSize = mix(0.024, 0.071, smoothstep(0.15, 2.1, abs(impact - criticalImpact)));
+        for (int step = 0; step < 328; step++) {
           // Velocity Verlet integration keeps the turning point continuous.
           float halfVelocity = velocity + 0.5 * stepSize * radialAcceleration(u);
           float nextU = u + stepSize * halfVelocity;
           if (angle <= crossing && crossing < angle + stepSize) {
             float diskU = mix(u, nextU, (crossing - angle) / stepSize);
-            if (diskU > 1.0 / diskOuterRadius && diskU < 1.0 / 3.0) {
+            if (diskU > 1.0 / diskOuterRadius && diskU < 1.0 / innerRadius) {
               vec3 hit = radial * cos(crossing) + tangent * sin(crossing);
               vec3 along = -radial * sin(crossing) + tangent * cos(crossing);
               vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * halfVelocity);
@@ -101,13 +126,20 @@ export function createBlackHoleRenderer(scene: Scene) {
               emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
               if (emission.a >= 0.999) break;
             }
-            crossing += 3.14159265;
+            crossing += pi;
           }
+          if (nextU >= 1.0) break;
+          if (nextU <= 0.0) {
+            float exitAngle = angle + stepSize * u / (u - nextU);
+            vec3 escaped = radial * cos(exitAngle) + tangent * sin(exitAngle);
+            background = skyLight(viewToSky * normalize(mix(escaped, weakExit, weakFieldWeight)));
+            break;
+          }
+          angle += stepSize;
           velocity = halfVelocity + 0.5 * stepSize * radialAcceleration(nextU);
           u = nextU;
         }
-        if (emission.a <= 0.0) discard;
-        gl_FragColor = vec4(emission.rgb / emission.a, emission.a);
+        gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
       }
     `,
   });
@@ -115,6 +147,7 @@ export function createBlackHoleRenderer(scene: Scene) {
   disk.visible = false;
   scene.add(disk);
   const offset = new Vector3();
+  const corner = new Vector3();
 
   return {
     update(blackHole: SceneBlackHole | undefined, camera: Camera, elapsedHours: number) {
@@ -123,11 +156,18 @@ export function createBlackHoleRenderer(scene: Scene) {
       const { position, horizonRadius, diskOuterRadius } = blackHole;
       disk.position.set(...position);
       const distance = offset.subVectors(disk.position, camera.position).length();
-      const extent = (diskOuterRadius + 2) * horizonRadius;
       const center = uniforms.centerInView.value.copy(disk.position).applyMatrix4(camera.matrixWorldInverse);
-      if (distance <= extent || center.z >= 0) return;
+      if (distance <= horizonRadius || center.z >= 0) return;
       disk.visible = true;
-      disk.scale.setScalar(extent * distance / Math.sqrt(distance * distance - extent * extent));
+      // Cover the whole projected background, including off-axis projection offsets.
+      let width = 0, height = 0;
+      for (const edge of [-1, 1]) {
+        corner.set(edge, edge, 0).applyMatrix4(camera.projectionMatrixInverse);
+        if (camera instanceof PerspectiveCamera) corner.multiplyScalar(center.z / corner.z);
+        width = Math.max(width, Math.abs(center.x - corner.x));
+        height = Math.max(height, Math.abs(center.y - corner.y));
+      }
+      disk.scale.set(width * 1.001, height * 1.001, 1);
       disk.quaternion.copy(camera.quaternion);
       uniforms.horizonRadius.value = horizonRadius;
       center.divideScalar(horizonRadius);
@@ -135,7 +175,7 @@ export function createBlackHoleRenderer(scene: Scene) {
       uniforms.diskAxis.value.set(1, 0, 0).transformDirection(camera.matrixWorldInverse);
       uniforms.diskOuterRadius.value = diskOuterRadius;
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
-      uniforms.diskPhase.value = elapsedHours * 0.65 % (2 * Math.PI);
+      uniforms.diskPhase.value = elapsedHours * 0.85;
     },
     dispose() {
       disk.removeFromParent();

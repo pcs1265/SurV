@@ -5,7 +5,7 @@ import { createSpinTransform } from './render-rotation';
 const skyDistance = 40;
 const diskOverscan = 2;
 
-export function createEmissiveStar(world: Scene, sky: Scene) {
+export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { value: number }) {
   const geometry = new PlaneGeometry(2, 2);
   const emission = new Vector3();
   const diskToStar = new Matrix3();
@@ -14,7 +14,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
   const matrix = new Matrix4();
   const material = new ShaderMaterial({
     uniforms: {
-      emission: { value: emission }, diskToStar: { value: diskToStar },
+      emission: { value: emission }, diskToStar: { value: diskToStar }, radianceScale,
       limbDarkening: { value: .45 }, surfaceContrast: { value: 0 },
     },
     vertexShader: /* glsl */ `
@@ -26,6 +26,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 emission;
+      uniform float radianceScale;
       uniform mat3 diskToStar;
       uniform float limbDarkening;
       uniform float surfaceContrast;
@@ -88,8 +89,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
           textureContrast = (granulation(granulePoint) + 0.72 * broadVariation) * surfaceContrast * detail;
         }
         float brightness = (1.0 - limbDarkening * (1.0 - cosine)) * (1.0 + textureContrast);
-        vec3 surface = pow(1.0 - exp(-emission * brightness * 0.24), vec3(1.0 / 2.2));
-        gl_FragColor = vec4(surface, disk);
+        gl_FragColor = vec4(emission * brightness * radianceScale, disk);
       }
     `,
     transparent: true,
@@ -134,7 +134,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 1.9 * Math.log1p(exposure * light.irradiance / (light.radius * light.radius));
+      const radiance = 0.24 * exposure * light.irradiance / (light.radius * light.radius);
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;

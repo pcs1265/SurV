@@ -5,7 +5,7 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
-import { createBlackHoleScene } from './black-hole';
+import { createBlackHoleScene, diskInclinations } from './black-hole';
 import {
   createCameraTransfer, createDirectApproach, createMapReturn,
   directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
@@ -39,6 +39,11 @@ export type ObservationView =
   | { kind: 'map' }
   | { kind: 'central' }
   | { kind: 'planet'; planet: Planet };
+
+export interface BlackHolePose {
+  inclination: number;
+  distanceKm: number;
+}
 
 interface ObservationTarget {
   id: string;
@@ -79,6 +84,7 @@ export function mountViewport(
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
   onFlightChange: (view: ObservationView | null) => void,
+  onBlackHolePose: (pose: BlackHolePose) => void,
 ) {
   const stage = input.parentElement!;
   const renderer = createSpaceRenderer(canvas);
@@ -101,7 +107,7 @@ export function mountViewport(
   }));
   const centralTarget: ObservationTarget = {
     id: centerBody.id, name: centerBody.name,
-    radius: 'radius' in centralScene ? centralScene.radius : centralScene.horizonRadius * (centralScene.diskOuterRadius + 2),
+    radius: 'radius' in centralScene ? centralScene.radius : centralScene.horizonRadius * centralScene.diskOuterRadius,
     // The close-up exposure preserves the photosphere's brightness variations.
     exposure: star ? .00008 * stellarLuminosity / system.luminosity * (star.radiusSolar / orionStar.radiusSolar) ** 2 : 1,
     positionAt: () => systemCenter,
@@ -112,7 +118,8 @@ export function mountViewport(
   const planetGoal = { ...planetCamera };
   const mapCamera = { ...defaultMapView };
   const mapGoal = { ...mapCamera };
-  const defaultCentralView = blackHole ? { ...defaultOrbitView, latitude: -.23 } : defaultOrbitView;
+  const defaultCentralView = blackHole
+    ? { ...defaultOrbitView, latitude: (diskInclinations.oblique - 90) * Math.PI / 180 } : defaultOrbitView;
   const centralCamera = { ...defaultCentralView };
   const centralGoal = { ...centralCamera };
   let camera = planetCamera;
@@ -147,6 +154,7 @@ export function mountViewport(
   let overviewDistance = systemRadius * 10;
   let layout = { width: 1, height: 1, left: 0, top: 0, stageWidth: 1, stageHeight: 1 };
   let lastMarkers: SkyMarker[] | undefined;
+  let lastBlackHolePose: BlackHolePose | undefined;
   let mapOpacity = 0;
   let lastProjection = initialMapFraming;
 
@@ -387,12 +395,23 @@ export function mountViewport(
     const fov = 2 * Math.atan(Math.tan(verticalFov * Math.PI / 360) / projection.zoom) * 180 / Math.PI;
     renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
     renderer.draw({ projection: 'perspective', verticalFov: fov, center: screenCenter, ...pose }, elapsedHours);
+    if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours), focalLength * projection.zoom);
     if (playing || nextView || camera.longitude !== goal.longitude || camera.roll !== goal.roll
       || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom
       || camera.panX !== goal.panX || camera.panY !== goal.panY) invalidate();
     else previousFrame = undefined;
+  }
+
+  function updateBlackHolePose(position: Vec3) {
+    const inclination = Math.round(90 - Math.abs(camera.latitude) * 180 / Math.PI);
+    const distanceKm = Math.round(Math.hypot(
+      position[0] - systemCenter[0], position[1] - systemCenter[1], position[2] - systemCenter[2],
+    ) * earthRadiusKm);
+    if (lastBlackHolePose?.inclination === inclination && lastBlackHolePose.distanceKm === distanceKm) return;
+    lastBlackHolePose = { inclination, distanceKm };
+    onBlackHolePose(lastBlackHolePose);
   }
 
   function projectToStage(position: Vec3) {
@@ -595,6 +614,7 @@ export function mountViewport(
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    lastBlackHolePose = undefined;
     invalidate();
   }, { signal });
   document.addEventListener('visibilitychange', () => {
@@ -663,6 +683,14 @@ export function mountViewport(
       if (nextView) return;
       if (isMap()) applyMap(transformMap(mapCamera, Math.exp(amount * 1.8)));
       else updateZoom(zoomBy(goal.zoom, amount));
+    },
+    setDiskInclination(inclination: number) {
+      if (!compactObject || currentView?.view.kind !== 'central' || nextView) return;
+      clearPointers();
+      const latitude = (90 - inclination) * Math.PI / 180;
+      goal.latitude = (goal.latitude > 0 ? 1 : -1) * Math.min(latitude, orbitLatitudeLimit);
+      goal.roll = nearestAngle(camera.roll, 0);
+      invalidate();
     },
     reset,
     dispose() {
