@@ -294,8 +294,19 @@ export function App() {
           )}
         </nav>
         <div className="header-tools">
-          <a href={`${import.meta.env.BASE_URL}assets/gaia-sky-credit.html`} className="data-credit" target="_blank" rel="noopener"
-            aria-label="Gaia EDR3 관측 자료 및 라이선스" title="Gaia EDR3 관측 자료 및 라이선스">Gaia EDR3</a>
+          <details className="sky-credit">
+            <summary className="data-credit" aria-label="Gaia EDR3 관측 자료 및 라이선스">Gaia EDR3</summary>
+            <div className="sky-credit-panel">
+              <p>ESA/Gaia/DPAC · A. Moitinho</p>
+              <p>4K 전천 가시광 지도를 WebP로 압축해 오리온 기준 시야에 투영했습니다. 다른 위치는 관측 지도를 참고한 3D 재구성입니다.</p>
+              <p>
+                <a href="https://sci.esa.int/web/gaia/-/the-colour-of-the-sky-from-gaia-s-early-data-release-3-equirectangular-projection"
+                  target="_blank" rel="noopener">ESA 관측 자료</a>
+                {' · '}
+                <a href="https://creativecommons.org/licenses/by-sa/3.0/igo/" target="_blank" rel="noopener">CC BY-SA 3.0 IGO</a>
+              </p>
+            </div>
+          </details>
           <FullscreenButton />
         </div>
       </header>
