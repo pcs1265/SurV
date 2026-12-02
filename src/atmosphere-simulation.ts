@@ -1,6 +1,6 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
-import { seaLevels, surfaceScales } from './terrain';
-import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
+import { oceanElevation } from './terrain';
+import { hash, mix, noise, TAU } from './spherical-noise';
 import { auroraBandOffsets, auroraLatitudeRange } from './aurora-profile';
 
 export const auroraCurtainCount = auroraBandOffsets.length;
@@ -50,8 +50,8 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
       wind[index * 2] = prevailing * (.8 + .64 * Math.cos(latitude * 5)) + (flow - .5) * 1.3 + (eddy - .5) * .24;
       wind[index * 2 + 1] = ((flow - .5) * 1.6 + (convergence - .5) * .34) * horizontal;
       if (planet.terrain === 'ocean') {
-        const relief = fractalNoise(x, y, z, planet.seed, surfaceScales[variant]);
-        const sea = clamp((seaLevels[variant] - relief) * 32 + .5);
+        const elevation = oceanElevation(x, y, z, planet.seed, variant);
+        const sea = clamp(.5 - elevation * 32);
         moistureSource[index] = (.14 * sea - .06) * horizontal;
       }
       warmth[index] = 2 * horizontal - 1;

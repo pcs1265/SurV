@@ -5,8 +5,8 @@ import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
 export const textureWidth = 2048;
 export const textureHeight = 1024;
-export const surfaceScales = [4.1, 2.8, 5.4, 6.7] as const;
-export const seaLevels = [.455, .39, .54, .49] as const;
+const surfaceScales = [4.1, 2.8, 5.4, 6.7] as const;
+const seaLevels = [.52, .43, .52, .49] as const;
 
 const palettes = {
   ocean: [
@@ -67,6 +67,51 @@ function paintPixel(buffer: Uint8Array, offset: number, low: number[], high: num
   }
 }
 
+function smoothstep(min: number, max: number, value: number) {
+  const t = clamp((value - min) / (max - min), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+export function oceanElevation(x: number, y: number, z: number, seed: number, variant: NonNullable<PlanetAppearance['surfaceVariant']>) {
+  const wx = x + .42 * (noise(x * 3.1, y * 3.1, z * 3.1, seed + 71) - .5);
+  const wy = y + .42 * (noise(x * 3.1 + 7, y * 3.1, z * 3.1, seed + 109) - .5);
+  const wz = z + .42 * (noise(x * 3.1, y * 3.1, z * 3.1 - 7, seed + 151) - .5);
+  // Sample on the sphere so the coastline wraps continuously across the map seam.
+  const continent = fractalNoise(wx, wy, wz, seed, surfaceScales[variant] * .72);
+  const coastDetail = noise(wx * 28, wy * 28, wz * 28, seed + 193) - .5;
+  return continent + .045 * coastDetail - seaLevels[variant];
+}
+
+function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z: number, elevation: number,
+  seed: number, palette: typeof palettes.ocean[number], grain: number) {
+  const latitude = Math.abs(y);
+  const climate = fractalNoise(x, y, z, seed + 227, 5.6);
+  const coast = smoothstep(-.004, .004, elevation);
+  const shelf = smoothstep(-.045, 0, elevation);
+  const shallow = .17 * smoothstep(-.19, -.02, elevation) + shelf * (.16 + .33 * climate);
+  const cold = latitude + .33 * (climate - .5);
+  const seaIce = smoothstep(.94, 1.02, cold);
+
+  // Restrict ridges to elevated regions and vary vegetation independently of height.
+  const fold = 1 - Math.abs(2 * noise(x * 19, y * 19, z * 19, seed + 263) - 1);
+  const mountains = smoothstep(.035, .20, elevation) * fold ** 3;
+  const dryness = 1 - smoothstep(.29, .61, climate - .11 * Math.sin(latitude * Math.PI));
+  const rock = clamp(.07 + .58 * dryness + .60 * mountains + .12 * grain, 0, 1);
+  const polarSnow = smoothstep(.82, 1.00, cold);
+  const mountainSnow = smoothstep(.12, .25, elevation) * smoothstep(.67, .95, cold + .17 * fold);
+  const snow = mix(polarSnow, 1, mountainSnow);
+
+  for (let channel = 0; channel < 3; channel++) {
+    const water = mix(palette.deep[channel], palette.shallow[channel], shallow);
+    const land = mix(palette.grass[channel], palette.stone[channel], rock) * (1.04 - .19 * mountains + .09 * grain);
+    texture[offset + channel] = Math.round(mix(
+      mix(water, palette.snow[channel], seaIce),
+      mix(land, palette.snow[channel], snow),
+      coast,
+    ));
+  }
+}
+
 export function createTexture(planet: PlanetAppearance, width = textureWidth, height = textureHeight) {
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
@@ -77,7 +122,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
   const terrainScale = surfaceScales[surfaceVariant];
   const craters = planet.terrain === 'rock' ? impactCraters(seed) : [];
   const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
-  const coast = seaLevels[surfaceVariant];
+  const ocean = planet.terrain === 'ocean';
   const bandScale = [1, .54, .77, 1.32][surfaceVariant];
   const detailWeight = clamp((width - 192) / 384, 0, 1);
   const fineWeight = clamp((width - 768) / 768, 0, 1);
@@ -93,22 +138,17 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
       const x = radius * longitude.cos;
       const z = radius * longitude.sin;
       const offset = (row * width + column) * 4;
-      const relief = fractalNoise(x, y, z, seed, terrainScale);
+      const relief = ocean
+        ? oceanElevation(x, y, z, seed, surfaceVariant)
+        : fractalNoise(x, y, z, seed, terrainScale);
       const grain = (detailWeight > 0 ? detailWeight * (noise(x * 113, y * 113, z * 113, seed + 8) - .5) : 0)
         + (fineWeight > 0 ? fineWeight * .35 * (noise(x * 235, y * 235, z * 235, seed + 83) - .5) : 0);
-      const clouds = planet.terrain === 'ocean' ? 0 : fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
+      const clouds = ocean ? 0 : fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
 
       switch (planet.terrain) {
-        case 'ocean': {
-          const palette = palettes.ocean[surfaceVariant];
-          const land = relief > coast;
-          const frost = clamp((Math.abs(y) + relief * .21 - .88) * 8, 0, 1);
-          const low = land ? palette.grass : palette.deep;
-          const high = land ? palette.stone : palette.shallow;
-          const weight = land ? clamp((relief - coast - .015) * 4.4 + .08 + grain * .23, 0, 1) : clamp((relief - coast + .135) * 5.8, 0, .76);
-          paintPixel(texture, offset, low, high, weight, palette.snow, frost);
+        case 'ocean':
+          paintOcean(texture, offset, x, y, z, relief, seed, palettes.ocean[surfaceVariant], grain);
           break;
-        }
         case 'desert': {
           const palette = palettes.desert[surfaceVariant];
           const dunePhase = y * 37 + relief * 27 + x * 4;
