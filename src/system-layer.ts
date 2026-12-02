@@ -337,6 +337,19 @@ export function createSystemLayer(
     invalidate();
   }
 
+  function prioritizePlanetTexture(id: string) {
+    const key = bodyTextures.get(id);
+    const entry = key === undefined ? undefined : textures.get(key);
+    if (!entry || entry.ready || upgrading === key || workerUnavailable) return;
+    if (upgrading) {
+      // Let the destination use the worker instead of waiting for an incidental planet.
+      worker?.terminate();
+      worker = undefined;
+      upgrading = undefined;
+    }
+    startTextureUpgrade(entry.request, false);
+  }
+
   function upgradeVisibleTexture(camera: OrthographicCamera | PerspectiveCamera) {
     if (upgrading) return;
     let request: PlanetTextureRequest | undefined;
@@ -355,8 +368,10 @@ export function createSystemLayer(
       request = entry.request;
       largestRadius = screenRadius;
     }
-    if (!request) return;
+    if (request) startTextureUpgrade(request, true);
+  }
 
+  function startTextureUpgrade(request: PlanetTextureRequest, allowFallback: boolean) {
     if (!workerUnavailable && !worker) {
       try {
         worker = new Worker(new URL('./planet-texture-worker.ts', import.meta.url), { type: 'module' });
@@ -367,12 +382,15 @@ export function createSystemLayer(
         disableWorker();
       }
     }
-    upgrading = request.key;
     if (worker) {
+      upgrading = request.key;
       worker.postMessage(request);
       return;
     }
+    // Keep synchronous fallback generation off the selection path.
+    if (!allowFallback) return;
     const { key, appearance } = request;
+    upgrading = key;
     fallbackTimer = window.setTimeout(() => {
       finishTextureUpgrade({ key, texture: createGlobeTexture(appearance, textureWidth / 2) });
     }, 0);
@@ -419,6 +437,7 @@ export function createSystemLayer(
   }
 
   return {
+    prioritizePlanetTexture,
     setScene(world: SpaceScene) {
       light = world.light;
       blackHoleModel = world.blackHole;

@@ -307,6 +307,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       prepareSystemShaders();
     },
     setPlanetPosition: systemLayer.setPlanetPosition,
+    prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
     showOrbits: systemLayer.showOrbits,
     project: systemLayer.project,
     requestSystemUpdate(update: FrameRequestCallback) {

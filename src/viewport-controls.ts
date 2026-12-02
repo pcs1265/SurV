@@ -748,6 +748,7 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
+      if (view.kind === 'planet') renderer.prioritizePlanetTexture(body.id);
       clearMapTarget();
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       let approach: RequestedView['approach'];
