@@ -61,13 +61,13 @@ export const galacticMedium = /* glsl */ `
     return vec4(oldStars, young, dust);
   }
 
-  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance, int steps) {
+  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
+    const int steps = 6;
     vec2 span = galaxyInterval(observer, ray, distance);
     float segment = (span.y - span.x) / float(steps);
     float dust = 0.0;
     if (segment > 0.0) {
-      for (int i = 0; i < 6; i++) {
-        if (i >= steps) break;
+      for (int i = 0; i < steps; i++) {
         vec3 point = observer + ray * (span.x + (float(i) + 0.5) * segment);
         dust += galaxyDensity(point).a;
       }
@@ -75,14 +75,14 @@ export const galacticMedium = /* glsl */ `
     return exp(-dustExtinction * (dust * segment * inverseReferenceLength));
   }
 
-  vec3 galaxyRadiance(vec3 observer, vec3 ray, int steps) {
+  vec3 galaxyRadiance(vec3 observer, vec3 ray) {
+    const int steps = 12;
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     float stepLength = (span.y - span.x) / float(steps);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (stepLength > 0.0) {
-      for (int i = 0; i < 12; i++) {
-        if (i >= steps) break;
+      for (int i = 0; i < steps; i++) {
         vec3 point = observer + ray * (span.x + (float(i) + 0.5) * stepLength);
         vec4 density = galaxyDensity(point);
         vec3 opticalDepth = dustExtinction * (density.a * stepLength * inverseReferenceLength);
