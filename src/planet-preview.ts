@@ -69,7 +69,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const layerTextureWidth = size, layerTextureHeight = size / 2;
   const texture = createTexture(appearance, textureWidth, textureHeight);
   const gasGiant = appearance.terrain === 'gas';
-  const masks = createAtmosphereTexture(layers, appearance.seed, layerTextureWidth, layerTextureHeight);
+  const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
     const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);

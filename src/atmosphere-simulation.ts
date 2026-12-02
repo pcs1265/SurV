@@ -29,6 +29,7 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
   let water = new Float32Array(count), nextWater = new Float32Array(count);
   const moistureSource = new Float32Array(count);
   let warmth = new Float32Array(count), nextWarmth = new Float32Array(count);
+  const ocean = planet.terrain === 'ocean';
   const variant = planet.surfaceVariant ?? 0;
   const prevailing = hash(1, 0, 0, seed) > .5 ? 1 : -1;
 
@@ -50,15 +51,31 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
       frontCos[index] = horizontal * Math.cos(phase);
       wind[index * 2] = prevailing * (.8 + .64 * Math.cos(latitude * 5)) + (flow - .5) * 1.3 + (eddy - .5) * .24;
       wind[index * 2 + 1] = ((flow - .5) * 1.6 + (convergence - .5) * .34) * horizontal;
-      if (planet.terrain === 'ocean') {
+      if (ocean) {
+        // Break the tropical convergence zone and midlatitude fronts into curved, intermittent bands.
+        const bend = (flow - .5) * .49 + (eddy - .5) * .062;
+        const frontLatitude = latitude + bend * horizontal;
+        const tropics = Math.exp(-((frontLatitude / .074) ** 2));
+        const stormTrack = Math.exp(-(((Math.abs(frontLatitude) - .78) / .095) ** 2));
+        const band = Math.max(.88 * tropics, stormTrack);
+        const breaks = noise(x * 12, y * 5, z * 12, seed + 5);
+        const continuity = clamp((breaks - .23) / .54);
+        const cells = noise(x * 46, y * 67, z * 46, seed + 6);
+        uplift[index] = clamp(.14 + band * (.08 + .73 * continuity ** 2) + .26 * eddy + .21 * turbulence + .26 * cells);
+        frontSin[index] *= .30;
+        frontCos[index] *= .30;
+        wind[index * 2] = prevailing * (.15 - .46 * Math.cos(latitude * 4)) + (flow - .5) * .38;
+        wind[index * 2 + 1] *= .30;
         const elevation = oceanElevation(x, y, z, planet.seed, variant);
         const sea = clamp(.5 - elevation * 32);
-        moistureSource[index] = (.14 * sea - .06) * horizontal;
+        moistureSource[index] = (.042 * sea - .023) * horizontal;
       }
       warmth[index] = 2 * horizontal - 1;
       vapor[index] = .41 + .28 * layer.coverage + (uplift[index] - .5) * .32;
     }
   }
+
+  const visibleCondensate = ocean ? .024 : .012;
 
   return {
     step(tick) {
@@ -104,7 +121,7 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
     write(data, offset, blend) {
       for (let index = 0; index < count; index++) {
         const condensate = mix(nextWater[index], water[index], blend);
-        data[offset + index * 4] = Math.round(255 * (1 - Math.exp(-8 * Math.max(0, condensate - .012))));
+        data[offset + index * 4] = Math.round(255 * (1 - Math.exp(-8 * Math.max(0, condensate - visibleCondensate))));
         data[offset + index * 4 + 1] = Math.round(255 * clamp(2.6 * condensate + .48 * uplift[index]));
       }
     },
@@ -206,6 +223,14 @@ export function initialAuroraState(seed: number, hydrogen: boolean) {
   const data = new Uint8Array(weatherWidth * 2 * auroraCurtainCount * 4);
   for (let tick = 1 - historySteps; tick <= 0; tick++) model.step(tick);
   model.write(data, 0, 1);
+  return data;
+}
+
+export function initialCloudState(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance) {
+  const model = cloudSimulation(layer, seed, planet);
+  const data = new Uint8Array(weatherWidth * weatherHeight * 4);
+  for (let tick = 1 - cloudHistorySteps; tick <= 1; tick++) model.step(tick);
+  model.write(data, 0, 0);
   return data;
 }
 
