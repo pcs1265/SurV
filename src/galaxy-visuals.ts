@@ -3,9 +3,11 @@ import { galaxyRadius, seededRandom, spiralPosition } from './galaxy';
 const random = seededRandom(7052031);
 export const dust = Array.from({ length: 6400 }, (_, index) => {
   const central = index < 1250;
-  const radius = central ? 14500 * random() ** 2.35 : galaxyRadius * Math.sqrt(random());
+  const radialSample = random();
+  // A truncated radial Gaussian keeps the projected bulge dense without a spike at its axis.
+  const radius = central ? 5400 * Math.sqrt(-2 * Math.log1p(-.95 * radialSample)) : galaxyRadius * Math.sqrt(radialSample);
   const breadth = (random() + random() + random() - 1.5) * (central ? 5 : .57);
-  const height = (random() + random() - 1) * (central ? Math.min(4400, 900 + radius * .43) : 1700);
+  const height = (random() + random() - 1) * (central ? 5100 : 1700);
   const position = spiralPosition(radius, index % 4, breadth, height);
   const size = .42 + random() ** 3 * 1.65;
   const tone = random();

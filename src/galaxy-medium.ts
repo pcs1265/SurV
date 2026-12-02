@@ -44,28 +44,38 @@ export const galacticMedium = /* glsl */ `
   vec4 galaxyDensity(vec3 point, vec3 footprint) {
     float radius = length(point.xz);
     float edge = 1.0 - smoothstep(44000.0, 63000.0, radius);
-    float disk = exp(-radius / 21500.0) * edge;
+    float disk = exp(-radius / 24300.0) * edge;
     float altitude = abs(point.y);
-    vec3 core = point / vec3(7200.0, 2850.0, 7200.0);
-    vec2 oldStars = vec2(disk * exp(-altitude / 1850.0), exp(-0.5 * dot(core, core)));
+    vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
+    vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
+    vec2 oldStars = vec2(disk * exp(-altitude / 1850.0), exp(-0.5 * dot(bulge, bulge)));
     // These thin components are negligible several scale heights above the disk.
     if (disk == 0.0 || altitude > 11000.0) return vec4(oldStars, 0.0, 0.0);
-    float phase = atan(point.z, point.x + 0.001) - 1.65 * log(1.0 + radius / 3600.0);
-    float crest = 0.5 + 0.5 * cos(4.0 * phase);
-    float arm = 0.24 + 0.76 * crest * crest;
+    float angle = atan(point.z, point.x + 0.001);
+    float winding = angle - 1.65 * log(1.0 + radius / 3600.0);
+    float phase = 4.0 * winding + 0.72 * sin(3.0 * angle + radius / 7600.0);
+    float armFade = smoothstep(2300.0, 9400.0, radius);
+    // Two brighter arms and weaker branches break the symmetry of the four spiral ridges.
+    float primary = 0.5 + 0.5 * cos(2.0 * winding + 0.4);
+    float crest = 0.5 + 0.5 * cos(phase);
+    float armStrength = mix(0.47, 1.28, primary) * (0.86 + 0.14 * cos(angle - radius / 8100.0));
+    float arm = mix(0.38, armStrength * crest * crest * mix(crest, 1.0, primary), armFade);
+    float dustCrest = 0.5 + 0.5 * cos(phase - 0.75);
+    float dustLane = mix(0.45, armStrength * dustCrest * dustCrest, armFade);
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
     if (all(greaterThanEqual(uv, vec3(0.0))) && all(lessThanEqual(uv, vec3(1.0)))) {
       tracer = texture(formationRegions, uv).r;
     }
-    vec3 cloudFrequency = vec3(0.0014, 0.0038, 0.0014);
+    vec3 cloudFrequency = vec3(0.00072, 0.0021, 0.00072);
     vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
-    float clump = smoothstep(0.2, 0.84, 0.76 * cloud + 0.24 * fine);
-    float young = disk * (arm + tracer * 1.8) * exp(-altitude / 700.0) * (0.35 + clump * 1.35);
-    float dust = disk * (arm + tracer * 0.48)
-      * exp(-abs(point.y + 160.0 * (cloud - 0.5)) / 435.0) * (0.12 + 5.3 * clump * clump);
+    float clump = smoothstep(0.18, 0.82, 0.8 * cloud + 0.2 * fine);
+    float young = disk * (0.065 + arm * 2.1 + tracer * 1.6)
+      * exp(-altitude / 620.0) * (0.55 + clump * 1.45);
+    float dust = disk * (0.11 + dustLane + tracer * 0.48)
+      * exp(-abs(point.y + 230.0 * (cloud - 0.5)) / 385.0) * (0.18 + 7.2 * clump * clump);
     return vec4(oldStars, young, dust);
   }
 
@@ -123,9 +133,9 @@ export const galacticMedium = /* glsl */ `
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
         meanThrough = mix(vec3(1.0), meanThrough, step(vec3(0.00010), opticalDepth));
-        vec3 emission = density.r * vec3(0.16, 0.19, 0.24)
-          + density.g * vec3(1.75, 1.21, 0.78)
-          + density.b * vec3(0.64, 0.73, 0.94);
+        vec3 emission = density.r * vec3(0.105, 0.126, 0.19)
+          + density.g * vec3(1.34, 0.84, 0.48)
+          + density.b * vec3(0.61, 0.92, 1.72);
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);
         transmission *= through;
       }
