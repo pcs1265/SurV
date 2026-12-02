@@ -78,10 +78,9 @@ function opticalUniforms() {
 
 function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: number }) {
   const optics = { ...opticalUniforms(), radianceScale };
-  const rockyRelief = { value: false };
   const surfaceMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0 },
-    uniforms: { ...optics, rockyRelief },
+    uniforms: optics,
     vertexShader,
     fragmentShader: surfaceShader,
   });
@@ -135,7 +134,6 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       optics.weatherMap.value = weather ? sceneTexture(weather.data, weatherWidth, weatherHeight * layers.length) : null;
       optics.gasGiant.value = gasGiant;
       surface.visible = !gasGiant;
-      rockyRelief.value = planet.appearance.terrain === 'rock';
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));

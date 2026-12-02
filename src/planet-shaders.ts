@@ -1,3 +1,4 @@
+import { terrainRelief } from './terrain';
 import { cloudDeckScaleHeight } from './space-scene';
 import { auroraCurtainCount, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
@@ -364,12 +365,12 @@ const optics = /* glsl */ `
 
 export const surfaceShader = /* glsl */ `
   ${optics}
-  uniform bool rockyRelief;
   varying vec3 localPoint;
+
+  const float terrainHeightScale = ${terrainRelief.heightScale};
 
   vec3 surfaceNormal(vec3 point, float elevation) {
     vec3 normal = normalize(point);
-    if (!rockyRelief) return normal;
     vec3 dx = dFdx(point);
     vec3 dy = dFdy(point);
     vec3 u = cross(dy, normal);
@@ -377,13 +378,33 @@ export const surfaceShader = /* glsl */ `
     float determinant = dot(dx, u);
     if (abs(determinant) < 1e-9) return normal;
     vec3 slope = (dFdx(elevation) * u + dFdy(elevation) * v) / determinant;
-    return normalize(normal - slope * 0.055);
+    return normalize(normal - slope * terrainHeightScale);
+  }
+
+  float terrainSunVisibility(vec3 direction, float height, vec2 dx, vec2 dy) {
+    vec3 light = normalize(viewToBody * sunDirection);
+    vec3 origin = direction * (1.0 + height * terrainHeightScale);
+    float visibility = 1.0;
+    // Follow the light ray above the sphere and compare it with nearby terrain.
+    for (int step = 0; step < ${terrainRelief.shadowSteps}; ++step) {
+      float index = float(step);
+      float distance = ${terrainRelief.shadowStart} + ${terrainRelief.shadowStepScale} * index * index;
+      vec3 samplePoint = origin + light * distance;
+      float rayHeight = length(samplePoint) - 1.0;
+      if (rayHeight > terrainHeightScale) break;
+      float blocker = textureGrad(terrain, terrainUv(normalize(samplePoint)), dx, dy).a * terrainHeightScale;
+      float penumbra = ${terrainRelief.shadowBias} + distance * solarAngularRadius;
+      visibility = min(visibility, smoothstep(-penumbra, penumbra, rayHeight - blocker + ${terrainRelief.shadowBias}));
+      if (visibility <= 0.0) break;
+    }
+    return visibility;
   }
 
   void main() {
     ViewRay ray = viewRay();
     vec3 point = (viewPoint - centerInView) / bodyRadius;
-    vec2 uv = terrainUv(normalize(localPoint));
+    vec3 direction = normalize(localPoint);
+    vec2 uv = terrainUv(direction);
     vec2 dx = dFdx(uv);
     vec2 dy = dFdy(uv);
     // Use the short longitude difference across the wrap seam when selecting mip levels.
@@ -392,12 +413,13 @@ export const surfaceShader = /* glsl */ `
     vec4 texel = textureGrad(terrain, uv, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     float direct = max(0.0, dot(surfaceNormal(point, texel.a), sunDirection));
-    float horizon = rockyRelief ? sunVisibility(normalize(point)) : 1.0;
+    float visibility = sunVisibility(normalize(point));
+    if (visibility > 0.0 && direct > 0.0) visibility *= terrainSunVisibility(direction, texel.a, dx, dy);
     vec3 transmitted = atmosphereRadius > 1.0 && direct > 0.0 ? sunTransmission(point) : vec3(1.0);
     #if ATMOSPHERE_LAYERS > 0
       if (direct > 0.0) transmitted *= exp(-cloudColumn(point));
     #endif
-    vec3 surface = albedo * (0.008 + direct * horizon * sunlight * transmitted);
+    vec3 surface = albedo * (0.008 + direct * visibility * sunlight * transmitted);
     if (atmosphereRadius > 1.0) {
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;

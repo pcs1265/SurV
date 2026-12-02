@@ -1,6 +1,6 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
-import { createTexture } from './terrain';
+import { createTexture, terrainRelief } from './terrain';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
@@ -20,7 +20,44 @@ function textureSample(data: Uint8Array, width: number, height: number, stride: 
   ) / 255;
 }
 
-const solarElevation = (x: number, y: number, z: number) => -.59 * x + .44 * y + .67 * z;
+const sun = [-.59, .44, .67] as const;
+const solarElevation = (x: number, y: number, z: number) => sun[0] * x + sun[1] * y + sun[2] * z;
+
+function terrainLighting(texture: Uint8Array, width: number, height: number, x: number, y: number, z: number,
+  elevation: number) {
+  const angle = solarElevation(x, y, z);
+  if (angle <= 0) return 0;
+  const { heightScale, shadowSteps, shadowStart, shadowStepScale, shadowBias } = terrainRelief;
+  function heightAt(px: number, py: number, pz: number, radius: number) {
+    return textureSample(texture, width, height, 4, px / radius, py / radius, pz / radius)(3) * heightScale;
+  }
+
+  const stepSize = TAU / width;
+  const tx = sun[0] - angle * x, ty = sun[1] - angle * y, tz = sun[2] - angle * z;
+  const front = [x + tx * stepSize, y + ty * stepSize, z + tz * stepSize] as const;
+  const back = [x - tx * stepSize, y - ty * stepSize, z - tz * stepSize] as const;
+  const slope = (heightAt(...front, Math.hypot(...front)) - heightAt(...back, Math.hypot(...back))) / (2 * stepSize);
+  const direct = Math.max(0, angle - slope) / Math.hypot(1, slope);
+  if (direct <= 0) return 0;
+
+  const origin = 1 + elevation * heightScale;
+  let visibility = 1;
+  for (let step = 0; step < shadowSteps; step++) {
+    const distance = shadowStart + shadowStepScale * step * step;
+    const px = x * origin + sun[0] * distance;
+    const py = y * origin + sun[1] * distance;
+    const pz = z * origin + sun[2] * distance;
+    const radius = Math.hypot(px, py, pz);
+    const rayHeight = radius - 1;
+    if (rayHeight > heightScale) break;
+    const blocker = heightAt(px, py, pz, radius);
+    const penumbra = shadowBias + distance * .005;
+    const clearance = Math.min(1, Math.max(0, .5 + (rayHeight - blocker + shadowBias) / (2 * penumbra)));
+    visibility = Math.min(visibility, clearance * clearance * (3 - 2 * clearance));
+    if (visibility <= 0) break;
+  }
+  return direct * visibility;
+}
 
 export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCanvasElement | OffscreenCanvas, size: number) {
   const layers = orderedAtmosphereLayers(appearance.atmosphere);
@@ -73,11 +110,14 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
       }
       const color = [0, 0, 0];
       if (alpha > 0) {
-        const surfaceRadius = gasGiant ? Math.max(1.025, Math.sqrt(radiusSquared)) : 1;
+        const surfaceRadius = Math.max(gasGiant ? 1.025 : 1, Math.sqrt(radiusSquared));
         const z = Math.sqrt(Math.max(0, surfaceRadius ** 2 - radiusSquared)) / surfaceRadius;
         const normalX = x / surfaceRadius, normalY = y / surfaceRadius;
         const sample = textureSample(texture, textureWidth, textureHeight, 4, normalX, normalY, z);
-        const shade = .028 + Math.max(0, solarElevation(normalX, normalY, z)) * .9;
+        const direct = gasGiant
+          ? Math.max(0, solarElevation(normalX, normalY, z))
+          : terrainLighting(texture, textureWidth, textureHeight, normalX, normalY, z, sample(3));
+        const shade = .028 + direct * .9;
         for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.

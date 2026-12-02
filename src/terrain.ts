@@ -5,6 +5,13 @@ import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
 export const textureWidth = 2048;
 export const textureHeight = 1024;
+export const terrainRelief = {
+  heightScale: .055,
+  shadowSteps: 12,
+  shadowStart: .003,
+  shadowStepScale: .00165,
+  shadowBias: .00045,
+} as const;
 const surfaceScales = [4.1, 2.8, 5.4, 6.7] as const;
 const seaLevels = [.52, .43, .52, .49] as const;
 
@@ -100,6 +107,8 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
   const polarSnow = smoothstep(.82, 1.00, cold);
   const mountainSnow = smoothstep(.12, .25, elevation) * smoothstep(.67, .95, cold + .17 * fold);
   const snow = mix(polarSnow, 1, mountainSnow);
+  const height = .21 * smoothstep(0, .24, elevation) + .24 * mountains;
+  texture[offset + 3] = Math.round(height * 255);
 
   for (let channel = 0; channel < 3; channel++) {
     const water = mix(palette.deep[channel], palette.shallow[channel], shallow);
@@ -113,6 +122,7 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
 }
 
 export function createTexture(planet: PlanetAppearance, width = textureWidth, height = textureHeight) {
+  // Solid surfaces store linear relief height in the fourth channel.
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
     const angle = column * TAU / width;
@@ -154,6 +164,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
           const dunePhase = y * 37 + relief * 27 + x * 4;
           const dunes = Math.sin(dunePhase) * .055 + Math.sin(dunePhase * 4 + clouds * 6) * .022 * detailWeight;
           paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * 1.2 + dunes + .055 + grain * .16, 0, 1), palette.dust, clamp((clouds - .54) * 1.5, 0, 1));
+          texture[offset + 3] = Math.round((relief * .42 + dunes * .28) * 255);
           break;
         }
         case 'gas': {
@@ -200,6 +211,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
           const palette = palettes.ice[surfaceVariant];
           const fracture = Math.max(0, 1 - Math.abs(relief - .43) * 75) * .65;
           paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * .95 + clouds * .75 + .07 + grain * .19, 0, 1), palette.fissure, fracture);
+          texture[offset + 3] = Math.round(clamp(relief * .38 + clouds * .16 - fracture * .034, 0, 1) * 255);
           break;
         }
       }
