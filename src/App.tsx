@@ -276,6 +276,8 @@ export function App() {
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const busy = travelling || (inGalaxy && waitingForObservation);
+  const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
+    : inGalaxy && !available && !unavailable ? '은하 지도 불러오는 중' : '';
   const timeLabel = system.blackHole ? (localCamera.playing ? '원반 일시정지' : '원반 재생')
     : (localCamera.playing ? '시간 일시정지' : '시간 재생');
 
@@ -465,10 +467,10 @@ export function App() {
               )}
             </div>
           )}>
-          <div className="flight-status" role="status">{travelling || (viewing && localCamera.flying) ? '비행 중' : ''}</div>
+          <div className="flight-status" role="status">{viewportStatus}</div>
           <GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
             selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
-            renderer={renderer} frameReady={available} travelling={travelling} />
+            renderer={renderer} showFallback={unavailable} travelling={travelling} />
           {observation && (
             <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
               data-pending={waitingForObservation} inert={waitingForObservation || travelling}>

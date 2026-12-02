@@ -26,7 +26,7 @@ export interface GalaxyMapControls {
   reset: () => void;
 }
 
-export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSelect, renderer, frameReady, travelling, onCameraStatus }: {
+export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSelect, renderer, showFallback, travelling, onCameraStatus }: {
   ref: Ref<GalaxyMapControls>;
   viewportCanvas: RefObject<HTMLCanvasElement | null>;
   onCameraStatus: (status: GalaxyCameraStatus) => void;
@@ -35,7 +35,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
-  frameReady: boolean;
+  showFallback: boolean;
   travelling: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -131,8 +131,11 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   }, [active, height, project, travelling, width]);
 
   useEffect(() => {
-    if (frameReady) fallback.current = undefined;
-    if (!active || width <= 1 || height <= 1 || frameReady) return;
+    if (!showFallback) {
+      fallback.current = undefined;
+      return;
+    }
+    if (!active || width <= 1 || height <= 1) return;
     const target = canvas.current;
     if (!target) return;
     if (fallback.current) {
@@ -148,7 +151,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       if (!cancelled) console.warn('Galaxy fallback is unavailable', error);
     });
     return () => { cancelled = true; };
-  }, [active, frameReady, galaxyFrame, height, project, width]);
+  }, [active, galaxyFrame, height, project, showFallback, width]);
 
   function rotate(longitude: number, latitude: number) {
     setCamera(previous => ({
@@ -256,7 +259,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
         onLostPointerCapture={event => {
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
         }}>
-        {!frameReady && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
+        {showFallback && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
         <div ref={markerLayer} className="galaxy-markers" hidden={travelling}>
           {active && !travelling && markerButtons}
         </div>
