@@ -26,6 +26,8 @@ export const star = {
 
 export type Star = typeof star;
 
+export const solarRadiusAu = solarRadiusKm / auKm;
+
 export function luminosityOf(centralStar: Star) {
   return centralStar.radiusSolar ** 2 * (centralStar.temperatureK / solarTemperatureK) ** 4;
 }

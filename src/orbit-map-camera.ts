@@ -16,7 +16,17 @@ export function initialOrbitMapView(system: StarSystem, pivot: Vec3) {
 }
 
 export function orbitSystemRadius(system: StarSystem) {
-  return Math.max(...system.planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))) * auInSceneUnits;
+  let primaryApoapsis = 0;
+  let companionApoapsis = 0;
+  if (system.binary) {
+    const { companion, orbit } = system.binary;
+    const separation = orbit.semiMajorAxisAu * (1 + orbit.eccentricity);
+    primaryApoapsis = separation * companion.massSolar / (system.star.massSolar + companion.massSolar);
+    companionApoapsis = separation - primaryApoapsis;
+  }
+  const planetExtents = system.planets.map(({ orbit, orbitCenter }) =>
+    orbit.semiMajorAxisAu * (1 + orbit.eccentricity) + (orbitCenter === 'primary' ? primaryApoapsis : 0));
+  return Math.max(primaryApoapsis, companionApoapsis, ...planetExtents) * auInSceneUnits;
 }
 
 export function orbitMapDistance(radius: number, stageWidth: number, stageHeight: number, focalLength: number) {

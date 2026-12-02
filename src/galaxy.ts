@@ -1,7 +1,8 @@
 import { planets, planetPhysicalMetrics, type Planet } from './planets';
-import { luminosityOf, star, type Orbit, type Star } from './stellar-system';
+import { luminosityOf, solarRadiusAu, star, type Orbit, type Star } from './stellar-system';
 import type { Vec3 } from './space-scene';
 import { blackHole, type BlackHole } from './black-hole';
+import { binaryStabilityLimits } from './binary-stability';
 
 export type StarSystem = {
   id: string;
@@ -39,10 +40,16 @@ const names = [
 ];
 
 const starClasses = [
-  { type: 'M형 주계열성', mass: .42, radius: .44, temperature: 3550 },
-  { type: 'K형 주계열성', mass: .78, radius: .78, temperature: 4850 },
-  { type: 'G형 주계열성', mass: 1.0, radius: 1.0, temperature: 5720 },
-  { type: 'F형 주계열성', mass: 1.28, radius: 1.34, temperature: 6520 },
+  { type: 'M형 주계열성', mass: .42, radius: .44, temperature: 3550, binaryChance: .23 },
+  { type: 'K형 주계열성', mass: .78, radius: .78, temperature: 4850, binaryChance: .30 },
+  { type: 'G형 주계열성', mass: 1.0, radius: 1.0, temperature: 5720, binaryChance: .33 },
+  { type: 'F형 주계열성', mass: 1.28, radius: 1.34, temperature: 6520, binaryChance: .38 },
+];
+
+const companionSequence = [
+  { ...starClasses[0], mass: .10, radius: .13, temperature: 2900 },
+  ...starClasses,
+  { ...starClasses[3], mass: 1.4, radius: 1.47, temperature: 6800 },
 ];
 
 function round(value: number, digits = 2) {
@@ -75,7 +82,7 @@ const rocky: Planet = {
 };
 
 function generatePlanets(count: number, code: string, name: string, luminosity: number, seed: number,
-  binaryLayout?: { innerAxis: number; firstSlot: number; plane: Orbit },
+  binaryLayout?: { innerAxis: number; firstSlot: number; plane: Orbit; hostMassSolar?: number },
 ) {
   const random = seededRandom(seed);
   const profileIndex = Math.floor(random() * architectures.length);
@@ -86,6 +93,7 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
   let distance = Math.sqrt(luminosity) * between(random, profile.innerOrbit);
   distance = binaryLayout?.innerAxis ?? distance;
   let outerEdge = 0;
+  let previousMassEarth = 0;
   const lastSurfaceVariant = new Map<Planet['appearance']['terrain'], number>();
 
   const children = Array.from({ length: count }, (_, slot): Planet => {
@@ -132,17 +140,26 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
     if (binaryLayout) {
       planet.orbit.inclinationDegrees = binaryLayout.plane.inclinationDegrees;
       planet.orbit.ascendingNodeDegrees = binaryLayout.plane.ascendingNodeDegrees;
+      if (binaryLayout.hostMassSolar && slot > 0) {
+        // Require five mutual Hill radii between the adjacent radial ranges.
+        const earthMassesPerSolarMass = 332946;
+        const hillFactor = 2.5 * Math.cbrt((previousMassEarth + planet.massEarth)
+          / (3 * binaryLayout.hostMassSolar * earthMassesPerSolarMass));
+        const minimumAxis = (outerEdge + hillFactor * distance) / (1 - eccentricity - hillFactor);
+        planet.orbit.semiMajorAxisAu = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
+      }
     }
     const { equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
     planet.temperatureC = Math.round(equilibriumTemperatureK - 273.15 + (preset === planets[0] ? 25 : 0));
-    outerEdge = axis * (1 + eccentricity);
-    distance = axis;
+    distance = planet.orbit.semiMajorAxisAu;
+    outerEdge = distance * (1 + eccentricity);
+    previousMassEarth = planet.massEarth;
     return planet;
   });
   return { architecture: profile.name, planets: children };
 }
 
-function generateSystem(index: number) {
+function generateSystemBase(index: number, version: number) {
   const seed = 8675309 + Math.imul(index, 6619);
   const random = seededRandom(seed);
   const name = `${names[(index - 1) % names.length]} ${Math.ceil(index / names.length)}`;
@@ -163,14 +180,17 @@ function generateSystem(index: number) {
   const luminosity = luminosityOf(centralStar);
   random(); // Keep the count at its original seed position so existing planet links still resolve.
   const count = 3 + Math.floor(random() * 4);
-  return {
-    id: code.toLowerCase(), name, code, position: origin, star: centralStar, luminosity, generation: { version: 1, seed },
-    ...generatePlanets(count, code, name, luminosity, 23017 + Math.imul(index, 27449)),
-  };
+  const system = { id: code.toLowerCase(), name, code, position: origin, star: centralStar, luminosity, generation: { version, seed } };
+  return { system, count, planetSeed: 23017 + Math.imul(index, 27449), binaryChance: spectral.binaryChance };
 }
 
-function generateBinarySystem(index: number): StarSystem {
-  const system = generateSystem(index);
+function generateSystem(index: number) {
+  const { system, count, planetSeed } = generateSystemBase(index, 1);
+  return { ...system, ...generatePlanets(count, system.code, system.name, system.luminosity, planetSeed) };
+}
+
+function generateReferenceBinary(index: number): StarSystem {
+  const { system } = generateSystemBase(index, 1);
   const primary = system.star;
   const { seed } = system.generation;
   const random = seededRandom(seed);
@@ -195,6 +215,65 @@ function generateBinarySystem(index: number): StarSystem {
     architecture: '쌍성계', planets: [inner, ...outer] };
 }
 
+function generateCompanion(primary: Star, name: string, random: () => number): Star {
+  const mass = round(primary.massSolar * between(random, [Math.max(.22, .1 / primary.massSolar), 1]), 3);
+  const index = companionSequence.findIndex(entry => entry.mass > mass);
+  const lower = companionSequence[index - 1];
+  const upper = companionSequence[index];
+  const weight = (mass - lower.mass) / (upper.mass - lower.mass);
+  return {
+    ...primary, id: 'star-b', name: `${name} B`, massSolar: mass,
+    type: weight < .5 ? lower.type : upper.type,
+    radiusSolar: round(lower.radius + weight * (upper.radius - lower.radius), 3),
+    temperatureK: Math.round(lower.temperature + weight * (upper.temperature - lower.temperature)),
+    photosphere: { ...primary.photosphere, spin: {
+      tiltDegrees: round(random() * 30, 1), azimuthDegrees: Math.round(random() * 360),
+      primeMeridianDegrees: Math.round(random() * 360), periodHours: Math.round(between(random, [170, 1120])),
+    } },
+  };
+}
+
+function generateExpandedSystem(index: number): StarSystem {
+  const { system, count, planetSeed, binaryChance } = generateSystemBase(index, 2);
+  const { star: primary, name, code } = system;
+  const random = seededRandom(system.generation.seed ^ 0x6f3b126d);
+  if (random() >= binaryChance) {
+    return { ...system, ...generatePlanets(count, code, name, system.luminosity, planetSeed) };
+  }
+
+  const companion = generateCompanion(primary, name, random);
+  const separation = .12 * (30 / .12) ** random();
+  const orbit: Orbit = {
+    semiMajorAxisAu: round(separation, 4),
+    eccentricity: round(.58 * (1 - Math.exp(-separation / .9)) * random(), 3),
+    inclinationDegrees: round(Math.acos(1 - 2 * random()) * 180 / Math.PI, 1),
+    ascendingNodeDegrees: Math.floor(random() * 360),
+    periapsisDegrees: Math.floor(random() * 360), epochMeanAnomalyDegrees: Math.floor(random() * 360),
+  };
+  const bounds = binaryStabilityLimits(orbit, primary.massSolar, companion.massSolar);
+  const luminosity = system.luminosity + luminosityOf(companion);
+  const wantsOuter = separation < 1.5 || (separation < 8 && random() < .35);
+
+  // Leave a margin at each empirical boundary and enforce it at the closest
+  // or farthest point of each elliptic orbit, as appropriate.
+  const maxPrimaryApoapsis = .8 * bounds.primaryOuterAu;
+  const minPrimaryAxis = 6 * primary.radiusSolar * solarRadiusAu;
+  const innerAxis = Math.max(minPrimaryAxis, Math.min(.7 * maxPrimaryApoapsis,
+    Math.sqrt(system.luminosity) * between(random, [.12, .5])));
+  const inner = (!wantsOuter || random() < .55) && innerAxis * 1.08 < maxPrimaryApoapsis
+    ? generatePlanets(Math.min(count, wantsOuter ? 2 : 4), code, name, system.luminosity, planetSeed,
+      { innerAxis, firstSlot: 1, plane: orbit, hostMassSolar: primary.massSolar }).planets
+      .filter(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity) <= maxPrimaryApoapsis)
+      .map((planet): Planet => ({ ...planet, orbitCenter: 'primary' }))
+    : [];
+  const outer = wantsOuter || inner.length === 0
+    ? generatePlanets(Math.max(2, count - inner.length), code, name, luminosity, planetSeed + 1,
+      { innerAxis: bounds.circumbinaryInnerAu * between(random, [1.35, 1.75]), firstSlot: inner.length + 1,
+        plane: orbit, hostMassSolar: primary.massSolar + companion.massSolar }).planets
+    : [];
+  return { ...system, binary: { companion, orbit }, luminosity, architecture: '쌍성계', planets: [...inner, ...outer] };
+}
+
 export const orionSystem: StarSystem = {
   id: 'orion', name: '오리온', code: 'ORI', position: spiralPosition(26300, 1, -.06, 55),
   star, luminosity: luminosityOf(star), planets, architecture: '혼성 행성계',
@@ -207,7 +286,8 @@ export const systems: readonly StarSystem[] = [
     blackHole, luminosity: 0, planets: [], architecture: '블랙홀',
   },
   ...Array.from({ length: 63 }, (_, index) => generateSystem(index + 1)),
-  generateBinarySystem(64),
+  generateReferenceBinary(64),
+  ...Array.from({ length: 64 }, (_, index) => generateExpandedSystem(index + 65)),
 ];
 
 export function distanceFromOrion(system: StarSystem) {
