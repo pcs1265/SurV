@@ -129,7 +129,7 @@ export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLumino
   };
 }
 
-export const minZoom = 0.7;
+export const minZoom = 0.25;
 export const maxZoom = 1.8;
 
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
