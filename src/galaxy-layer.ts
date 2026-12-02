@@ -1,7 +1,7 @@
 import {
   BufferGeometry, CustomBlending, Data3DTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, Scene, ShaderMaterial, SrcAlphaFactor,
-  Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
+  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
 import { galacticMedium } from './galaxy-medium';
@@ -23,6 +23,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const projectionToView = { value: new Matrix4() };
   const viewToGalaxy = { value: new Matrix3() };
   const pixelRatio = { value: 1 };
+  const pointClipMargin = { value: new Vector2() };
   const panorama = { value: false };
   const volumeBrightness = { value: 1 };
   const grid = formationGrid;
@@ -55,7 +56,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   pointsGeometry.setAttribute('positionLow', new Float32BufferAttribute(positions.map(value => value - Math.fround(value)), 3));
   pointsGeometry.setAttribute('style', new Float32BufferAttribute(styles, 3));
   const pointsMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, originLow, galaxyToView, pixelRatio, panorama, radianceScale, reference },
+    uniforms: { ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference },
     depthTest: false,
     depthWrite: false,
     transparent: true,
@@ -71,6 +72,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 originLow;
       uniform mat3 galaxyToView;
       uniform float pixelRatio;
+      uniform vec2 pointClipMargin;
       uniform bool panorama;
       varying vec3 pointStyle;
       uniform vec3 reference;
@@ -83,8 +85,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 offset = (position - origin) + (positionLow - originLow);
         if (!panorama) {
           gl_Position = projectionMatrix * vec4(galaxyToView * offset, 1.0);
-          // The clip volume tests a point's center before rasterizing the sprite.
-          if (any(greaterThan(abs(gl_Position.xyz), vec3(gl_Position.w)))) {
+          // Keep sprites that can overlap the viewport edge on implementations with guard bands.
+          vec3 bounds = gl_Position.w * vec3(1.0 + pointClipMargin, 1.0);
+          if (any(greaterThan(abs(gl_Position.xyz), bounds))) {
             gl_PointSize = 1.0;
             return;
           }
@@ -246,6 +249,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         panorama.value = false;
         volumeBrightness.value = brightness;
         pixelRatio.value = density;
+        // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
+        pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
         camera.fov = frame.verticalFov;
         camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
         camera.position.set(...frame.position);
