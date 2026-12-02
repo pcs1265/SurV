@@ -51,8 +51,13 @@ self.addEventListener('activate', event => {
 });
 
 async function loadPage(request) {
-  // Serve the same build as its hashed chunks, even while a new release is rolling out.
-  return (await caches.match(scope.href, { cacheName })) ?? fetch(request, { cache: 'no-cache' });
+  try {
+    return await fetch(request, { cache: 'no-cache' });
+  } catch (error) {
+    const cached = await caches.match(scope.href, { cacheName });
+    if (cached) return cached;
+    throw error;
+  }
 }
 
 async function loadAsset(request) {
