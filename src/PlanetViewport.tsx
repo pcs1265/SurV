@@ -53,7 +53,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const body = view.kind === 'planet' ? view.planet : central;
   const shownBody = shown.kind === 'planet' ? shown.planet : central;
   const viewKey = view.kind === 'planet' ? `planet/${view.planet.id}` : view.kind;
-  const flying = Boolean((flight || travelling) && controlsEnabled);
+  const flying = Boolean(flight && !travelling && controlsEnabled);
   const subtitle = view.kind === 'map' ? `행성 ${planets.length}개` : body.type;
   const timeControlLabel = blackHole ? (playing ? '원반 일시정지' : '원반 재생') : (playing ? '시간 일시정지' : '시간 재생');
 
@@ -172,10 +172,10 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
       </div>
       <div className="viewer-footer">
         <div className="viewer-tools">
-          <CameraControls label="관측 화면 조작" disabled={!orbitEnabled} atMin={zoomLimit === 'minimum'} atMax={zoomLimit === 'maximum'}
+          <CameraControls label="관측 화면 조작" disabled={!orbitEnabled && !travelling} atMin={zoomLimit === 'minimum'} atMax={zoomLimit === 'maximum'}
             onZoom={direction => viewport.current?.adjustZoom(direction * .1)} onReset={() => viewport.current?.reset()}>
             <button type="button" aria-label={timeControlLabel}
-              title={!blackHole && !playing ? '시간 재생 · 1배속' : timeControlLabel} disabled={!controlsEnabled || travelling}
+              title={!blackHole && !playing ? '시간 재생 · 1배속' : timeControlLabel} disabled={!controlsEnabled && !travelling}
               onClick={() => setPlaying(value => !value)}>
               <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
             </button>
@@ -193,7 +193,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
           <div className="black-hole-dock">
             <div className="disk-presets" role="group" aria-label="강착원반 관측 각도">
               {diskPresets.map(({ label, inclination }) => (
-                <button type="button" key={inclination} disabled={!orbitEnabled}
+                <button type="button" key={inclination} disabled={!orbitEnabled && !travelling}
                   aria-pressed={blackHolePose?.inclination === inclination}
                   onClick={() => viewport.current?.setDiskInclination(inclination)}>{label}</button>
               ))}

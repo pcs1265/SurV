@@ -23,10 +23,9 @@ function spectralColor(system: StarSystem) {
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, pending, departing, selected, onSelect, renderer, frameReady, travelling }: {
+export function GalaxyMap({ active, pending, selected, onSelect, renderer, frameReady, travelling }: {
   active: boolean;
   pending: boolean;
-  departing: boolean;
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
@@ -225,7 +224,7 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
     if (!active || !searchOpen) return;
     searchInput.current?.focus({ preventScroll: true });
     function escape(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || field.current?.inert) return;
       event.preventDefault();
       setSearchOpen(false);
       searchToggle.current?.focus();
@@ -249,14 +248,14 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
   const scaleDistance = ([5, 2, 1].find(step => step * scaleMagnitude <= maxScaleDistance) ?? 1) * scaleMagnitude;
   const central = selected.blackHole ?? selected.star;
   return (
-    <section className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending} aria-labelledby="galaxy-title">
+    <section className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending || travelling} aria-labelledby="galaxy-title">
       <div className="galaxy-heading scene-heading">
         <div>
           <h1 id="galaxy-title" data-page-heading tabIndex={-1}>은하 지도</h1>
           <p>{systems.length}개 관측 대상</p>
         </div>
         <button ref={searchToggle} className="details-link hud-button galaxy-search-toggle" type="button"
-          disabled={travelling} aria-controls="galaxy-directory" aria-expanded={searchOpen}
+          aria-controls="galaxy-directory" aria-expanded={searchOpen}
           onClick={() => setSearchOpen(!searchOpen)}>
           <span className="search-icon" aria-hidden="true" />{searchOpen ? '검색 닫기' : '대상 검색'}
         </button>
@@ -272,7 +271,6 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
           {active && !travelling && markerButtons}
         </div>
       </div>
-      <div className="flight-status" role="status">{travelling ? (departing ? '관측 대상으로 비행 중' : '은하 지도로 비행 중') : ''}</div>
       <div className="galaxy-footer">
         <section className="galaxy-selection hud-panel" aria-labelledby="galaxy-selection-title">
           <div className="galaxy-selection-heading" key={selected.id}>
@@ -288,7 +286,7 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
             {!selected.blackHole && <span>행성 {selected.planets.length}개</span>}
             {orionDistance > 0 && <span title="오리온으로부터의 거리">오리온에서 {number.format(orionDistance)} 광년</span>}
           </p>
-          <div className="galaxy-actions" inert={travelling}>
+          <div className="galaxy-actions">
             <a className="galaxy-primary" href={selected.blackHole ? centralHref(selected, true) : systemHref(selected, 'orbits')}>
               {selected.blackHole ? '블랙홀 관측' : '궤도 지도 열기'}
             </a>
@@ -298,7 +296,7 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
           </div>
         </section>
         <div className="galaxy-tools">
-          <CameraControls label="은하 지도 조작" disabled={travelling} atMin={camera.zoom <= mapMinZoom} atMax={camera.zoom >= mapMaxZoom}
+          <CameraControls label="은하 지도 조작" atMin={camera.zoom <= mapMinZoom} atMax={camera.zoom >= mapMaxZoom}
             onZoom={direction => zoom(1.2 ** direction)} onReset={() => setCamera(initialCamera)} />
           <div className="galaxy-scale" aria-hidden="true">
             <span style={{ width: scaleDistance * scale }} />{number.format(scaleDistance)} 광년
@@ -306,7 +304,7 @@ export function GalaxyMap({ active, pending, departing, selected, onSelect, rend
           <p id="galaxy-help"><MapGestureHelp /></p>
         </div>
       </div>
-      <section className="galaxy-directory hud-panel" id="galaxy-directory" aria-label="관측 대상 목록" hidden={!searchOpen || travelling}>
+      <section className="galaxy-directory hud-panel" id="galaxy-directory" aria-label="관측 대상 목록" hidden={!searchOpen}>
         <input ref={searchInput} aria-label="관측 대상 검색" type="search" placeholder="이름, 코드, 유형 검색" value={query}
           onChange={event => setQuery(event.currentTarget.value)}
           onKeyDown={event => {

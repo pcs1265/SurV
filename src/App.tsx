@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PlanetViewport } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
 import type { ObservationView } from './viewport-controls';
-import { planetPhysicalMetrics, type Planet } from './planets';
+import { clamp, planetPhysicalMetrics, type Planet } from './planets';
 import { orionSystem, type StarSystem } from './galaxy';
 import { GalaxyMap } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
@@ -11,6 +11,7 @@ import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
+import { smoothStep } from './camera-motion';
 import { criticalImpact, diskInnerRadius, eventHorizonKm } from './black-hole';
 
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
@@ -120,10 +121,10 @@ function CentralDetails({ system }: { system: StarSystem }) {
   );
 }
 
-function requestedView(route: Route): { system: StarSystem; view: ObservationView } | null {
-  if (route.page === 'observe') return { system: route.system, view: { kind: 'planet', planet: route.planet } };
-  if (route.page === 'map') return { system: route.system, view: { kind: 'map' } };
-  if (route.page === 'observe-central') return { system: route.system, view: { kind: 'central' } };
+function requestedView(route: Route): { route: Route; system: StarSystem; view: ObservationView } | null {
+  if (route.page === 'observe') return { route, system: route.system, view: { kind: 'planet', planet: route.planet } };
+  if (route.page === 'map') return { route, system: route.system, view: { kind: 'map' } };
+  if (route.page === 'observe-central') return { route, system: route.system, view: { kind: 'central' } };
   return null;
 }
 
@@ -181,6 +182,7 @@ export function App() {
   const [unavailable, setUnavailable] = useState(false);
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
+  const flightPath = useRef<HTMLElement>(null);
   const focusPage = useRef(false);
   const nextObservation = requestedView(requestedRoute);
   const openingGalaxy = requestedRoute.page === 'galaxy';
@@ -196,6 +198,9 @@ export function App() {
   const destination = openingGalaxy ? 'galaxy' : nextObservation?.system ?? null;
   const central = system.blackHole ?? system.star;
   const scrollPanel = useRef<HTMLDivElement>(null);
+  const pathRoute = travelling && inGalaxy ? observation?.route ?? route : route;
+  const pathSystem = pathRoute.page === 'galaxy' ? selectedSystem : pathRoute.system;
+  const pathCentral = pathSystem.blackHole ?? pathSystem.star;
 
   useEffect(() => {
     const target = canvas.current!;
@@ -222,6 +227,13 @@ export function App() {
       if (signal.aborted) return;
       renderer = createSpaceRenderer(target, {
         onFlight: setTravelling,
+        onFlightProgress: progress => {
+          const localOpacity = smoothStep(clamp((progress - .27) / .48, 0, 1));
+          const statusOpacity = smoothStep(Math.min(1, Math.min(progress, 1 - progress) * 7));
+          main.current?.style.setProperty('--local-hud-opacity', String(localOpacity));
+          main.current?.style.setProperty('--flight-status-opacity', String(statusOpacity));
+          flightPath.current?.style.setProperty('--local-hud-opacity', String(localOpacity));
+        },
         onFlightMarker: marker => {
           const element = flightMarker.current;
           if (!element) return;
@@ -299,30 +311,30 @@ export function App() {
     <>
       <header className="topbar">
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
-        <nav className="flight-path" aria-label="탐색 경로">
+        <nav ref={flightPath} className="flight-path" data-flight={travelling} aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
-          {!inGalaxy && (
-            <>
+          {pathRoute.page !== 'galaxy' && (
+            <span className="flight-path-detail" inert={inGalaxy}>
               <span aria-hidden="true">/</span>
-              <a href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
-                aria-current={route.page === 'map' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
-                {system.name}
+              <a href={pathSystem.blackHole ? centralHref(pathSystem) : systemHref(pathSystem, 'orbits')}
+                aria-current={pathRoute.page === 'map' || (pathSystem.blackHole && pathRoute.page === 'central') ? 'page' : undefined}>
+                {pathSystem.name}
               </a>
-              {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
+              {pathRoute.page !== 'map' && !(pathSystem.blackHole && pathRoute.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
-                    : route.page === 'observe-central' ? centralHref(system, true)
-                    : route.page === 'central' ? centralHref(system) : systemHref(system)}
-                    aria-current={route.page === 'details' ? undefined : 'page'}>
-                    {route.page === 'observe' || route.page === 'details' ? route.planet.name
-                      : route.page === 'observe-central' ? (system.blackHole ? '관측' : central.name)
-                      : route.page === 'central' ? central.name : '행성 목록'}
+                  <a href={pathRoute.page === 'observe' || pathRoute.page === 'details' ? systemHref(pathSystem, `planet/${pathRoute.planet.id}`)
+                    : pathRoute.page === 'observe-central' ? centralHref(pathSystem, true)
+                    : pathRoute.page === 'central' ? centralHref(pathSystem) : systemHref(pathSystem)}
+                    aria-current={pathRoute.page === 'details' ? undefined : 'page'}>
+                    {pathRoute.page === 'observe' || pathRoute.page === 'details' ? pathRoute.planet.name
+                      : pathRoute.page === 'observe-central' ? (pathSystem.blackHole ? '관측' : pathCentral.name)
+                      : pathRoute.page === 'central' ? pathCentral.name : '행성 목록'}
                   </a>
-                  {route.page === 'details' && <span className="path-detail" aria-current="page">정보</span>}
+                  {pathRoute.page === 'details' && <span className="path-detail" aria-current="page">정보</span>}
                 </>
               )}
-            </>
+            </span>
           )}
         </nav>
         <div className="header-tools">
@@ -341,17 +353,18 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main">
+      <main ref={main} className="app-main" data-flight={travelling}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
-        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy} departing={Boolean(nextObservation)}
+        <div className="flight-status scale-flight-status" role="status">{travelling ? '비행 중' : ''}</div>
+        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
           selected={selectedSystem} onSelect={setSelectedSystem}
           renderer={renderer} frameReady={available} travelling={travelling} />
         {observation && (
-          <div className="observation" hidden={!nextObservation && !viewing} data-pending={waitingForObservation} inert={waitingForObservation}>
-            <PlanetViewport key={observation.system.id} {...observation} canvas={canvas} active={Boolean(nextObservation)}
+          <div className="observation" hidden={!nextObservation && !viewing} data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
+            <PlanetViewport key={observation.system.id} system={observation.system} view={observation.view} canvas={canvas} active={Boolean(nextObservation)}
               renderer={renderer} available={available} frameReady={presentedScene === observation.system}
               unavailable={unavailable} travelling={travelling} onMountFailed={setFailedSystem}
               onSelectBody={id => {

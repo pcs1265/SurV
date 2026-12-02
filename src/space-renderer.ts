@@ -23,6 +23,7 @@ interface FlightMarker {
 
 export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onFlight: (flying: boolean) => void;
+  onFlightProgress: (progress: number) => void;
   onFlightMarker: (marker?: FlightMarker) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
   onError: (error: unknown) => void;
@@ -162,7 +163,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     // Galaxy coordinates are in light-years. The local camera stays in system units
     // so its clip planes retain enough precision for surfaces and atmospheres.
     const canFly = !motion.matches && galaxy && local && sceneSystem;
-    const delta = time - (previousTime ?? time - 16);
+    // Leave enough frames for the HUD handoff when a slow GPU stalls a frame.
+    const delta = Math.min(125, time - (previousTime ?? time - 16));
     const nextProgress = progress === undefined || !canFly ? end
       : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
         : Math.min(end, progress + delta / scaleFlightDuration);
@@ -178,6 +180,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }
     progress = nextProgress;
     previousTime = progress === end ? undefined : time;
+    if (flying || progress !== end) events.onFlightProgress(progress);
     setFlying(progress !== end);
     const timing = quality.begin(time);
     try {

@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 
-export function CameraControls({ label, disabled, atMin, atMax, onZoom, onReset, children }: {
+export function CameraControls({ label, disabled = false, atMin, atMax, onZoom, onReset, children }: {
   label: string;
-  disabled: boolean;
+  disabled?: boolean;
   atMin: boolean;
   atMax: boolean;
   onZoom: (direction: -1 | 1) => void;
