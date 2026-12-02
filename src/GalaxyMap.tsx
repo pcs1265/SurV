@@ -23,9 +23,10 @@ function spectralColor(system: StarSystem) {
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, pending, selected, onSelect, renderer, frameReady, travelling }: {
+export function GalaxyMap({ active, pending, departing, selected, onSelect, renderer, frameReady, travelling }: {
   active: boolean;
   pending: boolean;
+  departing: boolean;
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
@@ -271,7 +272,7 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
           {active && !travelling && markerButtons}
         </div>
       </div>
-      <div className="flight-status" role="status">{travelling ? '은하 지도로 비행 중' : ''}</div>
+      <div className="flight-status" role="status">{travelling ? (departing ? '관측 대상으로 비행 중' : '은하 지도로 비행 중') : ''}</div>
       <div className="galaxy-footer">
         <section className="galaxy-selection hud-panel" aria-labelledby="galaxy-selection-title">
           <div className="galaxy-selection-heading" key={selected.id}>

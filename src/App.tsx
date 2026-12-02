@@ -174,6 +174,7 @@ export function App() {
   const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
   const [observation, setObservation] = useState(() => requestedView(requestedRoute));
   const canvas = useRef<HTMLCanvasElement>(null);
+  const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
   const [failedSystem, setFailedSystem] = useState<StarSystem>();
@@ -221,6 +222,15 @@ export function App() {
       if (signal.aborted) return;
       renderer = createSpaceRenderer(target, {
         onFlight: setTravelling,
+        onFlightMarker: marker => {
+          const element = flightMarker.current;
+          if (!element) return;
+          element.hidden = !marker;
+          if (!marker) return;
+          element.style.transform = `translate(${marker.x}px, ${marker.y}px) translate(-50%, -50%)`;
+          element.style.opacity = String(marker.opacity);
+          element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
+        },
         onFrame: setPresentedScene,
         onError: showFallback,
       });
@@ -327,8 +337,9 @@ export function App() {
       <main ref={main} className="app-main">
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas id="space-canvas" ref={canvas} data-ready={available} />
+          <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
-        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
+        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy} departing={Boolean(nextObservation)}
           selected={selectedSystem} onSelect={setSelectedSystem}
           renderer={renderer} frameReady={available} travelling={travelling} />
         {observation && (

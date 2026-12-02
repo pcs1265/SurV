@@ -5,14 +5,23 @@ import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer'
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import type { StarSystem } from './galaxy';
+import { clamp } from './planets';
 import { createHdrPipeline } from './hdr-pipeline';
 import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
 
+interface FlightMarker {
+  x: number;
+  y: number;
+  opacity: number;
+  ringOpacity: number;
+}
+
 export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onFlight: (flying: boolean) => void;
+  onFlightMarker: (marker?: FlightMarker) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
   onError: (error: unknown) => void;
 }) {
@@ -36,6 +45,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const { signal } = listeners;
   let destination: SpaceDestination = null;
   let sceneSystem: StarSystem | undefined;
+  let stellarRadius = 0;
   let galaxy: GalaxyFrame | undefined;
   let local: { camera: SpaceCamera; hours: number } | undefined;
   let progress: number | undefined;
@@ -63,6 +73,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function setFlying(next: boolean) {
     if (flying === next) return;
     flying = next;
+    if (!next) events.onFlightMarker();
     events.onFlight(next);
   }
 
@@ -175,7 +186,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const error = gl.getError();
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
-    if (presented !== destination) {
+    if (progress === end && presented !== destination) {
       presented = destination;
       events.onFrame(destination);
     }
@@ -193,6 +204,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const sample = overview
         ? sampleScaleFlight(overview, system.position, camera, progress ?? 1)
         : { view: camera, drawSystem: true };
+      if (flying) {
+        const marker = sample.marker;
+        if (marker && sample.focal) {
+          const arrival = smoothStep(Math.max(0, ((progress ?? 1) - .75) / .25));
+          const apparentRadius = stellarRadius * sample.focal / marker.depth;
+          const diskBlend = smoothStep(clamp((apparentRadius - 1.25) / 2, 0, 1));
+          const opacity = 1 - (system.blackHole ? arrival : diskBlend);
+          events.onFlightMarker({ x: marker.x, y: marker.y, opacity, ringOpacity: .65 * (1 - arrival) });
+        } else events.onFlightMarker();
+      }
       // Finish dimming before the black hole switches to its baked sky.
       const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, (progress ?? 1) * 2));
       const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
@@ -272,6 +293,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setSystem(system: StarSystem, world: SpaceScene) {
       sceneSystem = system;
+      stellarRadius = world.light?.radius ?? 0;
       local = undefined;
       systemLayer.setScene(world);
       prepareSystemShaders();

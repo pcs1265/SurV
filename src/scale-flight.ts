@@ -1,6 +1,6 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { smootherStep } from './camera-motion';
-import type { GalaxyFrame } from './galaxy-camera';
+import { galaxyFocalLength, galaxyProjection, type GalaxyFrame } from './galaxy-camera';
 import type { SpaceCamera, Vec3 } from './space-scene';
 import { earthRadiusKm } from './stellar-system';
 
@@ -23,6 +23,12 @@ export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number
     verticalFov: view.projection === 'perspective' ? view.verticalFov : 48,
     center: view.projection === 'perspective' ? view.center : undefined,
   };
+}
+
+function projectSystem(view: SpaceCamera, width: number, height: number) {
+  // Project in local units so the center stays precise even at observation distances.
+  const frame = systemGalaxyFrame(view, [0, 0, 0], width, height);
+  return galaxyProjection({ ...frame, position: view.position })([0, 0, 0]);
 }
 
 export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCamera, progress: number) {
@@ -51,13 +57,27 @@ export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCa
   const offset = Math.max(0, distance - endDistance);
   const [fromX, fromY] = start.center ?? [.5, .5];
   const [toX, toY] = end.center ?? [.5, .5];
-  const view: SpaceCamera = {
+  const center = [fromX + (toX - fromX) * turn, fromY + (toY - fromY) * turn] as const;
+  let view: SpaceCamera = {
     ...end, position: position.toArray(),
     target: position.clone().addScaledVector(direction, distance).toArray(),
     up: upright.clone().applyQuaternion(look).toArray(),
     verticalFov: start.verticalFov + (end.verticalFov - start.verticalFov) * turn,
-    center: [fromX + (toX - fromX) * turn, fromY + (toY - fromY) * turn],
+    center,
     near: end.near + offset, far: end.far + offset,
   };
-  return { view, drawSystem: turn === 1 && distance < end.far * 75 };
+  const { width, height } = start;
+  const departure = galaxyProjection(start)(system);
+  const arrivalPoint = projectSystem(end, width, height);
+  let marker = projectSystem(view, width, height);
+  if (departure && arrivalPoint && marker) {
+    // Move the destination across the screen independently of the changing lens and camera aim.
+    const x = departure.x + (arrivalPoint.x - departure.x) * turn;
+    const y = departure.y + (arrivalPoint.y - departure.y) * turn;
+    view = { ...view, center: [center[0] + (x - marker.x) / width, center[1] + (y - marker.y) / height] };
+    marker = { ...marker, x, y };
+  }
+  const focal = galaxyFocalLength(height, view.verticalFov);
+  const drawSystem = turn === 1 && distance < end.far * 75;
+  return { view, drawSystem, marker, focal };
 }
