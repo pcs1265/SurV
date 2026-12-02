@@ -9,12 +9,12 @@ export const cloudDeckScaleHeight = .012;
 // Layer altitude is measured in planet radii and color is linear RGB.
 export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
   { kind: 'cloud'; thickness?: number; coverage: number; opacity: number }
-  | { kind: 'aurora'; latitude: number; intensity: number }
+  | { kind: 'aurora'; latitude: number; intensity: number; thickness?: number; upperColor?: Vec3 }
 );
 
-// A cloud's altitude is the base of its layer. Thickness uses the same radius units.
-export function cloudLayerThickness(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>) {
-  return layer.thickness ?? .012;
+// Altitude is the base of each layer. Thickness uses the same radius units.
+export function atmosphereLayerThickness(layer: AtmosphereLayer) {
+  return layer.thickness ?? (layer.kind === 'cloud' ? .012 : .034);
 }
 
 export interface AtmosphereOptics {

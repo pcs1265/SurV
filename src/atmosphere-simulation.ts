@@ -108,9 +108,10 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
 }
 
 function auroraSimulation(seed: number): LayerSimulation {
-  const longitudeCount = 128;
+  const longitudeCount = weatherWidth;
   const count = longitudeCount * 2;
   const speed = new Float32Array(count);
+  let hardness = new Float32Array(count), nextHardness = new Float32Array(count);
   let displacement = new Float32Array(count), nextDisplacement = new Float32Array(count);
   let energy = new Float32Array(count), nextEnergy = new Float32Array(count);
 
@@ -122,8 +123,9 @@ function auroraSimulation(seed: number): LayerSimulation {
         const pulses = [event, event - 1, event - 2].map(id => {
           const age = (tick - id * 13) / 39;
           return {
-            center: hash(id, pole, 0, seed) * longitudeCount,
-            width: 4 + hash(id, pole, 1, seed) * 13,
+            center: longitudeCount * (hash(id, 0, 0, seed) + age * .08 + pole * .025 * Math.sin(id)),
+            hardness: .2 + .75 * hash(id, 0, 5, seed),
+            width: longitudeCount * (.03 + hash(id, pole, 1, seed) * .10),
             strength: Math.sin(Math.PI * age) ** 2 * (.6 + .4 * hash(id, pole, 2, seed)),
             direction: hash(id, pole, 3, seed) - .5,
           };
@@ -132,40 +134,38 @@ function auroraSimulation(seed: number): LayerSimulation {
           const index = start + column;
           const left = start + (column + longitudeCount - 1) % longitudeCount;
           const right = start + (column + 1) % longitudeCount;
-          let input = 0, force = 0;
+          let input = 0, force = 0, hardInput = 0;
           for (const pulse of pulses) {
             const delta = column - pulse.center;
             const distance = (delta - longitudeCount * Math.round(delta / longitudeCount)) / pulse.width;
             const precipitation = pulse.strength * Math.exp(-distance * distance);
             input += precipitation;
+            hardInput += precipitation * pulse.hardness;
             force += precipitation * (pulse.direction + .62 * Math.sin(distance * 3.7));
           }
           // Local particle inputs light new arcs and launch damped disturbances around the oval.
           const curvature = displacement[left] + displacement[right] - 2 * displacement[index];
-          speed[index] = .87 * speed[index] + .22 * curvature - .036 * displacement[index] + .42 * force;
+          speed[index] = .87 * speed[index] + .48 * curvature - .06 * displacement[index] + .17 * force;
           nextDisplacement[index] = clamp(displacement[index] + speed[index], -1, 1);
           const upwind = pole === 0 ? left : right;
+          nextHardness[index] = mix(hardness[index], hardInput / Math.max(.08, input), .16);
           nextEnergy[index] = clamp(.87 * mix(energy[index], energy[upwind], .34) + .22 * input);
         }
       }
       [displacement, nextDisplacement] = [nextDisplacement, displacement];
       [energy, nextEnergy] = [nextEnergy, energy];
+      [hardness, nextHardness] = [nextHardness, hardness];
     },
     write(data, offset, blend) {
-      for (let pole = 0; pole < 2; pole++) {
-        for (let column = 0; column < weatherWidth; column++) {
-          const x = column * longitudeCount / weatherWidth;
-          const index = pole * longitudeCount + Math.floor(x);
-          const next = pole * longitudeCount + (Math.floor(x) + 1) % longitudeCount;
-          const fraction = x - Math.floor(x);
-          const input = mix(mix(nextEnergy[index], energy[index], blend), mix(nextEnergy[next], energy[next], blend), fraction);
-          const bend = mix(mix(nextDisplacement[index], displacement[index], blend), mix(nextDisplacement[next], displacement[next], blend), fraction);
-          const activity = clamp((input - .09) * 1.7);
-          const pixel = offset + (pole * weatherWidth + column) * 4;
-          data[pixel] = Math.round(255 * (.5 + .5 * bend));
-          data[pixel + 1] = Math.round(255 * clamp(.13 + .6 * activity + .18 * Math.abs(bend)));
-          data[pixel + 2] = Math.round(255 * activity);
-        }
+      for (let index = 0; index < count; index++) {
+        const input = mix(nextEnergy[index], energy[index], blend);
+        const bend = mix(nextDisplacement[index], displacement[index], blend);
+        const activity = clamp((input - .09) * 1.7);
+        const pixel = offset + index * 4;
+        data[pixel] = Math.round(255 * (.5 + .5 * bend));
+        data[pixel + 1] = Math.round(255 * clamp(.13 + .6 * activity + .18 * Math.abs(bend)));
+        data[pixel + 2] = Math.round(255 * activity);
+        data[pixel + 3] = Math.round(255 * mix(nextHardness[index], hardness[index], blend));
       }
     },
   };

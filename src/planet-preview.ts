@@ -1,7 +1,7 @@
 import { createAtmosphereTexture, orderedAtmosphereLayers } from './atmosphere-layers';
 import { createTexture } from './terrain';
 import { mix, TAU } from './spherical-noise';
-import { cloudDeckScaleHeight, cloudLayerThickness, type PlanetAppearance } from './space-scene';
+import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
 function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
@@ -33,10 +33,17 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const gasGiant = appearance.terrain === 'gas';
   const masks = createAtmosphereTexture(layers, appearance.seed, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight;
-  const shells = layers.map((layer, index) => ({
-    layer, radius: 1 + layer.altitude + (layer.kind === 'cloud' ? cloudLayerThickness(layer) / 2 : 0),
-    mask: masks.subarray(index * shellSize, (index + 1) * shellSize),
-  })).reverse();
+  const shells = layers.flatMap((layer, index) => {
+    const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);
+    const slices = layer.kind === 'aurora' ? 5 : 1;
+    return Array.from({ length: slices }, (_, slice) => {
+      const height = (slice + .5) / slices;
+      const radius = 1 + layer.altitude + atmosphereLayerThickness(layer) * height;
+      const tint = layer.kind === 'aurora' && layer.upperColor ? layer.upperColor : layer.color;
+      const color = layer.color.map((value, channel) => mix(value, tint[channel], height * height));
+      return { layer, mask, radius, color, weight: 1 / slices };
+    });
+  }).sort((a, b) => a.radius - b.radius);
   for (let row = 0; row < size; row++) {
     const y = (.5 - (row + .5) / size) * 2.24;
     for (let column = 0; column < size; column++) {
@@ -58,7 +65,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
-      for (const { layer, radius, mask } of shells) {
+      for (const { layer, radius, mask, color: tint, weight } of shells) {
         const depthSquared = radius * radius - radiusSquared;
         if (depthSquared <= 0) continue;
         const z = Math.sqrt(depthSquared);
@@ -73,8 +80,8 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           }
           alpha = mix(alpha, 1, opacity);
         } else {
-          const glow = sample * layer.intensity * slant * (1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55)));
-          for (let channel = 0; channel < 3; channel++) color[channel] += layer.color[channel] * glow;
+          const glow = weight * sample * layer.intensity * slant * (1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55)));
+          for (let channel = 0; channel < 3; channel++) color[channel] += tint[channel] * glow;
           alpha = Math.max(alpha, Math.min(1, glow ** (1 / 2.2)));
         }
       }

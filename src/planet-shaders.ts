@@ -46,7 +46,10 @@ const optics = /* glsl */ `
     uniform sampler2D weatherMap;
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
-    uniform vec2 layerBoundaries[ATMOSPHERE_BOUNDARIES];
+    uniform mat3 bodyToMagnetic;
+    uniform float auroraPhase;
+    uniform vec3 upperColors[ATMOSPHERE_LAYERS];
+    uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
   #endif
 
   vec2 terrainUv(vec3 direction) {
@@ -161,12 +164,40 @@ const optics = /* glsl */ `
       return weather;
     }
 
+    vec3 auroraEmission(vec3 direction, float radius, int layer) {
+      vec4 parameters = layerParameters[layer];
+      vec3 magnetic = bodyToMagnetic * direction;
+      // Follow the dipole field line down to its footprint on the base of the curtain.
+      float footCos = sqrt(parameters.x / radius) * length(magnetic.xz);
+      float latitude = degrees(acos(clamp(footCos, 0.0, 1.0)));
+      if (abs(latitude - parameters.y) > 16.0) return vec3(0.0);
+      float longitude = atan(magnetic.x, magnetic.z);
+      float row = float(layer) * ${weatherHeight.toFixed(1)} + (magnetic.y < 0.0 ? 0.5 : 1.5);
+      vec2 uv = vec2(longitude / 6.2831853 + .5 / ${weatherWidth.toFixed(1)}, row / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)}));
+      vec4 arc = texture2D(weatherMap, uv);
+      if (arc.b <= 0.0) return vec3(0.0);
+      float phase = magnetic.y < 0.0 ? -auroraPhase : auroraPhase;
+      float fold = sin(9.0 * longitude + phase + 1.7 * sin(4.0 * longitude - 2.0 * phase));
+      float offset = latitude - parameters.y - (arc.r * 2.0 - 1.0) * 9.0 - fold * arc.g * 2.7;
+      float width = .48 + .78 * arc.g;
+      float lateral = offset / width;
+      float sheet = exp(-lateral * lateral);
+      float branch = (offset - 2.4 - 1.7 * fold) / width;
+      sheet += .46 * smoothstep(.32, .85, arc.b) * exp(-branch * branch);
+      float rays = .55 + .45 * pow(.5 + .5 * sin(83.0 * longitude + 4.0 * fold + 3.0 * phase), 2.0);
+      float height = (radius - parameters.x) / parameters.w;
+      float base = .24 * (1.0 - arc.a);
+      float profile = smoothstep(base, base + .14, height) * (1.0 - smoothstep(.32, 1.0, height));
+      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.32, .86, height));
+      return tint * (2.8 * parameters.z * arc.b * sheet * rays * profile / parameters.w);
+    }
+
     float cloudColumn(vec3 ground) {
       float column = 0.0;
       float towardSun = dot(ground, sunDirection);
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
         vec4 parameters = layerParameters[layer];
-        if (parameters.w <= 0.0) continue;
+        if (parameters.y >= 0.0) continue;
         float radius = parameters.x + parameters.w * 0.45;
         float depth = -towardSun + sqrt(max(0.0, radius * radius - dot(ground, ground) + towardSun * towardSun));
         vec3 normal = normalize(ground + depth * sunDirection);
@@ -180,14 +211,16 @@ const optics = /* glsl */ `
   void traceGas(ViewRay ray, float front, float back, float totalLength, inout AtmosphereSample result) {
     if (front <= back) return;
     float viewSteps = ceil(18.0 * (front - back) / totalLength);
-    bool inCloud = false;
+    bool inLayer = false;
     #if ATMOSPHERE_LAYERS > 0
       float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
         vec4 parameters = layerParameters[layer];
-        inCloud = inCloud || (midRadius > parameters.x && midRadius < parameters.x + parameters.w);
+        if (midRadius > parameters.x && midRadius < parameters.x + parameters.w) {
+          inLayer = true;
+          viewSteps = max(parameters.y < 0.0 ? 5.0 : 8.0, viewSteps);
+        }
       }
-      if (inCloud) viewSteps = max(5.0, viewSteps);
     #endif
     float stepSize = (front - back) / viewSteps;
 
@@ -207,14 +240,20 @@ const optics = /* glsl */ `
       float deckDepth = gasGiant ? deckDensity(point) * stepSize : 0.0;
       float cloudDepth = 0.0;
       vec3 cloudLight = vec3(0.0);
+      vec3 auroraLight = vec3(0.0);
       #if ATMOSPHERE_LAYERS > 0
-        if (inCloud) {
+        if (inLayer) {
           float radius = length(point);
           vec3 normal = point / radius;
           vec3 direction = normalize(viewToBody * normal);
           for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
             vec4 parameters = layerParameters[layer];
             if (radius <= parameters.x || radius >= parameters.x + parameters.w) continue;
+            if (parameters.y >= 0.0) {
+              float night = 1.0 - smoothstep(-.25, .3, dot(normal, sunDirection));
+              auroraLight += auroraEmission(direction, radius, layer) * (stepSize * mix(.16, 1.0, night));
+              continue;
+            }
             vec2 weather = cloudWeather(direction, layer);
             float height = (radius - parameters.x) / parameters.w;
             // Denser columns rise higher, while the cloud base remains above the ground.
@@ -230,6 +269,7 @@ const optics = /* glsl */ `
         }
       #endif
       vec3 transmission = result.transmission * exp(-(gasExtinction + deckDepth + cloudDepth) * 0.5);
+      result.light += transmission * auroraLight;
       float visibleSun = sunVisibility(point);
       vec3 direct = vec3(0.0);
       if (visibleSun > 0.0) {
@@ -255,29 +295,6 @@ const optics = /* glsl */ `
     }
   }
 
-  #if ATMOSPHERE_LAYERS > 0
-    void traceAurora(ViewRay ray, float depth, int layer, inout AtmosphereSample result) {
-      vec3 point = ray.closestPoint + depth * ray.towardCamera;
-      vec3 normal = normalize(point);
-      vec3 direction = normalize(viewToBody * normal);
-      vec4 parameters = layerParameters[layer];
-      vec2 uv = terrainUv(direction);
-      uv.x += 0.5 / ${weatherWidth.toFixed(1)};
-      float row = float(layer) * ${weatherHeight.toFixed(1)} + 0.5;
-      float atlasHeight = float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)};
-      vec3 color = layerColors[layer];
-      float slant = 1.0 / max(0.3, abs(dot(normal, ray.towardCamera)));
-      float latitude = abs(uv.y - 0.5) * 180.0;
-      uv.y = (row + (direction.y < 0.0 ? 0.0 : 1.0)) / atlasHeight;
-      vec3 arc = texture2D(weatherMap, uv).rgb;
-      float center = clamp(parameters.y + (arc.r * 2.0 - 1.0) * 9.0, 0.0, 90.0);
-      float width = 0.38 + 2.6 * arc.g;
-      float shape = 1.0 - smoothstep(0.35 * width, 1.6 * width, abs(latitude - center));
-      float mask = arc.b * shape;
-      float night = 1.0 - smoothstep(-0.25, 0.3, dot(normal, sunDirection));
-      result.light += result.transmission * color * (mask * parameters.z * slant * mix(0.16, 1.0, night));
-    }
-  #endif
 
   AtmosphereSample traceAtmosphere(ViewRay ray, float back) {
     float front = sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
@@ -289,14 +306,12 @@ const optics = /* glsl */ `
       // Visit the near side from outside in, then the far side from inside out.
       for (int event = 0; event < ATMOSPHERE_BOUNDARIES * 2; event++) {
         bool nearSide = event < ATMOSPHERE_BOUNDARIES;
-        vec2 boundary = layerBoundaries[nearSide ? event : ATMOSPHERE_BOUNDARIES * 2 - 1 - event];
-        float radius = boundary.x;
+        float radius = layerBoundaries[nearSide ? event : ATMOSPHERE_BOUNDARIES * 2 - 1 - event];
         float squaredDepth = radius * radius - ray.radialSquared;
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
         traceGas(ray, cursor, depth, totalLength, result);
-        if (boundary.y >= 0.0) traceAurora(ray, depth, int(boundary.y), result);
         cursor = depth;
       }
     #endif

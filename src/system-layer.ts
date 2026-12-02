@@ -3,7 +3,7 @@ import {
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
-import { cloudLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
+import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -65,8 +65,11 @@ function opticalUniforms() {
     viewToBody: { value: new Matrix3() },
     weatherMap: { value: null as DataTexture | null },
     layerColors: { value: [] as Vector3[] },
+    upperColors: { value: [] as Vector3[] },
+    bodyToMagnetic: { value: new Matrix3() },
+    auroraPhase: { value: 0 },
     layerParameters: { value: [] as Vector4[] },
-    layerBoundaries: { value: [] as Vector2[] },
+    layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
     terrain: { value: null as DataTexture | null },
     gasGiant: { value: false },
@@ -136,20 +139,22 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
-      const boundaries: Vector2[] = [];
-      optics.layerParameters.value = layers.map((layer, index) => {
+      optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
+      const tilt = (.12 + .12 * hash(11, 0, 0, seed));
+      const azimuth = TAU * hash(12, 0, 0, seed);
+      optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
+      const boundaries: number[] = [];
+      optics.layerParameters.value = layers.map(layer => {
         const base = 1 + layer.altitude;
-        if (layer.kind === 'aurora') {
-          boundaries.push(new Vector2(base, index));
-          return new Vector4(base, layer.latitude, layer.intensity, 0);
-        }
-        const thickness = cloudLayerThickness(layer);
-        boundaries.push(new Vector2(base, -1), new Vector2(base + thickness, -1));
-        return new Vector4(base, -1, layer.opacity, thickness);
+        const thickness = atmosphereLayerThickness(layer);
+        boundaries.push(base, base + thickness);
+        return layer.kind === 'aurora'
+          ? new Vector4(base, layer.latitude, layer.intensity, thickness)
+          : new Vector4(base, -1, layer.opacity, thickness);
       });
-      boundaries.sort((a, b) => b.x - a.x);
+      boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
-      if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0].x);
+      if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
         if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
@@ -173,6 +178,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
+      optics.auroraPhase.value = weatherOffset + (elapsedHours % 12) * TAU / 12;
       const weatherMap = optics.weatherMap.value;
       if (visible && weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
