@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
-import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { createAtmosphereSimulation } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createGlobeTexture, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
@@ -72,6 +72,8 @@ function opticalUniforms() {
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
     weatherMap: { value: null as DataTexture | null },
+    weatherGrid: { value: new Vector3() },
+    weatherRows: { value: [] as number[] },
     layerColors: { value: [] as Vector3[] },
     upperColors: { value: [] as Vector3[] },
     bodyToMagnetic: { value: new Matrix3() },
@@ -154,7 +156,9 @@ function createPlanetMesh(
       weatherOffset = hash(2, 0, 0, seed) * TAU;
       optics.weatherMap.value?.dispose();
       weather = layers.length ? createAtmosphereSimulation(layers, planet.appearance) : undefined;
-      optics.weatherMap.value = weather ? sceneTexture(weather.data, weatherWidth, weatherHeight * layers.length) : null;
+      optics.weatherMap.value = weather ? sceneTexture(weather.data, weather.width, weather.height) : null;
+      if (weather) optics.weatherGrid.value.set(weather.width, weather.cloudRows, weather.height);
+      optics.weatherRows.value = weather?.layerRows ?? [];
       optics.gasGiant.value = gasGiant;
       surface.visible = !gasGiant;
       setOptics(optics, planet.appearance.atmosphere);
@@ -177,11 +181,8 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
-      const oceanClouds = planet.appearance.terrain === 'ocean' && layers.some(layer => layer.kind === 'cloud') ? 1 : 0;
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
-        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length
-          && material.defines.OCEAN_CLOUDS === oceanClouds) continue;
-        material.defines.OCEAN_CLOUDS = oceanClouds;
+        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
         material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
         material.needsUpdate = true;

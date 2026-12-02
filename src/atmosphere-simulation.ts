@@ -5,8 +5,9 @@ import { auroraBandOffsets, auroraLatitudeRange } from './aurora-profile';
 
 export const auroraCurtainCount = auroraBandOffsets.length;
 const auroraTimeScale = .1;
-export const weatherWidth = 256;
-export const weatherHeight = 128;
+export const auroraWidth = 256;
+const cloudWidth = 256;
+const cloudHeight = 128;
 const stepHours = .05;
 const cloudTimeScale = .16;
 const historySteps = 48;
@@ -14,13 +15,23 @@ const cloudHistorySteps = 24;
 const textureFramesPerStep = 64;
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 
+function cloudGrid(planet: PlanetAppearance) {
+  const resolution = planet.terrain === 'ocean' ? 2 : 1;
+  return { width: cloudWidth * resolution, height: cloudHeight * resolution };
+}
+
 interface LayerSimulation {
   step: (tick: number) => void;
   write: (data: Uint8Array, offset: number, blend: number) => void;
 }
 
-function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance): LayerSimulation {
-  const count = weatherWidth * weatherHeight;
+function cloudSimulation(
+  layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance, width: number, height: number,
+): LayerSimulation {
+  // Keep the wind's angular velocity and convergence at the same physical scale on either grid.
+  const longitudeScale = width / cloudWidth;
+  const latitudeScale = (height - 1) / (cloudHeight - 1);
+  const count = width * height;
   const wind = new Float32Array(count * 2);
   const uplift = new Float32Array(count);
   const frontSin = new Float32Array(count);
@@ -33,14 +44,14 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
   const variant = planet.surfaceVariant ?? 0;
   const prevailing = hash(1, 0, 0, seed) > .5 ? 1 : -1;
 
-  for (let row = 0; row < weatherHeight; row++) {
-    const latitude = (row / (weatherHeight - 1) - .5) * Math.PI;
+  for (let row = 0; row < height; row++) {
+    const latitude = (row / (height - 1) - .5) * Math.PI;
     const horizontal = Math.cos(latitude);
     const y = Math.sin(latitude);
-    for (let column = 0; column < weatherWidth; column++) {
-      const longitude = column * TAU / weatherWidth;
+    for (let column = 0; column < width; column++) {
+      const longitude = column * TAU / width;
       const x = horizontal * Math.cos(longitude), z = horizontal * Math.sin(longitude);
-      const index = row * weatherWidth + column;
+      const index = row * width + column;
       const flow = noise(x * 3, y * 3, z * 3, seed);
       const eddy = noise(x * 14, y * 14, z * 14, seed + 2);
       const convergence = noise(x * 5, y * 7, z * 5, seed + 1);
@@ -80,25 +91,26 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
   return {
     step(tick) {
       const sin = Math.sin(tick * .075), cos = Math.cos(tick * .075);
-      for (let row = 0; row < weatherHeight; row++) {
-        for (let column = 0; column < weatherWidth; column++) {
-          const index = row * weatherWidth + column;
+      for (let row = 0; row < height; row++) {
+        for (let column = 0; column < width; column++) {
+          const index = row * width + column;
           const front = sin * frontCos[index] + cos * frontSin[index];
-          const x = column - wind[index * 2] - front * .42;
-          const y = clamp(row - wind[index * 2 + 1], 0, weatherHeight - 1);
+          const x = column - (wind[index * 2] + front * .42) * longitudeScale;
+          const y = clamp(row - wind[index * 2 + 1] * latitudeScale, 0, height - 1);
           const x0 = Math.floor(x), y0 = Math.floor(y);
-          const left = (x0 + weatherWidth) % weatherWidth;
-          const right = (left + 1) % weatherWidth;
-          const top = y0 * weatherWidth;
-          const bottom = Math.min(y0 + 1, weatherHeight - 1) * weatherWidth;
+          const left = (x0 + width) % width;
+          const right = (left + 1) % width;
+          const top = y0 * width;
+          const bottom = Math.min(y0 + 1, height - 1) * width;
           const dx = x - x0, dy = y - y0;
           const carriedVapor = mix(mix(vapor[top + left], vapor[top + right], dx), mix(vapor[bottom + left], vapor[bottom + right], dx), dy);
           const carriedWater = mix(mix(water[top + left], water[top + right], dx), mix(water[bottom + left], water[bottom + right], dx), dy);
 
           // Moist air cools in rising regions. Condensate evaporates in dry air and is lost to precipitation.
-          const east = row * weatherWidth + (column + 1) % weatherWidth;
-          const north = Math.min(row + 1, weatherHeight - 1) * weatherWidth + column;
-          const windConvergence = wind[index * 2] - wind[east * 2] + wind[index * 2 + 1] - wind[north * 2 + 1];
+          const east = row * width + (column + 1) % width;
+          const north = Math.min(row + 1, height - 1) * width + column;
+          const windConvergence = (wind[index * 2] - wind[east * 2]) * longitudeScale
+            + (wind[index * 2 + 1] - wind[north * 2 + 1]) * latitudeScale;
           const risingAir = (uplift[index] - .5) * .85 + .22 * front + 1.2 * windConvergence;
           const carriedWarmth = mix(mix(warmth[top + left], warmth[top + right], dx), mix(warmth[bottom + left], warmth[bottom + right], dx), dy);
           const supply = .38 + .27 * layer.coverage + .29 * (uplift[index] - .5) + .18 * front;
@@ -128,8 +140,8 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
   };
 }
 
-function auroraSimulation(seed: number, hydrogen: boolean): LayerSimulation {
-  const longitudeCount = weatherWidth;
+function auroraSimulation(seed: number, hydrogen: boolean, width = auroraWidth): LayerSimulation {
+  const longitudeCount = auroraWidth;
   const count = longitudeCount * 2 * auroraCurtainCount;
   const speed = new Float32Array(count);
   const oval = new Float32Array(count);
@@ -207,11 +219,19 @@ function auroraSimulation(seed: number, hydrogen: boolean): LayerSimulation {
         const bend = oval[index] + 1.8 * mix(nextDisplacement[index], displacement[index], blend);
         const activity = (hydrogen ? .21 : .055) + .86 * input;
         const detail = .24 + 1.45 * structure[index];
-        const pixel = offset + index * 4;
+        const row = Math.floor(index / longitudeCount);
+        const pixel = offset + (row * width + index % longitudeCount) * 4;
         data[pixel] = Math.round(255 * (.5 + .5 * bend / auroraLatitudeRange));
         data[pixel + 1] = Math.round(255 * clamp(mix(nextDiffuse[index], diffuse[index], blend)));
         data[pixel + 2] = Math.round(255 * clamp(activity * detail));
         data[pixel + 3] = Math.round(255 * mix(nextHardness[index], hardness[index], blend));
+      }
+      // Repeat the native aurora rows across a wider cloud atlas for seamless longitude filtering.
+      if (width === longitudeCount) return;
+      for (let row = 0; row < 2 * auroraCurtainCount; row++) {
+        const start = offset + row * width * 4;
+        const end = start + longitudeCount * 4;
+        data.copyWithin(end, start, end);
       }
     },
   };
@@ -220,37 +240,46 @@ function auroraSimulation(seed: number, hydrogen: boolean): LayerSimulation {
 // Still previews sample the same three independently driven curtains at the initial epoch.
 export function initialAuroraState(seed: number, hydrogen: boolean) {
   const model = auroraSimulation(seed, hydrogen);
-  const data = new Uint8Array(weatherWidth * 2 * auroraCurtainCount * 4);
+  const data = new Uint8Array(auroraWidth * 2 * auroraCurtainCount * 4);
   for (let tick = 1 - historySteps; tick <= 0; tick++) model.step(tick);
   model.write(data, 0, 1);
   return data;
 }
 
 export function initialCloudState(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance) {
-  const model = cloudSimulation(layer, seed, planet);
-  const data = new Uint8Array(weatherWidth * weatherHeight * 4);
+  const { width, height } = cloudGrid(planet);
+  const model = cloudSimulation(layer, seed, planet, width, height);
+  const data = new Uint8Array(width * height * 4);
   for (let tick = 1 - cloudHistorySteps; tick <= 1; tick++) model.step(tick);
   model.write(data, 0, 0);
-  return data;
+  return { data, width, height };
 }
 
 export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], planet: PlanetAppearance) {
-  const data = new Uint8Array(weatherWidth * weatherHeight * layers.length * 4);
+  const grid = cloudGrid(planet);
+  const width = layers.some(layer => layer.kind === 'cloud') ? grid.width : auroraWidth;
+  let height = 0;
   const simulations = layers.map((layer, index) => {
+    const row = height;
+    height += layer.kind === 'cloud' ? grid.height : 2 * auroraCurtainCount;
     const layerSeed = planet.seed + (index + 1) * 31337;
-    const create = () => layer.kind === 'cloud' ? cloudSimulation(layer, layerSeed, planet) : auroraSimulation(layerSeed, layer.spectrum === 'hydrogen');
+    const create = () => layer.kind === 'cloud'
+      ? cloudSimulation(layer, layerSeed, planet, width, grid.height)
+      : auroraSimulation(layerSeed, layer.spectrum === 'hydrogen', width);
     const history = layer.kind === 'cloud' ? cloudHistorySteps : historySteps;
     return {
-      create, model: create(), tick: -history, history, textureFrame: NaN,
+      create, model: create(), row, tick: -history, history, textureFrame: NaN,
       timeScale: layer.kind === 'cloud' ? cloudTimeScale : auroraTimeScale,
     };
   });
 
+  const data = new Uint8Array(width * height * 4);
   return {
-    data,
+    data, width, height, cloudRows: grid.height,
+    layerRows: simulations.map(simulation => simulation.row),
     advance(hours: number) {
       let changed = false;
-      for (const [index, simulation] of simulations.entries()) {
+      for (const simulation of simulations) {
         const textureFrame = Math.round(hours * simulation.timeScale / stepHours * textureFramesPerStep);
         if (textureFrame === simulation.textureFrame) continue;
         const position = textureFrame / textureFramesPerStep;
@@ -262,7 +291,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
           simulation.tick = target - simulation.history;
         }
         while (simulation.tick < target) simulation.model.step(++simulation.tick);
-        simulation.model.write(data, index * weatherWidth * weatherHeight * 4, position - whole);
+        simulation.model.write(data, simulation.row * width * 4, position - whole);
         simulation.textureFrame = textureFrame;
         changed = true;
       }

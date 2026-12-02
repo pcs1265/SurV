@@ -1,5 +1,4 @@
-import { cloudDetail } from './cloud-detail';
-import { auroraCurtainCount, initialAuroraState, initialCloudState, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 import { auroraBandOffsets, auroraBandStrengths, auroraLatitudeRange } from './aurora-profile';
@@ -30,13 +29,12 @@ export function createAtmosphereTexture(
     const azimuth = TAU * hash(12, 0, 0, seed);
     const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
     for (let row = 0; row < height; row++) {
-      const weatherRow = row / (height - 1) * (weatherHeight - 1);
+      const weatherRow = clouds ? row / (height - 1) * (clouds.height - 1) : 0;
       const top = Math.floor(weatherRow);
-      const bottom = Math.min(top + 1, weatherHeight - 1);
+      const bottom = clouds ? Math.min(top + 1, clouds.height - 1) : 0;
       const latitude = (row / (height - 1) - .5) * Math.PI;
       const y = Math.sin(latitude);
       const horizontal = Math.cos(latitude);
-      const footprint = Math.max(TAU * horizontal / width, Math.PI / (height - 1));
       for (let column = 0; column < width; column++) {
         const { angle, cos, sin } = longitude[column];
         const x = horizontal * cos;
@@ -44,14 +42,13 @@ export function createAtmosphereTexture(
         const pixel = ((index * height + row) * width + column) * layerTextureChannels;
         let density = 0, diffuse = 0, nitrogen = 0;
         if (clouds) {
-          const weatherColumn = column / width * weatherWidth;
+          const weatherColumn = column / width * clouds.width;
           const left = Math.floor(weatherColumn);
-          const right = (left + 1) % weatherWidth;
+          const right = (left + 1) % clouds.width;
           const u = weatherColumn - left;
-          const above = mix(clouds[(top * weatherWidth + left) * 4], clouds[(top * weatherWidth + right) * 4], u);
-          const below = mix(clouds[(bottom * weatherWidth + left) * 4], clouds[(bottom * weatherWidth + right) * 4], u);
+          const above = mix(clouds.data[(top * clouds.width + left) * 4], clouds.data[(top * clouds.width + right) * 4], u);
+          const below = mix(clouds.data[(bottom * clouds.width + left) * 4], clouds.data[(bottom * clouds.width + right) * 4], u);
           density = mix(above, below, weatherRow - top) / 255;
-          density += cloudDetail(density, x, y, z, index, footprint);
         } else if (layer.kind === 'cloud') {
           const warp = noise(x * 4, y * 4, z * 4, layerSeed - 1) - .5;
           const weather = fractalNoise(x + warp * .28, y * 1.8, z - warp * .3, layerSeed, 6);
@@ -65,11 +62,11 @@ export function createAtmosphereTexture(
           const lon = Math.atan2(mx, mz);
           const lat = Math.asin(Math.min(1, Math.abs(my))) * 180 / Math.PI;
           if (arcs && Math.abs(lat - layer.latitude) < 16) {
-            const u = ((lon / TAU + 1) % 1) * weatherWidth;
+            const u = ((lon / TAU + 1) % 1) * auroraWidth;
             const cell = Math.floor(u);
-            const next = (cell + 1) % weatherWidth;
+            const next = (cell + 1) % auroraWidth;
             for (let curtain = 0; curtain < auroraCurtainCount; curtain++) {
-              const start = (curtain * 2 + Number(my >= 0)) * weatherWidth;
+              const start = (curtain * 2 + Number(my >= 0)) * auroraWidth;
               const sample = (channel: number) => mix(arcs[(start + cell) * 4 + channel], arcs[(start + next) * 4 + channel], u - cell) / 255;
               const offset = lat - layer.latitude - auroraBandOffsets[curtain] - (sample(0) * 2 - 1) * auroraLatitudeRange;
               const activity = sample(2);

@@ -1,7 +1,6 @@
-import { cloudDetailShader } from './cloud-detail';
 import { terrainRelief } from './terrain';
 import { solarOptics } from './solar-transmission';
-import { auroraCurtainCount, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { auroraCurtainCount, auroraWidth } from './atmosphere-simulation';
 import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
 
 export const vertexShader = /* glsl */ `
@@ -40,6 +39,9 @@ const optics = /* glsl */ `
 
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
+    // Atlas width, rows per cloud layer, and total atlas height in texels.
+    uniform vec3 weatherGrid;
+    uniform float weatherRows[ATMOSPHERE_LAYERS];
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
     uniform mat3 bodyToMagnetic;
@@ -66,18 +68,13 @@ const optics = /* glsl */ `
     vec3 towardCamera;
     vec3 closestPoint;
     float radialSquared;
-    float cloudFootprint;
   };
 
   ViewRay viewRay() {
     vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
     vec3 point = (viewPoint - centerInView) / bodyRadius;
     vec3 closestPoint = point - dot(point, towardCamera) * towardCamera;
-    float cloudFootprint = 0.0;
-    #if OCEAN_CLOUDS
-      cloudFootprint = max(length(dFdx(point)), length(dFdy(point)));
-    #endif
-    return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint), cloudFootprint);
+    return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
   uniform float sampleQuality;
@@ -108,40 +105,29 @@ const optics = /* glsl */ `
   };
 
   #if ATMOSPHERE_LAYERS > 0
-    #if OCEAN_CLOUDS
-      ${cloudDetailShader}
-    #else
-      float cloudNoise(vec3 p) {
-        vec3 cell = floor(p);
-        vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
-        vec4 corners = dot(cell, vec3(1.0, 57.0, 113.0)) + vec4(0.0, 1.0, 57.0, 58.0);
-        vec4 values = mix(fract(sin(corners) * 4375.53), fract(sin(corners + 113.0) * 4375.53), t.z);
-        return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
-      }
-    #endif
+    float cloudNoise(vec3 p) {
+      vec3 cell = floor(p);
+      vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
+      vec4 corners = dot(cell, vec3(1.0, 57.0, 113.0)) + vec4(0.0, 1.0, 57.0, 58.0);
+      vec4 values = mix(fract(sin(corners) * 4375.53), fract(sin(corners + 113.0) * 4375.53), t.z);
+      return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
+    }
 
-    vec2 cloudWeather(vec3 direction, int layer, float footprint) {
+    vec2 cloudWeather(vec3 direction, int layer) {
       vec2 uv = terrainUv(direction);
-      uv.x += 0.5 / ${weatherWidth.toFixed(1)};
-      uv.y = (float(layer) * ${weatherHeight.toFixed(1)} + 0.5 + uv.y * ${(weatherHeight - 1).toFixed(1)})
-        / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)});
+      uv.x += 0.5 / weatherGrid.x;
+      uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
       vec2 weather = texture2D(weatherMap, uv).rg;
       if (weather.r > 0.0) {
         float drift = atmosphereMotion.x * 6.2831853;
         vec3 parcel = direction;
         parcel.xz = mat2(cos(drift), sin(drift), -sin(drift), cos(drift)) * parcel.xz;
-        #if OCEAN_CLOUDS
-          float detail = cloudDetail(vec3(parcel.z, -parcel.y, parcel.x), weather.r, layer, footprint);
-          weather.r = clamp(weather.r + detail, 0.0, 1.0);
-          weather.g = clamp(weather.g + 0.36 * detail, 0.0, 1.0);
-        #else
-          parcel += float(layer) * 2.74;
-          float eddy = cloudNoise(parcel * 81.0);
-          float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
-          float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
-          weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
-          weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
-        #endif
+        parcel += float(layer) * 2.74;
+        float eddy = cloudNoise(parcel * 81.0);
+        float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
+        float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
+        weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
+        weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
       return weather;
     }
@@ -171,9 +157,9 @@ const optics = /* glsl */ `
         (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
       float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
         (6.2831853 * horizontal * radius);
-      float row = float(layer) * ${weatherHeight.toFixed(1)} + (magnetic.y < 0.0 ? 0.5 : 1.5);
-      float textureHeight = float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)};
-      vec2 uv = vec2(longitude + .5 / ${weatherWidth.toFixed(1)}, row / textureHeight);
+      float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
+      float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
+      vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
       float height = (radius - parameters.x) / parameters.w;
       float fade = smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
       bool hydrogen = hydrogenAuroras[layer];
@@ -181,11 +167,11 @@ const optics = /* glsl */ `
       const vec3 strengths = vec3(${auroraBandStrengths.map(strength => strength.toFixed(2)).join(', ')});
       vec3 column = vec3(0.0);
       for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
-        vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / textureHeight);
+        vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
         vec4 arc = texture2D(weatherMap, sampleUv);
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         if (abs(offset) > 3.2) continue;
-        float nextCenter = texture2D(weatherMap, sampleUv + vec2(0.5 * longitudeStep, 0.0)).r;
+        float nextCenter = texture2D(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0)).r;
         float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
         float width = (hydrogen ? .23 : .15) + .12 * arc.b;
         float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
@@ -209,7 +195,7 @@ const optics = /* glsl */ `
         + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * nitrogen * column.z));
     }
 
-    float cloudColumn(vec3 ground, float footprint) {
+    float cloudColumn(vec3 ground) {
       float column = 0.0;
       float towardSun = dot(ground, sunDirection);
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
@@ -218,9 +204,8 @@ const optics = /* glsl */ `
         float radius = parameters.x + parameters.w * 0.45;
         float depth = -towardSun + sqrt(max(0.0, radius * radius - dot(ground, ground) + towardSun * towardSun));
         vec3 normal = normalize(ground + depth * sunDirection);
-        float grazing = max(0.2, dot(normal, sunDirection));
-        float coverage = cloudWeather(normalize(viewToBody * normal), layer, footprint / grazing).r;
-        column += -log(max(0.025, 1.0 - coverage * parameters.z)) / grazing;
+        float coverage = cloudWeather(normalize(viewToBody * normal), layer).r;
+        column += -log(max(0.025, 1.0 - coverage * parameters.z)) / max(0.2, dot(normal, sunDirection));
       }
       return column;
     }
@@ -279,10 +264,7 @@ const optics = /* glsl */ `
               auroraLight += auroraEmission(direction, radius, magneticStep, layer) * (stepSize * visibility);
               continue;
             }
-            // A grazing ray spans a wider range of directions within the same integration step.
-            float angularStep = stepSize * sqrt(max(0.0, ray.radialSquared)) / (radius * radius);
-            float footprint = max(ray.cloudFootprint, angularStep);
-            vec2 weather = cloudWeather(direction, layer, footprint);
+            vec2 weather = cloudWeather(direction, layer);
             float height = (radius - parameters.x) / parameters.w;
             // Denser columns rise higher, while the cloud base remains above the ground.
             float top = mix(0.35, 1.0, weather.g);
@@ -408,7 +390,7 @@ export const surfaceShader = /* glsl */ `
     if (visibility > 0.0 && direct > 0.0) visibility *= terrainSunVisibility(direction, texel.a, dx, dy);
     vec3 transmitted = atmosphereRadius > 1.0 && direct > 0.0 ? sunTransmission(point) : vec3(1.0);
     #if ATMOSPHERE_LAYERS > 0
-      if (direct > 0.0) transmitted *= exp(-cloudColumn(point, ray.cloudFootprint));
+      if (direct > 0.0) transmitted *= exp(-cloudColumn(point));
     #endif
     vec3 surface = albedo * (0.008 + direct * visibility * sunlight * transmitted);
     if (atmosphereRadius > 1.0) {
