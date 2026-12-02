@@ -3,6 +3,7 @@ import { seaLevels, surfaceScales } from './terrain';
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
 export const auroraCurtainCount = 3;
+export const auroraTimeScale = .1;
 export const weatherWidth = 256;
 export const weatherHeight = 128;
 const stepHours = .05;
@@ -191,7 +192,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
     const layerSeed = planet.seed + (index + 1) * 31337;
     const create = () => layer.kind === 'cloud' ? cloudSimulation(layer, layerSeed, planet) : auroraSimulation(layerSeed);
     const history = layer.kind === 'cloud' ? cloudHistorySteps : historySteps;
-    return { create, model: create(), tick: -history, history, timeScale: layer.kind === 'cloud' ? cloudTimeScale : 1 };
+    return { create, model: create(), tick: -history, history, timeScale: layer.kind === 'cloud' ? cloudTimeScale : auroraTimeScale };
   });
   let lastHours = NaN;
 

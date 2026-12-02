@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
-import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { auroraTimeScale, createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
@@ -178,7 +178,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
-      optics.auroraPhase.value = weatherOffset + (elapsedHours % 12) * TAU / 12;
+      optics.auroraPhase.value = weatherOffset + (elapsedHours * auroraTimeScale % 12) * TAU / 12;
       const weatherMap = optics.weatherMap.value;
       if (visible && weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);

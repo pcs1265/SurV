@@ -165,25 +165,24 @@ const optics = /* glsl */ `
     }
 
     float curtainEmission(float longitude, float latitudeOffset, float height, float phase, vec4 arc) {
-      float fold = sin(9.0 * longitude + phase + 1.7 * sin(4.0 * longitude - 2.0 * phase));
-      float offset = latitudeOffset - (arc.r * 2.0 - 1.0) * 9.0 - fold * arc.g * 2.7;
-      float width = .48 + .78 * arc.g;
+      float sweep = sin(3.0 * longitude - phase);
+      float fold = sin(8.0 * longitude + phase + 1.35 * sweep);
+      float ripple = sin(17.0 * longitude - phase + 1.6 * fold);
+      float offset = latitudeOffset - (arc.r * 2.0 - 1.0) * 6.5
+        - (.8 * sweep + 1.65 * fold + .35 * ripple) * arc.g;
+      float width = .58 + .82 * arc.g;
       float lateral = offset / width;
-      float sheet = exp(-lateral * lateral);
       if (abs(lateral) > 3.2) return 0.0;
-      // Each ray has a narrow footprint and a continuous column along the field.
-      // Sample its footprint once in magnetic longitude at every altitude.
-      float beamCoord = longitude * (74.0 / 6.2831853) + 0.46 * fold + 0.24 * sin(3.0 * longitude + phase);
-      float cell = mod(floor(beamCoord), 74.0);
-      vec2 seed = fract(sin(vec2(cell * 17.3 + 4.7, cell * 31.1 + 9.4)) * 4375.53);
-      float beamOffset = fract(beamCoord) - (0.3 + 0.4 * seed.x);
-      float widthInCell = .065 + .09 * seed.y;
-      float core = exp(-beamOffset * beamOffset / (widthInCell * widthInCell));
-      float rayTop = clamp(.36 + .40 * seed.x + .28 * arc.b + .10 * sin(phase + cell), .36, 1.0);
-      float base = .13 * (1.0 - arc.a);
-      float onset = smoothstep(base, base + .075, height);
-      float lowerArc = .82 * exp(-3.6 * height) * (1.0 - smoothstep(.36, .65, height));
-      float ray = core * (1.2 + seed.y) * (1.0 - smoothstep(rayTop - .22, rayTop, height));
+      float sheet = exp(-lateral * lateral) * (1.0 - smoothstep(2.4, 3.2, abs(lateral)));
+      // Neighboring rays share a continuous ribbon. Warp the pleats at their magnetic footprints.
+      float pleat = .5 + .5 * sin(39.0 * longitude + 2.8 * fold + 1.15 * ripple);
+      float fibers = .5 + .5 * sin(67.0 * longitude + 2.4 * ripple - 1.5 * sweep);
+      float column = .27 + .64 * pleat * pleat + .23 * fibers * fibers * pleat;
+      float top = .43 + .18 * (.5 + .5 * ripple) + .16 * arc.b + .13 * pleat;
+      float base = .09 * (1.0 - arc.a);
+      float onset = smoothstep(base, base + .11, height);
+      float lowerArc = .52 * exp(-3.8 * height) * (1.0 - smoothstep(.26, .57, height));
+      float ray = column * (1.0 - smoothstep(top - .32, top, height));
       return arc.b * sheet * onset * (lowerArc + ray);
     }
 
@@ -208,7 +207,7 @@ const optics = /* glsl */ `
         if (arc.b > 0.0) emission += curtainEmission(longitude + band * 1.85,
           latitude - parameters.y - separation, height, phase + band * 2.2, arc);
       }
-      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.34, .78, height));
+      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.25, .78, height));
       return tint * (3.4 * parameters.z * emission / parameters.w);
     }
 
@@ -238,7 +237,7 @@ const optics = /* glsl */ `
         vec4 parameters = layerParameters[layer];
         if (midRadius > parameters.x && midRadius < parameters.x + parameters.w) {
           inLayer = true;
-          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(8.0 * (front - back) / parameters.w), 8.0, 40.0);
+          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(12.0 * (front - back) / parameters.w), 12.0, 56.0);
           viewSteps = max(samples, viewSteps);
         }
       }
