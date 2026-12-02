@@ -111,6 +111,14 @@ h1, h2, h3, p { margin: 0; }
 [data-page-heading]:focus { outline: none; }
 
 .app-main { position: relative; grid-area: main; min-width: 0; min-height: 0; background: var(--surface); }
+.topbar[hidden], .app-main[hidden] { display: none; }
+.webgl-error {
+  grid-area: 1 / 1 / -1 / -1; align-self: center; justify-self: center;
+  display: grid; justify-items: center; gap: 20px; max-width: 32rem;
+  padding: 24px; text-align: center;
+}
+.webgl-error h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+.webgl-error p { margin-top: 10px; color: var(--muted); }
 .app-scroll { position: relative; background: var(--surface); height: 100%; overflow: auto; overscroll-behavior: contain; }
 .explorer {
   --explorer-menu-width: 460px;
@@ -154,7 +162,6 @@ h1, h2, h3, p { margin: 0; }
   background: var(--panel); font-size: .875rem; font-weight: 700; white-space: nowrap;
 }
 .stage { position: relative; display: grid; place-items: center; min-width: 0; touch-action: none; }
-.orbit-map-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .planet-input { position: absolute; inset: 0; cursor: grab; touch-action: none; outline-offset: -3px; }
 .planet-input.dragging { cursor: grabbing; }
 .sky-markers {
@@ -186,21 +193,10 @@ h1, h2, h3, p { margin: 0; }
 }
 .marker-label:hover, .marker-dot:hover + .marker-label { border-color: currentColor; }
 .marker-left .marker-label { --marker-offset: calc(-100% - 13px); }
-.planet-fallback { z-index: 1; display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--muted); padding: 12px; }
-.planet-fallback-preview { display: block; width: clamp(100px, 32vmin, 260px); height: auto; aspect-ratio: 1; }
-.star-preview {
-  width: min(48vw, 168px); aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle at 42% 39%, #fff3bf, #ffc97f 55%, #ce7c39 88%);
-  box-shadow: 0 0 26px #ffa65d66;
-}
 
 .controls { display: flex; justify-content: center; align-items: center; gap: 4px; flex: none; }
 .camera-controls {
   width: max-content; padding: 3px; background: var(--hud-surface); border: 1px solid var(--hud-line); border-radius: 11px;
-}
-.black-hole-fallback {
-  display: block; width: min(100%, 760px); height: auto; max-height: 54dvh;
-  object-fit: contain; border-radius: 10px;
 }
 .disk-presets { display: flex; gap: 4px; }
 .disk-presets button {
@@ -311,17 +307,15 @@ h1, h2, h3, p { margin: 0; }
 }
 .metrics dt { color: var(--muted); font-size: .875rem; }
 .metrics dd { margin: 0; font-size: .9rem; text-align: right; }
-.resources, .fallback-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
-.resources li, .fallback-list a {
+.resources { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.resources li {
   border: 1px solid var(--line); background: #1b263c; border-radius: 8px;
   color: #d3ddf5; padding: 5px 9px; font-size: .875rem;
 }
-.fallback-list { justify-content: center; }
-.fallback-list a { display: grid; place-items: center; min-height: 44px; }
 
 @media (hover: hover) {
   .controls button:hover:not(:disabled), .planet-card:hover,
-  .star-link:hover, .details-link:hover, .fallback-list a:hover,
+  .star-link:hover, .details-link:hover,
   .fullscreen-button:hover { border-color: var(--accent); }
 }
 
@@ -347,7 +341,7 @@ h1, h2, h3, p { margin: 0; }
   cursor: grab; touch-action: none; outline-offset: -3px;
 }
 .galaxy-field.dragging { cursor: grabbing; }
-.galaxy-canvas, .galaxy-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.galaxy-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .galaxy-marker {
   position: absolute; inset: 0 auto auto 0; width: 26px; height: 26px; padding: 0;
   border: 0; border-radius: 50%; background: transparent; pointer-events: auto; color: var(--star-color);
@@ -514,7 +508,7 @@ h1, h2, h3, p { margin: 0; }
 
 @media (prefers-reduced-motion: no-preference) {
   .catalog-header, .section-heading, .planet-list > li, .catalog > .star-link,
-  .dossier-header, .detail-panel, .planet-fallback {
+  .dossier-header, .detail-panel {
     animation: content-enter var(--motion-enter) var(--ease-out) backwards;
   }
   .section-heading, .dossier-header { animation-delay: 24ms; }

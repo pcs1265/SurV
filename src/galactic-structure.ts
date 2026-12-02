@@ -18,12 +18,6 @@ export const catalogStars = measuredStars.map(([x, y, z, magnitude, temperature]
   position: inGalaxy(x, y, z), magnitude, temperature,
 }));
 
-export const catalogSkyPoints = catalogStars.map(star => ({
-  position: star.position,
-  size: 1,
-  tone: Math.min(1, 10 ** (-.4 * (star.magnitude - 4.5))),
-}));
-
 const centers = formationRegions.map(([x, y, z, uncertainty]) => ({
   position: inGalaxy(x, y, z), uncertainty, distance: Math.hypot(x, y, z),
 }));

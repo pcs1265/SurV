@@ -6,7 +6,6 @@ import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
 import { createGalaxyFrame, fitGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
 import type { SpaceRenderer } from './space-renderer';
-import type { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
@@ -26,7 +25,7 @@ export interface GalaxyMapControls {
   reset: () => void;
 }
 
-export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSelect, renderer, showFallback, travelling, onCameraStatus }: {
+export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSelect, renderer, travelling, onCameraStatus }: {
   ref: Ref<GalaxyMapControls>;
   viewportCanvas: RefObject<HTMLCanvasElement | null>;
   onCameraStatus: (status: GalaxyCameraStatus) => void;
@@ -35,11 +34,8 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   selected: StarSystem;
   onSelect: (system: StarSystem) => void;
   renderer?: SpaceRenderer;
-  showFallback: boolean;
   travelling: boolean;
 }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const fallback = useRef<ReturnType<typeof createGalaxyFallback>>(undefined);
   const field = useRef<HTMLDivElement>(null);
   const markerLayer = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
@@ -129,29 +125,6 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       if (button.dataset.labelLeft !== labelLeft) button.dataset.labelLeft = labelLeft;
     }
   }, [active, height, project, travelling, width]);
-
-  useEffect(() => {
-    if (!showFallback) {
-      fallback.current = undefined;
-      return;
-    }
-    if (!active || width <= 1 || height <= 1) return;
-    const target = canvas.current;
-    if (!target) return;
-    if (fallback.current) {
-      fallback.current.draw(galaxyFrame, project);
-      return;
-    }
-    let cancelled = false;
-    void import('./galaxy-fallback').then(({ createGalaxyFallback }) => {
-      if (cancelled) return;
-      fallback.current = createGalaxyFallback(target);
-      fallback.current?.draw(galaxyFrame, project);
-    }).catch(error => {
-      if (!cancelled) console.warn('Galaxy fallback is unavailable', error);
-    });
-    return () => { cancelled = true; };
-  }, [active, galaxyFrame, height, project, showFallback, width]);
 
   function rotate(longitude: number, latitude: number) {
     setCamera(previous => ({
@@ -259,7 +232,6 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
         onLostPointerCapture={event => {
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
         }}>
-        {showFallback && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
         <div ref={markerLayer} className="galaxy-markers" hidden={travelling}>
           {active && !travelling && markerButtons}
         </div>

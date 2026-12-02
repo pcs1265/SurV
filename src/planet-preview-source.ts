@@ -3,7 +3,6 @@ import type { PreviewRequest, PreviewResponse } from './planet-preview-worker';
 import type { PlanetAppearance } from './space-scene';
 
 export const planetPreviewSize = 256;
-export const planetFallbackSize = 512;
 
 const previews = new Map<string, string>();
 const pending = new Map<string, { request: PreviewRequest; listeners: Array<(image?: string) => void> }>();

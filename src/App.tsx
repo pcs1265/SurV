@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { PlanetViewport, type ViewportActions, type ViewportStatus } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
 import type { ObservationView } from './viewport-controls';
@@ -245,7 +245,6 @@ export function App() {
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [failedSystem, setFailedSystem] = useState<StarSystem>();
   const [unavailable, setUnavailable] = useState(false);
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
@@ -259,7 +258,7 @@ export function App() {
   const nextObservation = requestedView(requestedRoute);
   const openingGalaxy = requestedRoute.page === 'galaxy';
   const waitingForObservation = Boolean(nextObservation && presentedScene !== nextObservation.system
-    && !unavailable && failedSystem !== nextObservation.system && !requestedView(displayedRoute));
+    && !unavailable && !requestedView(displayedRoute));
   const waitingForGalaxy = openingGalaxy && presentedScene !== null && presentedScene !== 'galaxy'
     && Boolean(requestedView(displayedRoute));
   const route = waitingForObservation || waitingForGalaxy ? displayedRoute : requestedRoute;
@@ -276,10 +275,17 @@ export function App() {
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const busy = travelling || (inGalaxy && waitingForObservation);
+  const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
-    : inGalaxy && !available && !unavailable ? '은하 지도 불러오는 중' : '';
+    : (inGalaxy || viewing) && !available ? loadingMessage : '';
   const timeLabel = system.blackHole ? (localCamera.playing ? '원반 일시정지' : '원반 재생')
     : (localCamera.playing ? '시간 일시정지' : '시간 재생');
+
+  const handleRendererError = useCallback((error: unknown) => {
+    console.warn('Space renderer is unavailable', error);
+    setPresentedScene(null);
+    setUnavailable(true);
+  }, []);
 
   useEffect(() => {
     const target = canvas.current!;
@@ -295,13 +301,6 @@ export function App() {
       setUnavailable(false);
     }, { signal });
 
-    function showFallback(error: unknown) {
-      if (signal.aborted) return;
-      console.warn('Space renderer is unavailable', error);
-      setPresentedScene(null);
-      setUnavailable(true);
-    }
-
     void import('./space-renderer').then(({ createSpaceRenderer }) => {
       if (signal.aborted) return;
       renderer = createSpaceRenderer(target, {
@@ -316,16 +315,18 @@ export function App() {
           element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
         },
         onFrame: setPresentedScene,
-        onError: showFallback,
+        onError: handleRendererError,
       });
       setRenderer(renderer);
-    }).catch(showFallback);
+    }).catch(error => {
+      if (!signal.aborted) handleRendererError(error);
+    });
 
     return () => {
       listeners.abort();
       renderer?.dispose();
     };
-  }, []);
+  }, [handleRendererError]);
 
   useEffect(() => {
     renderer?.setDestination(destination);
@@ -365,6 +366,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (unavailable) {
+      document.title = 'WebGL 2 필요 · 성간 항로';
+      return;
+    }
     const sectionSelector = inGalaxy || viewing ? '.explorer' : '.app-scroll';
     const heading = main.current?.querySelector<HTMLElement>(`${sectionSelector} [data-page-heading]`);
     if (heading) {
@@ -379,11 +384,11 @@ export function App() {
     focusPage.current = false;
     if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
     heading?.focus({ preventScroll: true });
-  }, [route, inGalaxy, viewing]);
+  }, [route, inGalaxy, unavailable, viewing]);
 
   return (
     <>
-      <header className="topbar">
+      <header className="topbar" hidden={unavailable}>
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
@@ -427,7 +432,7 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main">
+      <main ref={main} className="app-main" hidden={unavailable}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
@@ -470,14 +475,14 @@ export function App() {
           <div className="flight-status" role="status">{viewportStatus}</div>
           <GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
             selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
-            renderer={renderer} showFallback={unavailable} travelling={travelling} />
+            renderer={renderer} travelling={travelling} />
           {observation && (
             <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
               data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
               <PlanetViewport ref={observationControls} key={observation.system.id} system={observation.system} view={observation.view}
                 canvas={canvas} active={Boolean(nextObservation)} onCameraStatus={setLocalCamera}
-                renderer={renderer} available={available} frameReady={presentedScene === observation.system}
-                unavailable={unavailable} travelling={travelling} onMountFailed={setFailedSystem}
+                renderer={renderer} frameReady={presentedScene === observation.system}
+                travelling={travelling} onError={handleRendererError}
                 onSelectBody={id => openSystemTarget(observation.system, id)} />
             </div>
           )}
@@ -525,6 +530,15 @@ export function App() {
           </div>
         )}
       </main>
+      {unavailable && (
+        <main className="webgl-error">
+          <div role="alert">
+            <h1>WebGL 2를 사용할 수 없습니다</h1>
+            <p>성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.</p>
+          </div>
+          <button type="button" className="details-link" onClick={() => window.location.reload()}>다시 시도</button>
+        </main>
+      )}
     </>
   );
 }
