@@ -625,15 +625,13 @@ export function mountViewport(
 
   stage.addEventListener('wheel', event => {
     const map = isMap();
-    const fine = map && event.shiftKey;
-    const delta = event.deltaY || (fine ? event.deltaX : 0);
-    if (travelling || nextView || pointers.size || event.ctrlKey || !delta || contextLost) return;
+    if (travelling || nextView || pointers.size || event.ctrlKey || !event.deltaY || contextLost) return;
     event.preventDefault();
-    const factor = mapWheelFactor(event, layout.stageHeight, delta);
+    const factor = mapWheelFactor(event, layout.stageHeight);
     if (map) {
       const marker = (event.target as Element).closest('.marker-label, .marker-dot');
       const markerId = marker?.closest<HTMLElement>('[data-body-id]')?.dataset.bodyId;
-      moveMap(fine ? factor ** .2 : factor, mapPoint(stage, event.clientX, event.clientY), undefined, markerId);
+      moveMap(factor, mapPoint(stage, event.clientX, event.clientY), undefined, markerId);
     } else {
       updateZoom(clamp(goal.zoom * factor, minZoom, maxZoom));
     }

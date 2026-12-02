@@ -46,9 +46,9 @@ export function shiftMapPivot(
   ];
 }
 
-export function mapWheelFactor(event: WheelEvent, height: number, delta = event.deltaY) {
+export function mapWheelFactor(event: WheelEvent, height: number) {
   const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
-  return Math.exp(clamp(-delta * unit * .0018, -1.4, 1.4));
+  return Math.exp(clamp(-event.deltaY * unit * .0018, -1.4, 1.4));
 }
 
 export function arrowPan(key: string, step = .09): MapPoint | undefined {
