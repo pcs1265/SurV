@@ -177,8 +177,11 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
+      const oceanClouds = planet.appearance.terrain === 'ocean' && layers.some(layer => layer.kind === 'cloud') ? 1 : 0;
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
-        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
+        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length
+          && material.defines.OCEAN_CLOUDS === oceanClouds) continue;
+        material.defines.OCEAN_CLOUDS = oceanClouds;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
         material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
         material.needsUpdate = true;

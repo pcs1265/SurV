@@ -1,3 +1,4 @@
+import { cloudDetail } from './cloud-detail';
 import { auroraCurtainCount, initialAuroraState, initialCloudState, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
@@ -35,6 +36,7 @@ export function createAtmosphereTexture(
       const latitude = (row / (height - 1) - .5) * Math.PI;
       const y = Math.sin(latitude);
       const horizontal = Math.cos(latitude);
+      const footprint = Math.max(TAU * horizontal / width, Math.PI / (height - 1));
       for (let column = 0; column < width; column++) {
         const { angle, cos, sin } = longitude[column];
         const x = horizontal * cos;
@@ -49,6 +51,7 @@ export function createAtmosphereTexture(
           const above = mix(clouds[(top * weatherWidth + left) * 4], clouds[(top * weatherWidth + right) * 4], u);
           const below = mix(clouds[(bottom * weatherWidth + left) * 4], clouds[(bottom * weatherWidth + right) * 4], u);
           density = mix(above, below, weatherRow - top) / 255;
+          density += cloudDetail(density, x, y, z, index, footprint);
         } else if (layer.kind === 'cloud') {
           const warp = noise(x * 4, y * 4, z * 4, layerSeed - 1) - .5;
           const weather = fractalNoise(x + warp * .28, y * 1.8, z - warp * .3, layerSeed, 6);
