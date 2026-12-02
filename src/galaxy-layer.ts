@@ -6,7 +6,7 @@ import {
 import type { GalaxyFrame } from './galaxy-camera';
 import { galacticMedium } from './galaxy-medium';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
-import { distantStars, dust } from './galaxy-visuals';
+import { backgroundStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
 
 const pi = '3.141592653589793';
@@ -39,8 +39,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const reference = { value: new Vector3(...solarReference) };
   const positions: number[] = [];
   const styles: number[] = [];
-  for (const star of distantStars) {
-    positions.push(...star.position);
+  for (const star of backgroundStars) {
+    positions.push(...star.direction);
     styles.push(star.size, star.tone, 0);
   }
   for (const star of dust) {
@@ -83,10 +83,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       ${galacticMedium}
 
       void main() {
+        bool isBackground = style.z < 0.5;
         // Rebase before rotating to preserve sub-light-year detail near a system.
-        vec3 offset = (position - origin) + (positionLow - originLow);
+        vec3 offset = isBackground ? position : (position - origin) + (positionLow - originLow);
         if (!panorama) {
-          gl_Position = projectionMatrix * vec4(galaxyToView * offset, 1.0);
+          gl_Position = projectionMatrix * vec4(galaxyToView * offset, isBackground ? 0.0 : 1.0);
+          // An infinitely distant direction has no finite depth to clip against.
+          if (isBackground) gl_Position.z = 0.0;
           // Keep sprites that can overlap the viewport edge on implementations with guard bands.
           vec3 bounds = gl_Position.w * vec3(1.0 + pointClipMargin, 1.0);
           if (any(greaterThan(abs(gl_Position.xyz), bounds))) {
@@ -100,7 +103,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           gl_Position = vec4(atan(direction.z, direction.x) / ${pi},
             2.0 * asin(clamp(direction.y, -1.0, 1.0)) / ${pi}, 0.0, 1.0);
         }
-        transmission = attenuationToStar(origin, direction, distance);
+        // Background light travels through the full galactic volume along this ray.
+        transmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
         float size = style.x + 0.75;
         fluxScale = 1.0;
         pointStyle = style;

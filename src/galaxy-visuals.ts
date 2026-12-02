@@ -11,13 +11,12 @@ export const dust = Array.from({ length: 6400 }, (_, index) => {
   const tone = random();
   return { position, size, tone, central };
 });
-export const distantStars = Array.from({ length: 1900 }, () => {
-  const distance = 330000;
+export const backgroundStars = Array.from({ length: 1900 }, () => {
   const y = random() * 2 - 1;
   const angle = random() * 2 * Math.PI;
-  const plane = Math.sqrt(1 - y * y) * distance;
+  const plane = Math.sqrt(1 - y * y);
   return {
-    position: [Math.cos(angle) * plane, y * distance, Math.sin(angle) * plane] as const,
+    direction: [Math.cos(angle) * plane, y, Math.sin(angle) * plane] as const,
     size: .32 + random() ** 3 * 1.15, tone: .14 + random() * .4,
   };
 });
