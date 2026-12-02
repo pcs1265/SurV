@@ -195,6 +195,33 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
 }
 
 export function createTexture(planet: PlanetAppearance, width = textureWidth, height = textureHeight) {
+  return paintTerrain(planet, width, height);
+}
+
+export function createGlobeTexture(planet: PlanetAppearance, width = textureWidth) {
+  if (planet.terrain === 'gas') {
+    const height = width / 2;
+    return { surface: createTexture(planet, width, height), width, height };
+  }
+  // Match the angular resolution of the longitude map around the center of each face.
+  const size = Math.round(width * 5 / 16);
+  const faces = Array.from({ length: 6 }, (_, face) => paintTerrain(planet, size, size, face, width));
+  return { faces, size };
+}
+
+function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 {
+  // WebGL face order and axes, with v increasing from the first uploaded row.
+  switch (face) {
+    case 0: return [scale, -v * scale, -u * scale];
+    case 1: return [-scale, -v * scale, u * scale];
+    case 2: return [u * scale, scale, v * scale];
+    case 3: return [u * scale, -scale, -v * scale];
+    case 4: return [u * scale, -v * scale, scale];
+    default: return [-u * scale, -v * scale, -scale];
+  }
+}
+
+function paintTerrain(planet: PlanetAppearance, width: number, height: number, face?: number, detailWidth = width) {
   // Solid surfaces store linear relief height in the fourth channel.
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
@@ -208,20 +235,27 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
   const ocean = planet.terrain === 'ocean';
   const ranges = ocean || planet.terrain === 'rock' ? mountainRanges(seed, ocean ? surfaceVariant : undefined) : [];
   const bandScale = [1, .54, .77, 1.32][surfaceVariant];
-  const detailWeight = clamp((width - 192) / 384, 0, 1);
-  const fineWeight = clamp((width - 768) / 768, 0, 1);
+  const detailWeight = clamp((detailWidth - 192) / 384, 0, 1);
+  const fineWeight = clamp((detailWidth - 768) / 768, 0, 1);
 
   for (let row = 0; row < height; row++) {
     const latitude = (row / (height - 1) - .5) * Math.PI;
     const y = Math.sin(latitude);
     const radius = Math.cos(latitude);
-    const rowRanges = ranges.filter(range => Math.abs(y - range.center[1]) < range.reach);
-    const rowCraters = craters.filter(crater => Math.abs(y - crater.y) < crater.radius);
+    const v = 2 * (row + .5) / height - 1;
+    const cubeY = face === 2 ? 1 : face === 3 ? -1 : -v;
+    const centerY = face === undefined ? y : cubeY / Math.sqrt(1 + v * v);
+    const edgeY = face === undefined ? y : cubeY / Math.sqrt(2 + v * v);
+    const minY = Math.min(centerY, edgeY), maxY = Math.max(centerY, edgeY);
+    const rowRanges = ranges.filter(range => minY < range.center[1] + range.reach && maxY > range.center[1] - range.reach);
+    const rowCraters = craters.filter(crater => minY < crater.y + crater.radius && maxY > crater.y - crater.radius);
     const rowStorms = storms.filter(storm => Math.abs(latitude - storm.latitude) < storm.height);
     for (let column = 0; column < width; column++) {
       const longitude = longitudes[column];
-      const x = radius * longitude.cos;
-      const z = radius * longitude.sin;
+      const u = 2 * (column + .5) / width - 1;
+      const [x, y, z] = face === undefined
+        ? [radius * longitude.cos, centerY, radius * longitude.sin]
+        : cubeDirection(face, u, v, 1 / Math.sqrt(1 + u * u + v * v));
       const offset = (row * width + column) * 4;
       const relief = ocean
         ? oceanElevation(x, y, z, seed, surfaceVariant)

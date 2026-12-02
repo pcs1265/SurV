@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
+  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
@@ -7,7 +7,7 @@ import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type At
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
-import { createTexture, textureHeight, textureWidth } from './terrain';
+import { createGlobeTexture, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { hash, TAU } from './spherical-noise';
@@ -17,13 +17,20 @@ import { createSolarTransmissionBaker, createSolarTransmissionTarget } from './s
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 
 const initialTextureWidth = 128;
-const initialTextureHeight = 64;
-function sceneTexture(data: Uint8Array, width: number, height: number, mipmaps = false) {
+function sceneTexture(data: Uint8Array, width: number, height: number) {
   const texture = new DataTexture(data, width, height);
   texture.wrapS = RepeatWrapping;
   texture.magFilter = LinearFilter;
-  texture.generateMipmaps = mipmaps;
-  texture.minFilter = mipmaps ? LinearMipmapLinearFilter : LinearFilter;
+  texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function globeTexture(data: ReturnType<typeof createGlobeTexture>) {
+  if (!data.faces) return sceneTexture(data.surface, data.width, data.height);
+  const texture = new CubeTexture(data.faces.map(face => new DataTexture(face, data.size, data.size)));
+  texture.generateMipmaps = true;
+  texture.minFilter = LinearMipmapLinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -76,6 +83,7 @@ function opticalUniforms() {
     solarTransmissionTable: { value: null as Texture | null },
     useSolarTransmissionTable: { value: false },
     terrain: { value: null as DataTexture | null },
+    surfaceTerrain: { value: null as CubeTexture | null },
     gasGiant: { value: false },
   };
 }
@@ -117,8 +125,9 @@ function createPlanetMesh(
   let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
   let solarTableReady = false;
 
-  function setTexture(texture: DataTexture) {
-    optics.terrain.value = texture;
+  function setTexture(texture: DataTexture | CubeTexture) {
+    optics.terrain.value = texture instanceof DataTexture ? texture : null;
+    optics.surfaceTerrain.value = texture instanceof CubeTexture ? texture : null;
   }
 
   return {
@@ -129,7 +138,7 @@ function createPlanetMesh(
       surface.geometry = atmosphere.geometry = next;
     },
     setTexture,
-    update(planet: ScenePlanet, texture: DataTexture, layers: readonly AtmosphereLayer[]) {
+    update(planet: ScenePlanet, texture: DataTexture | CubeTexture, layers: readonly AtmosphereLayer[]) {
       group.visible = true;
       solarTableReady = false;
       group.position.set(...planet.position);
@@ -269,7 +278,7 @@ export function createSystemLayer(
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
   const textures = new Map<string, {
     request: PlanetTextureRequest;
-    surface: DataTexture;
+    surface: DataTexture | CubeTexture;
     ready: boolean;
   }>();
   const bodyTextures = new Map<string, string>();
@@ -282,13 +291,13 @@ export function createSystemLayer(
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
 
-  function finishTextureUpgrade({ key, surface, width, height }: PlanetTextureResult) {
+  function finishTextureUpgrade({ key, texture }: PlanetTextureResult) {
     if (upgrading !== key) return;
     upgrading = undefined;
     const entry = textures.get(key);
     if (entry) {
       entry.surface.dispose();
-      entry.surface = sceneTexture(surface, width, height, entry.request.appearance.terrain !== 'gas');
+      entry.surface = globeTexture(texture);
       entry.ready = true;
       for (const [id, textureKey] of bodyTextures) {
         if (textureKey === key) bodies.get(id)?.setTexture(entry.surface);
@@ -342,10 +351,7 @@ export function createSystemLayer(
     }
     const { key, appearance } = request;
     fallbackTimer = window.setTimeout(() => {
-      const width = textureWidth / 2, height = textureHeight / 2;
-      finishTextureUpgrade({
-        key, width, height, surface: createTexture(appearance, width, height),
-      });
+      finishTextureUpgrade({ key, texture: createGlobeTexture(appearance, textureWidth / 2) });
     }, 0);
   }
 
@@ -411,10 +417,7 @@ export function createSystemLayer(
         inUse.add(key);
         let entry = textures.get(key);
         if (!entry) {
-          const surface = sceneTexture(
-            createTexture(appearance, initialTextureWidth, initialTextureHeight),
-            initialTextureWidth, initialTextureHeight, appearance.terrain !== 'gas',
-          );
+          const surface = globeTexture(createGlobeTexture(appearance, initialTextureWidth));
           entry = { request: { key, appearance }, surface, ready: false };
           textures.set(key, entry);
         }

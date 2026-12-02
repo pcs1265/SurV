@@ -334,6 +334,7 @@ const optics = /* glsl */ `
 export const surfaceShader = /* glsl */ `
   ${optics}
   varying vec3 localPoint;
+  uniform samplerCube surfaceTerrain;
 
   const float terrainHeightScale = ${terrainRelief.heightScale};
 
@@ -349,7 +350,12 @@ export const surfaceShader = /* glsl */ `
     return normalize(normal - slope * terrainHeightScale);
   }
 
-  float terrainSunVisibility(vec3 direction, float height, vec2 dx, vec2 dy) {
+  vec3 surfaceTextureDirection(vec3 direction) {
+    // Keep the terrain aligned with its original longitude and latitude axes.
+    return vec3(direction.z, -direction.y, direction.x);
+  }
+
+  float terrainSunVisibility(vec3 direction, float height, vec3 dx, vec3 dy) {
     vec3 light = normalize(viewToBody * sunDirection);
     vec3 origin = direction * (1.0 + height * terrainHeightScale);
     float visibility = 1.0;
@@ -360,7 +366,7 @@ export const surfaceShader = /* glsl */ `
       vec3 samplePoint = origin + light * distance;
       float rayHeight = length(samplePoint) - 1.0;
       if (rayHeight > terrainHeightScale) break;
-      float blocker = textureGrad(terrain, terrainUv(normalize(samplePoint)), dx, dy).a * terrainHeightScale;
+      float blocker = textureGrad(surfaceTerrain, surfaceTextureDirection(normalize(samplePoint)), dx, dy).a * terrainHeightScale;
       float penumbra = ${terrainRelief.shadowBias} + distance * solarAngularRadius;
       visibility = min(visibility, smoothstep(-penumbra, penumbra, rayHeight - blocker + ${terrainRelief.shadowBias}));
       if (visibility <= 0.0) break;
@@ -372,13 +378,10 @@ export const surfaceShader = /* glsl */ `
     ViewRay ray = viewRay();
     vec3 point = (viewPoint - centerInView) / bodyRadius;
     vec3 direction = normalize(localPoint);
-    vec2 uv = terrainUv(direction);
-    vec2 dx = dFdx(uv);
-    vec2 dy = dFdy(uv);
-    // Use the short longitude difference across the wrap seam when selecting mip levels.
-    dx.x -= round(dx.x);
-    dy.x -= round(dy.x);
-    vec4 texel = textureGrad(terrain, uv, dx, dy);
+    vec3 textureDirection = surfaceTextureDirection(direction);
+    vec3 dx = dFdx(textureDirection);
+    vec3 dy = dFdy(textureDirection);
+    vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     float direct = max(0.0, dot(surfaceNormal(point, texel.a), sunDirection));
     float visibility = sunVisibility(normalize(point));
