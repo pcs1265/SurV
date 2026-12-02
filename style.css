@@ -219,6 +219,7 @@ h1, h2, h3, p { margin: 0; }
 }
 .fullscreen-button { border-color: transparent; background: transparent; }
 .camera-controls button { border-color: transparent; background: transparent; }
+.camera-controls .time-rate { min-width: 54px; padding-inline: 5px; font: 650 .75rem var(--mono); }
 .controls button:disabled { opacity: .42; cursor: default; }
 .play-icon { width: 0; height: 0; margin-left: 3px; border-block: 7px solid transparent; border-left: 11px solid currentColor; }
 .pause-icon { width: 12px; height: 14px; border-inline: 3px solid currentColor; }

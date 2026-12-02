@@ -16,6 +16,7 @@ export interface Planet {
   bondAlbedo: number;
   spin: CelestialRotation;
   orbit: Orbit;
+  orbitCenter?: 'primary';
   atmosphere: PlanetAtmosphere;
   resources: string[];
 }

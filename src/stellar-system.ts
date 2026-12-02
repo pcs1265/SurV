@@ -47,6 +47,17 @@ export function planetPosition(orbit: Orbit, hours: number, massSolar = star.mas
   return positionAtAnomaly(orbit, eccentricAnomaly(orbit, hours, massSolar));
 }
 
+export function orbitalState(orbit: Orbit, hours: number, massSolar: number) {
+  const anomaly = eccentricAnomaly(orbit, hours, massSolar);
+  const { semiMajorAxisAu, eccentricity } = orbit;
+  const rate = 2 * Math.PI / orbitalPeriodHours(orbit, massSolar) / (1 - eccentricity * Math.cos(anomaly));
+  const speed = semiMajorAxisAu * auInSceneUnits * rate;
+  return {
+    position: positionAtAnomaly(orbit, anomaly),
+    velocity: orientOrbit(orbit, -speed * Math.sin(anomaly), speed * Math.sqrt(1 - eccentricity ** 2) * Math.cos(anomaly)),
+  };
+}
+
 function eccentricAnomaly(orbit: Orbit, hours: number, massSolar: number) {
   const period = orbitalPeriodHours(orbit, massSolar);
   const mean = orbit.epochMeanAnomalyDegrees * radiansPerDegree + (hours % period) / period * 2 * Math.PI;
@@ -62,6 +73,10 @@ function positionAtAnomaly(orbit: Orbit, eccentric: number): Vec3 {
   const { eccentricity: e, semiMajorAxisAu: a } = orbit;
   const x = a * (Math.cos(eccentric) - e) * auInSceneUnits;
   const z = a * Math.sqrt(1 - e * e) * Math.sin(eccentric) * auInSceneUnits;
+  return orientOrbit(orbit, x, z);
+}
+
+function orientOrbit(orbit: Orbit, x: number, z: number): Vec3 {
   const periapsis = orbit.periapsisDegrees * radiansPerDegree;
   const tilt = orbit.inclinationDegrees * radiansPerDegree;
   const node = orbit.ascendingNodeDegrees * radiansPerDegree;
@@ -99,9 +114,9 @@ function stellarColor(temperature: number): Vec3 {
   return [color[0] / luminance, color[1] / luminance, color[2] / luminance];
 }
 
-export function createStellarLight(centralStar = star): SceneLight {
+export function createStellarLight(centralStar = star, position: Vec3 = [0, 0, 0]): SceneLight {
   return {
-    position: [0, 0, 0],
+    position,
     radius: centralStar.radiusSolar * solarRadiusKm / earthRadiusKm,
     color: stellarColor(centralStar.temperatureK),
     irradiance: luminosityOf(centralStar) * auInSceneUnits ** 2,

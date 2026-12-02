@@ -1,7 +1,8 @@
 import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, type Planet } from './planets';
-import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
+import { auInSceneUnits, createStellarLight, earthRadiusKm, luminosityOf, star as orionStar, stellarLuminosity } from './stellar-system';
+import { createSystemSimulation } from './system-simulation';
 import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smootherStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, navigationFov, zoomStep, type MapPoint } from './map-motion';
 import type { StarSystem } from './galaxy';
@@ -38,7 +39,7 @@ export interface SkyMarker {
 
 export type ObservationView =
   | { kind: 'map' }
-  | { kind: 'central' }
+  | { kind: 'central'; bodyId?: string }
   | { kind: 'planet'; planet: Planet };
 
 export interface BlackHolePose {
@@ -92,38 +93,39 @@ export function mountViewport(
   const listeners = new AbortController();
   const { signal } = listeners;
   const pointers = new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>();
-  const { star, blackHole, planets } = system;
+  const { star, blackHole, planets, binary } = system;
   const centerBody = blackHole ?? star;
-  const centralScene = blackHole ? createBlackHoleScene(blackHole) : createStellarLight(star);
-  const compactObject = 'horizonRadius' in centralScene ? centralScene : undefined;
-  const systemCenter = centralScene.position;
+  const compactObject = blackHole && createBlackHoleScene(blackHole);
+  const systemCenter: Vec3 = compactObject?.position ?? [0, 0, 0];
+  const simulation = createSystemSimulation(system);
+  const positionOf = (id: string) => (hours: number) => simulation.stateAt(hours).get(id)!.position;
+  const stars = star ? binary ? [star, binary.companion] : [star] : [];
+  const lights = stars.map(body => {
+    const positionAt = positionOf(body.id);
+    return { ...createStellarLight(body, positionAt(0)), positionAt };
+  });
   const systemRadius = compactObject ? compactObject.horizonRadius * 100
     : orbitSystemRadius(system);
   const catalog = planets.map(planet => {
-    let lastHours = 0;
-    let position = planetPosition(planet.orbit, 0, centerBody.massSolar);
+    const luminosity = planet.orbitCenter === 'primary' && star ? luminosityOf(star) : system.luminosity;
     return {
       ...planet,
       radius: planet.radiusKm / earthRadiusKm,
       exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
-        : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / system.luminosity, .001, 12),
-      positionAt(hours: number) {
-        if (lastHours !== hours) {
-          position = planetPosition(planet.orbit, hours, centerBody.massSolar);
-          lastHours = hours;
-        }
-        return position;
-      },
+        : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / luminosity, .001, 12),
+      positionAt: positionOf(planet.id),
     };
   });
-  const centralTarget: ObservationTarget = {
-    id: centerBody.id, name: centerBody.name,
-    radius: 'radius' in centralScene ? centralScene.radius : centralScene.horizonRadius * centralScene.diskOuterRadius,
+  const centralTargets: ObservationTarget[] = compactObject ? [{
+    id: centerBody.id, name: centerBody.name, radius: compactObject.horizonRadius * compactObject.diskOuterRadius,
+    exposure: 1, positionAt: () => systemCenter,
+  }] : stars.map((body, index) => ({
+    id: body.id, name: body.name, radius: lights[index].radius,
     // The close-up exposure preserves the photosphere's brightness variations.
-    exposure: star ? .00008 * stellarLuminosity / system.luminosity * (star.radiusSolar / orionStar.radiusSolar) ** 2 : 1,
-    positionAt: () => systemCenter,
-  };
-  const targets = [...catalog, centralTarget];
+    exposure: .00008 * stellarLuminosity / luminosityOf(body) * (body.radiusSolar / orionStar.radiusSolar) ** 2,
+    positionAt: lights[index].positionAt,
+  }));
+  const targets = [...catalog, ...centralTargets];
   let pinch: ReturnType<typeof mapPinch> | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
@@ -155,6 +157,7 @@ export function mountViewport(
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
   let active = true;
   let playing = false;
+  let timeScale = 1;
   let travelling = false;
   let contextLost = false;
   let previousTime: number | undefined;
@@ -178,11 +181,16 @@ export function mountViewport(
       id: planet.id, appearance: planetAppearance(planet), position: planet.positionAt(0),
       radius: planet.radius, spin: { ...planet.spin, referencePlane: planet.orbit },
     })),
-    light: 'irradiance' in centralScene ? centralScene : undefined,
+    lights,
     blackHole: compactObject,
-    orbits: catalog.map(planet => ({
-      planetId: planet.id, pointsAt: hours => orbitPath(planet.orbit, hours, centerBody.massSolar),
-    })),
+    orbits: [
+      ...catalog.map(planet => ({
+        bodyId: planet.id, positionAt: planet.positionAt, pointsAt: (hours: number) => simulation.planetOrbit(planet, hours),
+      })),
+      ...(binary ? centralTargets.map(body => ({
+        bodyId: body.id, positionAt: body.positionAt, pointsAt: (hours: number) => simulation.stellarOrbit(body.id, hours),
+      })) : []),
+    ],
   });
 
   function resize() {
@@ -275,7 +283,9 @@ export function mountViewport(
 
   function initialPlanetFraming(planet: Planet, body: ObservationTarget) {
     if (system.id === 'orion') return defaultOrbitView;
-    const [x, y, z] = body.positionAt(elapsedHours);
+    const position = body.positionAt(elapsedHours);
+    const host = planet.orbitCenter === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
+    const [x, y, z] = position.map((coordinate, axis) => coordinate - host[axis]);
     const longitude = Math.atan2(x, -z) + (planet.appearance.seed % 2 === 0 ? .78 : -.78);
     return { ...defaultOrbitView, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
   }
@@ -358,8 +368,8 @@ export function mountViewport(
   function draw(timestamp: number) {
     if (!currentView) return;
     if (playing && previousTime !== undefined) {
-      // Advance at real-time speed while rendering.
-      elapsedHours += Math.min(100, timestamp - previousTime) / millisecondsPerHour;
+      const rate = travelling || nextView ? 1 : timeScale;
+      elapsedHours += Math.min(100, timestamp - previousTime) * rate / millisecondsPerHour;
     }
     previousTime = playing ? timestamp : undefined;
     const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);
@@ -371,9 +381,7 @@ export function mountViewport(
     advanceCamera(delta);
     if (locationHours !== elapsedHours) {
       locations = targets.map(({ id, name, radius, positionAt }) => ({ id, name, radius, position: positionAt(elapsedHours) }));
-      for (const body of locations) {
-        if (body.id !== centerBody.id) renderer.setPlanetPosition(body.id, body.position);
-      }
+      for (const body of catalog) renderer.setPlanetPosition(body.id, body.positionAt(elapsedHours));
       locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
@@ -680,7 +688,8 @@ export function mountViewport(
 
   return {
     requestView(view: ObservationView) {
-      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id) : centralTarget;
+      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id)
+        : view.kind === 'central' && view.bodyId ? centralTargets.find(target => target.id === view.bodyId) : centralTargets[0];
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
@@ -726,9 +735,10 @@ export function mountViewport(
         grabCamera();
       }
     },
-    setPlaying(next: boolean) {
-      if (playing === next) return;
+    setClock(next: boolean, rate: number) {
+      if (playing === next && timeScale === rate) return;
       playing = next;
+      timeScale = rate;
       previousTime = undefined;
       invalidate();
     },

@@ -8,12 +8,14 @@ export interface ViewportActions {
   zoom: (direction: -1 | 1) => void;
   reset: () => void;
   togglePlaying: () => void;
+  toggleTimeAcceleration: () => void;
   setDiskInclination: (inclination: number) => void;
 }
 
 export interface ViewportStatus extends CameraStatus {
   timeEnabled: boolean;
   playing: boolean;
+  timeAccelerated: boolean;
   flying: boolean;
   blackHolePose?: BlackHolePose;
 }
@@ -42,10 +44,12 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const [blackHolePose, setBlackHolePose] = useState<BlackHolePose>();
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [timeAccelerated, setTimeAccelerated] = useState(false);
   const controlsEnabled = mounted && frameReady && (!blackHole || blackHolePose !== undefined);
   const mapVisible = shown.kind === 'map' && controlsEnabled;
   const orbitEnabled = controlsEnabled && !flight && !travelling;
-  const shownBody = shown.kind === 'planet' ? shown.planet : central;
+  const shownBody = shown.kind === 'planet' ? shown.planet
+    : shown.kind === 'central' && system.binary && shown.bodyId === system.binary.companion.id ? system.binary.companion : central;
   const flying = Boolean(flight && !travelling && controlsEnabled);
 
   useEffect(() => {
@@ -85,22 +89,23 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   }, [mounted, travelling]);
 
   useEffect(() => {
-    if (mounted) viewport.current?.setPlaying(playing);
-  }, [mounted, playing]);
+    if (mounted) viewport.current?.setClock(playing, timeAccelerated ? 86_400 : 1);
+  }, [mounted, playing, timeAccelerated]);
 
   useImperativeHandle(ref, () => ({
     zoom: direction => viewport.current?.adjustZoom(direction),
     reset: () => viewport.current?.reset(),
     togglePlaying: () => setPlaying(value => !value),
+    toggleTimeAcceleration: () => setTimeAccelerated(value => !value),
     setDiskInclination: inclination => viewport.current?.setDiskInclination(inclination),
   }), []);
 
   useEffect(() => {
     onCameraStatus({
       enabled: orbitEnabled, atMin: zoomLimit === 'minimum', atMax: zoomLimit === 'maximum',
-      timeEnabled: controlsEnabled, playing, flying, blackHolePose,
+      timeEnabled: controlsEnabled, playing, timeAccelerated, flying, blackHolePose,
     });
-  }, [blackHolePose, controlsEnabled, flying, onCameraStatus, orbitEnabled, playing, zoomLimit]);
+  }, [blackHolePose, controlsEnabled, flying, onCameraStatus, orbitEnabled, playing, timeAccelerated, zoomLimit]);
 
   return (
     <>
@@ -111,9 +116,9 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
         <div className="sky-markers">
           {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
             const entry = planets.find(candidate => candidate.id === id);
-            const left = entry && planets.indexOf(entry) % 2 === 0;
+            const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
             const destination = flight?.kind === 'planet' ? flight.planet.id === id
-              : flight?.kind === 'central' && id === central.id;
+              : flight?.kind === 'central' && id === (flight.bodyId ?? central.id);
             return (
               <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                 style={{

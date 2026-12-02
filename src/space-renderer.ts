@@ -300,7 +300,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setSystem(system: StarSystem, world: SpaceScene) {
       sceneSystem = system;
-      stellarRadius = world.light?.radius ?? 0;
+      stellarRadius = Math.max(0, ...(world.lights ?? []).map(light => light.radius));
       local = undefined;
       systemLayer.setScene(world);
       prepareSystemShaders();

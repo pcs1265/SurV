@@ -59,9 +59,10 @@ function opticalUniforms() {
     centerInView: { value: new Vector3() },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
-    sunDirection: { value: new Vector3() },
-    sunlight: { value: new Vector3() },
-    solarAngularRadius: { value: 0.005 },
+    solarCount: { value: 0 },
+    sunDirection: { value: [new Vector3(), new Vector3()] },
+    sunlight: { value: [new Vector3(), new Vector3()] },
+    solarAngularRadius: { value: [.005, .005] },
     scaleHeights: { value: new Vector3() },
     molecularCoefficient: { value: new Vector3() },
     aerosolExtinction: { value: new Vector3() },
@@ -194,16 +195,19 @@ function createPlanetMesh(
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
     prepareView(
-      camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean,
+      camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
       elapsedHours: number, exposure: number, quality: number, screenRadius: number,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
-      const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
-      const distance = Math.max(direction.length(), 0.0001);
-      optics.sunlight.value.set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
-      optics.solarAngularRadius.value = Math.max(0.0001, Math.asin(Math.min(1, light.radius / distance)));
-      direction.transformDirection(camera.matrixWorldInverse);
+      optics.solarCount.value = lights.length;
+      for (const [index, light] of lights.entries()) {
+        const direction = optics.sunDirection.value[index].set(...light.position).sub(group.position);
+        const distance = Math.max(direction.length(), 0.0001);
+        optics.sunlight.value[index].set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
+        optics.solarAngularRadius.value[index] = Math.max(.0001, Math.asin(Math.min(1, light.radius / distance)));
+        direction.transformDirection(camera.matrixWorldInverse);
+      }
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
@@ -267,6 +271,7 @@ export function createSystemLayer(
   selectedOrbitMaterial.opacity = .75;
   const orbits = new Map<string, {
     line: LineLoop<BufferGeometry, LineBasicMaterial>;
+    positionAt: (hours: number) => Vec3;
     pointsAt: (hours: number) => readonly Vec3[];
   }>();
   let orbitHours = NaN;
@@ -278,7 +283,8 @@ export function createSystemLayer(
   }
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
-  const star = createEmissiveStar(scene, skyScene, radianceScale);
+  const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale));
+  const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
   const blackHoleSkyScene = new Scene();
   let blackHoleSky: ReturnType<typeof createBlackHoleSky> | undefined;
@@ -309,7 +315,7 @@ export function createSystemLayer(
   let workerUnavailable = false;
   let upgrading: string | undefined;
   let fallbackTimer: number | undefined;
-  let light: SceneLight | undefined;
+  let lights: readonly SceneLight[] = [];
   let blackHoleModel: SpaceScene['blackHole'];
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
@@ -439,14 +445,14 @@ export function createSystemLayer(
   return {
     prioritizePlanetTexture,
     setScene(world: SpaceScene) {
-      light = world.light;
+      lights = world.lights ?? [];
       blackHoleModel = world.blackHole;
       clearOrbits();
       orbitGroup.visible = false;
-      for (const { planetId, pointsAt } of world.orbits ?? []) {
+      for (const { bodyId, positionAt, pointsAt } of world.orbits ?? []) {
         const line = new LineLoop(new BufferGeometry(), orbitMaterial);
         orbitGroup.add(line);
-        orbits.set(planetId, { line, pointsAt });
+        orbits.set(bodyId, { line, positionAt, pointsAt });
       }
       bodyTextures.clear();
       const inUse = new Set<string>();
@@ -494,8 +500,8 @@ export function createSystemLayer(
       if (!orbitGroup.visible) return;
       orbitMaterial.opacity = .55 * opacity;
       selectedOrbitMaterial.opacity = .75 * opacity;
-      for (const [planetId, { line }] of orbits) {
-        line.material = planetId === selectedId ? selectedOrbitMaterial : orbitMaterial;
+      for (const [bodyId, { line }] of orbits) {
+        line.material = bodyId === selectedId ? selectedOrbitMaterial : orbitMaterial;
       }
     },
     project(position: Vec3) {
@@ -515,7 +521,7 @@ export function createSystemLayer(
       }
       return Promise.all([
         renderer.compileAsync(scene, perspectiveCamera),
-        renderer.compileAsync(star.mesh, perspectiveCamera, scene),
+        renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene),
         solarBaker.prepareShaders(),
       ]);
     },
@@ -525,25 +531,33 @@ export function createSystemLayer(
     ) {
       const camera = prepareCamera(view);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
-        for (const [planetId, { line, pointsAt }] of orbits) {
-          const body = bodies.get(planetId);
-          if (!body) continue;
-          // Keep the planet's vertex at the origin so GPU rounding cannot move
-          // the orbit away from the globe in a close-up far from the star.
-          line.position.copy(body.group.position);
+        for (const { line, positionAt, pointsAt } of orbits.values()) {
+          // Keep the body's vertex at the origin in close-up views.
+          line.position.set(...positionAt(elapsedHours));
           line.geometry.setFromPoints(pointsAt(elapsedHours).map(point => new Vector3(...point)));
           line.geometry.computeBoundingSphere();
         }
         orbitHours = elapsedHours;
       }
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      const frameLight = light;
+      const frameLights = lights.map(light => light.positionAt ? { ...light, position: light.positionAt(elapsedHours) } : light);
       const perspective = view.projection === 'perspective';
       const exposure = view.exposure ?? 1;
-      const starBounds = star.update(blackHoleModel ? undefined : frameLight, camera, skyCamera, elapsedHours, exposure);
+      stellarEmission.set(0, 0, 0);
+      let stellarCoverage = 0;
+      let drawSkyStars = false;
+      for (const [index, star] of stars.entries()) {
+        const light = blackHoleModel ? undefined : frameLights[index];
+        const bounds = star.update(light, camera, skyCamera, elapsedHours, exposure);
+        if (!bounds) continue;
+        const area = bounds.z * bounds.w;
+        stellarEmission.addScaledVector(star.emission, area);
+        stellarCoverage += area;
+        drawSkyStars ||= star.mesh.parent === skyScene;
+      }
       if (blackHoleModel) getBlackHoleSky().update(camera, system);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
-      if (frameLight) {
+      if (frameLights.length) {
         const focalPixels = camera.projectionMatrix.elements[5] * height * renderer.getPixelRatio() / 2;
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
@@ -554,13 +568,13 @@ export function createSystemLayer(
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLight, perspective, elapsedHours, exposure, quality, screenRadius);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius);
           }
         }
       }
-      begin(starBounds ? star.emission : undefined);
+      begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
-      else if (starBounds && star.mesh.parent === skyScene) renderer.render(skyScene, skyCamera);
+      else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
       upgradeVisibleTexture(camera);
     },
@@ -576,7 +590,7 @@ export function createSystemLayer(
       clearOrbits();
       orbitMaterial.dispose();
       selectedOrbitMaterial.dispose();
-      star.dispose();
+      for (const star of stars) star.dispose();
       solarBaker.dispose();
       blackHole?.dispose();
       blackHoleSky?.dispose();

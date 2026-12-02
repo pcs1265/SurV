@@ -2,7 +2,8 @@ import { orionSystem, systems, type StarSystem } from './galaxy';
 import type { Planet } from './planets';
 
 export type SystemRoute = { system: StarSystem } & (
-  | { page: 'catalog' | 'map' | 'central' | 'observe-central' }
+  | { page: 'catalog' | 'map' }
+  | { page: 'central' | 'observe-central'; bodyId?: string }
   | { page: 'observe' | 'details'; planet: Planet }
 );
 export type Route = { page: 'galaxy' } | SystemRoute;
@@ -11,8 +12,9 @@ export function systemHref(system: StarSystem, path = '') {
   return `#system/${system.id}${path ? `/${path}` : ''}`;
 }
 
-export function centralHref(system: StarSystem, observe = false) {
-  const path = system.blackHole ? 'black-hole' : 'star';
+export function centralHref(system: StarSystem, observe = false, bodyId?: string) {
+  const companion = system.binary?.companion;
+  const path = system.blackHole ? 'black-hole' : companion && bodyId === companion.id ? `star/${bodyId}` : 'star';
   return systemHref(system, observe ? `${path}/observe` : path);
 }
 
@@ -34,6 +36,10 @@ export function readRoute(): Route {
   if (page === 'orbits' && !id) return { page: 'map', system };
   if (page === 'star' && !id) return { page: 'central', system };
   if (page === 'star' && id === 'observe' && !section) return { page: 'observe-central', system };
+  if (page === 'star' && id && id === system.binary?.companion.id && !extra) {
+    if (!section) return { page: 'central', system, bodyId: id };
+    if (section === 'observe') return { page: 'observe-central', system, bodyId: id };
+  }
   const planet = system.planets.find(entry => entry.id === id);
   if (page === 'planet' && planet && !extra && (!section || section === 'details')) {
     return { page: section ? 'details' : 'observe', planet, system };

@@ -127,7 +127,8 @@ export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { va
       const inWorld = camera instanceof PerspectiveCamera && depth >= camera.near && depth <= camera.far;
       const scene = inWorld ? world : sky;
       if (disk.parent !== scene) scene.add(disk);
-      disk.renderOrder = inWorld ? 0 : 1;
+      // Sky disks share the same sphere, so draw nearer stars after farther ones.
+      disk.renderOrder = inWorld ? 0 : 1 + 1 / (1 + distance);
       disk.position.copy(inWorld ? position : offset.setLength(skyDistance));
       disk.scale.setScalar(angularScale * (inWorld ? distance : skyDistance) * diskOverscan);
       disk.lookAt(inWorld ? camera.position : skyOrigin);

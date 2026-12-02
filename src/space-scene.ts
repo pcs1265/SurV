@@ -51,6 +51,7 @@ export interface ScenePlanet {
 
 export interface SceneLight {
   position: Vec3;
+  positionAt?: (hours: number) => Vec3;
   radius: number;
   // Linear RGB and irradiance measured at one scene unit from the source.
   color: Vec3;
@@ -64,10 +65,10 @@ export interface SceneLight {
 
 export interface SpaceScene {
   planets: readonly ScenePlanet[];
-  light?: SceneLight;
+  lights?: readonly SceneLight[];
   blackHole?: SceneBlackHole;
-  // Orbit points are relative to the planet's center at the requested time.
-  orbits?: readonly { planetId: string; pointsAt: (hours: number) => readonly Vec3[] }[];
+  // Orbit points are relative to the body's center at the requested time.
+  orbits?: readonly { bodyId: string; positionAt: (hours: number) => Vec3; pointsAt: (hours: number) => readonly Vec3[] }[];
 }
 
 export interface SceneBlackHole {
