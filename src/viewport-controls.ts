@@ -13,7 +13,7 @@ import {
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
-const simulatedHoursPerSecond = .5;
+const millisecondsPerHour = 60 * 60 * 1000;
 const markerHandoffRadius = 1.25;
 
 interface BodyLocation {
@@ -327,8 +327,8 @@ export function mountViewport(
   function draw(timestamp: number) {
     if (!currentView) return;
     if (playing && previousTime !== undefined) {
-      // Keep short-period planets from leaping forward after a stalled render.
-      elapsedHours += Math.min(100, timestamp - previousTime) * simulatedHoursPerSecond / 1000;
+      // Advance at real-time speed while rendering.
+      elapsedHours += Math.min(100, timestamp - previousTime) / millisecondsPerHour;
     }
     previousTime = playing ? timestamp : undefined;
     const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);

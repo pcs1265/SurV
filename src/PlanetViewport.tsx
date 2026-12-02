@@ -179,7 +179,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
           <CameraControls label="관측 화면 조작" disabled={!orbitEnabled} atMin={zoom <= lowerZoom} atMax={zoom >= upperZoom}
             onZoom={direction => viewport.current?.adjustZoom(direction * .1)} onReset={() => viewport.current?.reset()}>
             <button type="button" aria-label={timeControlLabel}
-              title={!blackHole && !playing ? '시간 재생 · 초당 30분' : timeControlLabel} disabled={!controlsEnabled || travelling}
+              title={!blackHole && !playing ? '시간 재생 · 1배속' : timeControlLabel} disabled={!controlsEnabled || travelling}
               onClick={() => setPlaying(value => !value)}>
               <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
             </button>

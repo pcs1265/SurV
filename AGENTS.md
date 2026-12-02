@@ -24,6 +24,10 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 - `npm run build` checks types and builds the static site into `dist/`.
 - `npm run preview` serves the build on `http://127.0.0.1:4173/`.
 
+## Deployment
+
+After verifying each completed site change, deploy it to the existing Sites project declared in `.openai/hosting.json` and confirm that the deployment succeeds. Follow any explicit request for local-only work.
+
 ## Coding Style and Naming
 
 Use TypeScript and keep data and rendering independent of React. Use PascalCase for React components and kebab-case for other multiword source modules. Follow neighboring files for indentation and strings. If you introduce a formatter or linter, check in its configuration and record its command.
