@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { smoothStep } from './camera-motion';
+import { smootherStep } from './camera-motion';
 import { galaxyFocalLength, galaxyProjection, type GalaxyFrame } from './galaxy-camera';
 import type { SpaceCamera, Vec3 } from './space-scene';
 import { earthRadiusKm } from './stellar-system';
@@ -38,9 +38,9 @@ export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCa
   const initial = from.clone().sub(target);
   const final = new Vector3(...end.position).sub(target);
   const startDistance = initial.length(), endDistance = final.length();
-  const travel = smoothStep(progress);
+  const travel = smootherStep(progress);
   const distance = startDistance * (endDistance / startDistance) ** travel;
-  const turn = smoothStep(Math.min(1, progress / .59));
+  const turn = smootherStep(Math.min(1, progress / .66));
   const arc = new Quaternion().setFromUnitVectors(initial.normalize(), final.normalize());
   const radial = initial.applyQuaternion(new Quaternion().slerp(arc, turn));
   const position = radial.multiplyScalar(distance).add(target);

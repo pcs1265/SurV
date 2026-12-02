@@ -29,14 +29,14 @@ export function galaxyFocalLength(height: number, fov: number) {
   return height / (2 * Math.tan(fov * Math.PI / 360));
 }
 
-function orbitDistance(width: number, height: number, zoom: number) {
+export function galaxyOrbitDistance(width: number, height: number, zoom: number) {
   const focal = galaxyFocalLength(height, navigationFov);
   return galaxyRadius * (.32 + focal / Math.min(width * .43, height * .53)) / zoom;
 }
 
 export function createGalaxyFrame(controls: GalaxyControls, width: number, height: number): GalaxyFrame {
   const { longitude, latitude, pivot, zoom } = controls;
-  const distance = orbitDistance(width, height, zoom);
+  const distance = galaxyOrbitDistance(width, height, zoom);
   const x = Math.sin(longitude), z = Math.cos(longitude);
   const y = Math.sin(latitude), horizontal = Math.cos(latitude);
   const forward: Vec3 = [x * horizontal, -y, -z * horizontal];
@@ -67,8 +67,8 @@ export function moveGalaxyCamera(
 ) {
   const zoom = clamp(camera.zoom * factor, mapMinZoom, mapMaxZoom);
   const frame = createGalaxyFrame(camera, width, height);
-  const previous = orbitDistance(width, height, camera.zoom);
-  const next = orbitDistance(width, height, zoom);
+  const previous = galaxyOrbitDistance(width, height, camera.zoom);
+  const next = galaxyOrbitDistance(width, height, zoom);
   const focal = galaxyFocalLength(height, frame.verticalFov);
   return {
     ...camera, zoom,

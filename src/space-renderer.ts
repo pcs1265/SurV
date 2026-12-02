@@ -163,7 +163,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     // so its clip planes retain enough precision for surfaces and atmospheres.
     const canFly = !motion.matches && galaxy && local && sceneSystem;
     // Leave enough frames for the camera handoff when a slow GPU stalls a frame.
-    const delta = Math.min(125, time - (previousTime ?? time - 16));
+    const delta = Math.min(80, time - (previousTime ?? time - 16));
     const nextProgress = progress === undefined || !canFly ? end
       : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
         : Math.min(end, progress + delta / scaleFlightDuration);
@@ -171,9 +171,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const overview = nextProgress !== 1 && galaxy ? fitGalaxyFrame(galaxy, width, height) : undefined;
     const sample = overview && nextProgress > 0 && local && sceneSystem
       ? sampleScaleFlight(overview, sceneSystem.position, local.camera, nextProgress) : undefined;
-    if (nextProgress !== 0 && (!sample || sample.drawSystem) && !systemShadersReady) {
-      // The first part of the flight only draws the galaxy. Hold the last sky frame
-      // if the system still needs shaders when the camera reaches the local scene.
+    if (!systemShadersReady && (!enteringGalaxy || nextProgress !== 0)) {
+      // Keep the last presented frame until the whole flight can render without a pause.
       previousTime = undefined;
       return;
     }

@@ -1,10 +1,10 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
 import { systems, type StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
-import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
+import { approachMap, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, zoomStep } from './map-motion';
-import { createGalaxyFrame, fitGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
+import { createGalaxyFrame, fitGalaxyFrame, galaxyOrbitDistance, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
 import type { SpaceRenderer } from './space-renderer';
 
 const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
@@ -41,8 +41,56 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
   const [camera, setCamera] = useState(initialCamera);
+  const currentCamera = useRef(camera);
+  const goal = useRef(camera);
+  const reframe = useRef<{ start: GalaxyControls; blend: ReturnType<typeof cameraEasing> }>(undefined);
+  const wake = useRef<() => void>(undefined);
   const [dragging, setDragging] = useState(false);
   const [bounds, setBounds] = useState({ width: 1, height: 1 });
+  const { width, height } = bounds;
+  const moveCamera = useCallback((update: (previous: GalaxyControls) => GalaxyControls, duration?: number) => {
+    goal.current = update(goal.current);
+    reframe.current = duration ? { start: currentCamera.current, blend: cameraEasing(duration) } : undefined;
+    wake.current?.();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!active || travelling) {
+      goal.current = currentCamera.current;
+      reframe.current = undefined;
+      return;
+    }
+    const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const overviewDistance = galaxyOrbitDistance(width, height, 1);
+    let frame = 0;
+    let previous: number | undefined;
+    function schedule() {
+      if (!frame && !document.hidden && currentCamera.current !== goal.current) frame = requestAnimationFrame(advance);
+    }
+    function advance(timestamp: number) {
+      frame = 0;
+      const elapsed = timestamp - (previous ?? timestamp - 1000 / 60);
+      const transition = reframe.current;
+      const blend = preference.matches ? 1 : transition?.blend(elapsed) ?? cameraBlend(elapsed);
+      const next = approachMap(transition?.start ?? currentCamera.current, goal.current, blend, overviewDistance);
+      currentCamera.current = next;
+      setCamera(next);
+      if (next === goal.current) reframe.current = undefined;
+      previous = next === goal.current ? undefined : timestamp;
+      schedule();
+    }
+    wake.current = schedule;
+    schedule();
+    preference.addEventListener('change', schedule);
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      wake.current = undefined;
+      cancelAnimationFrame(frame);
+      preference.removeEventListener('change', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [active, height, travelling, width]);
+
   function clearPointers(element: HTMLElement) {
     const activePointers = [...pointers.current.keys()];
     pointers.current.clear();
@@ -61,15 +109,21 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       setBounds({ width: Math.max(1, width), height: Math.max(1, height) });
     };
     const wheel = (event: WheelEvent) => {
-      if (element.inert || pointers.current.size || event.ctrlKey || !event.deltaY) return;
+      if (element.closest('[inert]') || pointers.current.size || event.ctrlKey || !event.deltaY) return;
       event.preventDefault();
       const anchor = mapPoint(element, event.clientX, event.clientY);
       const factor = mapWheelFactor(event, element.clientHeight);
-      setCamera(previous => moveGalaxyCamera(previous, element.clientWidth, element.clientHeight, factor, anchor));
+      moveCamera(previous => moveGalaxyCamera(previous, element.clientWidth, element.clientHeight, factor, anchor));
     };
     const observer = new ResizeObserver(size);
     const release = (event: globalThis.PointerEvent) => {
-      if (pointers.current.has(event.pointerId)) clearPointers(element);
+      if (!pointers.current.has(event.pointerId)) return;
+      if (event.type !== 'pointerup' || !pinch.current) {
+        clearPointers(element);
+        return;
+      }
+      pointers.current.delete(event.pointerId);
+      pinch.current = null;
     };
     size();
     observer.observe(element);
@@ -83,9 +137,8 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       window.removeEventListener('pointercancel', release);
       clearPointers(element);
     };
-  }, [active]);
+  }, [active, moveCamera]);
 
-  const { width, height } = bounds;
   const galaxyFrame = useMemo(() => createGalaxyFrame(camera, width, height), [camera, width, height]);
   const scale = galaxyScale(galaxyFrame, camera.pivot);
   const project = useMemo(() => galaxyProjection(galaxyFrame), [galaxyFrame]);
@@ -127,25 +180,34 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   }, [active, height, project, travelling, width]);
 
   function rotate(longitude: number, latitude: number) {
-    setCamera(previous => ({
+    moveCamera(previous => ({
       ...previous, longitude: previous.longitude + longitude,
       latitude: clamp(previous.latitude + latitude, -orbitLatitudeLimit, orbitLatitudeLimit),
     }));
   }
 
   function zoom(factor: number) {
-    setCamera(previous => moveGalaxyCamera(previous, width, height, factor));
+    moveCamera(previous => moveGalaxyCamera(previous, width, height, factor));
+  }
+
+  function reset() {
+    if (field.current) clearPointers(field.current);
+    moveCamera(() => ({ ...initialCamera, longitude: nearestAngle(currentCamera.current.longitude, initialCamera.longitude) }), 420);
+  }
+
+  function grabCamera() {
+    moveCamera(() => currentCamera.current);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget || pointers.current.size || event.ctrlKey || event.metaKey) return;
     const direction = arrowPan(event.key, event.shiftKey ? undefined : orbitStep);
     if (direction) {
-      if (event.shiftKey) setCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, direction));
+      if (event.shiftKey) moveCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, direction));
       else rotate(-direction.x, direction.y);
     } else if (event.key === '+' || event.key === '=') zoom(zoomStep);
     else if (event.key === '-') zoom(1 / zoomStep);
-    else if (event.key === 'Home') setCamera(initialCamera);
+    else if (event.key === 'Home') reset();
     else return;
     event.preventDefault();
   }
@@ -159,6 +221,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     const dragging = !marker || pan;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType, pan, dragging });
     if (pointers.current.size === 2) {
+      if (!existing?.dragging) grabCamera();
       pinch.current = mapPinch(event.currentTarget, pointers.current.values());
       for (const [id, point] of pointers.current) {
         point.dragging = true;
@@ -166,6 +229,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       }
       setDragging(true);
     } else if (dragging) {
+      grabCamera();
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
     }
@@ -180,9 +244,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       event.currentTarget.setPointerCapture(event.pointerId);
       setDragging(true);
       point.dragging = true;
-      point.x = event.clientX;
-      point.y = event.clientY;
-      return;
+      grabCamera();
     }
     const dx = event.clientX - point.x, dy = event.clientY - point.y;
     point.x = event.clientX;
@@ -190,11 +252,11 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     const previousPinch = pinch.current;
     if (previousPinch) {
       const next = mapPinch(event.currentTarget, pointers.current.values());
-      setCamera(previous => moveGalaxyCamera(previous, width, height, next.distance / previousPinch.distance, previousPinch.midpoint, next.midpoint));
+      moveCamera(previous => moveGalaxyCamera(previous, width, height, next.distance / previousPinch.distance, previousPinch.midpoint, next.midpoint));
       pinch.current = next;
     } else if (point.pan) {
       const pan = { x: dx / width, y: dy / height };
-      setCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, pan));
+      moveCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, pan));
     } else {
       const sensitivity = orbitSensitivity(width, height);
       rotate(dx * sensitivity, dy * sensitivity);
@@ -205,12 +267,12 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     selectSystem(system) {
       const point = project(system.position);
       if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
-        setCamera(previous => ({ ...previous, pivot: system.position }));
+        moveCamera(previous => ({ ...previous, pivot: system.position }), 390);
       }
       onSelect(system);
     },
     zoom: direction => zoom(zoomStep ** direction),
-    reset: () => setCamera(initialCamera),
+    reset,
   }));
 
   const maxScaleDistance = Math.min(90, width * .3) / scale;
@@ -219,7 +281,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   useLayoutEffect(() => {
     if (!active) return;
     onCameraStatus({
-      enabled: true, atMin: camera.zoom <= mapMinZoom, atMax: camera.zoom >= mapMaxZoom,
+      enabled: true, atMin: goal.current.zoom <= mapMinZoom, atMax: goal.current.zoom >= mapMaxZoom,
       scale: { width: scaleDistance * scale, label: `${number.format(scaleDistance)} 광년` },
     });
   }, [active, camera.zoom, onCameraStatus, scale, scaleDistance]);
