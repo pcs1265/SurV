@@ -5,7 +5,7 @@ import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPos
 import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, navigationFov, zoomStep, type MapPoint } from './map-motion';
 import type { StarSystem } from './galaxy';
-import { initialOrbitMapView, moveOrbitMapCamera, orbitMapDirection, orbitMapDistance, orbitSystemRadius } from './orbit-map-camera';
+import { approachOrbitMapBody, initialOrbitMapView, moveOrbitMapCamera, orbitMapDirection, orbitMapDistance, orbitSystemRadius } from './orbit-map-camera';
 import { createBlackHoleScene, diskInclinations } from './black-hole';
 import {
   createCameraTransfer, createDirectApproach, createMapReturn,
@@ -87,6 +87,7 @@ export function mountViewport(
   onViewChange: (view: ObservationView) => void,
   onFlightChange: (view: ObservationView | null) => void,
   onBlackHolePose: (pose: BlackHolePose) => void,
+  onApproachPlanet: (id: string) => void,
 ) {
   const stage = input.parentElement!;
   const listeners = new AbortController();
@@ -125,6 +126,7 @@ export function mountViewport(
   };
   const targets = [...catalog, centralTarget];
   let pinch: ReturnType<typeof mapPinch> | undefined;
+  let pendingMapApproach: string | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
   const defaultMapView = initialOrbitMapView(system, systemCenter);
@@ -404,6 +406,11 @@ export function mountViewport(
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
+    if (mapVisible && pendingMapApproach) {
+      const planet = pendingMapApproach;
+      pendingMapApproach = undefined;
+      onApproachPlanet(planet);
+    }
     if (playing || nextView || camera.longitude !== goal.longitude || camera.roll !== goal.roll
       || camera.latitude !== goal.latitude || camera.zoom !== goal.zoom) invalidate();
     else previousFrame = undefined;
@@ -471,6 +478,7 @@ export function mountViewport(
     if (nextView) return;
     clearPointers();
     if (isMap()) {
+      pendingMapApproach = undefined;
       applyMap(defaultMapView);
       return;
     }
@@ -498,8 +506,42 @@ export function mountViewport(
     invalidate();
   }
 
-  function moveMap(factor: number, from?: MapPoint, to?: MapPoint) {
-    applyMap(moveOrbitMapCamera(mapCamera, overviewDistance, layout.stageWidth, layout.stageHeight, focalLength, factor, from, to));
+  function mapPlanetAt(anchor: MapPoint, markerId: string | undefined) {
+    if (!currentView) return;
+    const pose = observationPose(currentView);
+    let closest: { body: BodyLocation; point: MapPoint } | undefined;
+    let closestPixels = 18;
+    for (const body of locations) {
+      if (body.id === centerBody.id) continue;
+      const slope = projectedSlope(pose, body.position);
+      if (!slope) continue;
+      const point = { x: slope.x * focalLength / layout.stageWidth, y: slope.y * focalLength / layout.stageHeight };
+      if (Math.abs(point.x) > .5 || Math.abs(point.y) > .5) continue;
+      if (body.id === markerId) return { body, point };
+      const pixels = Math.hypot((point.x - anchor.x) * layout.stageWidth, (point.y - anchor.y) * layout.stageHeight);
+      if (pixels < closestPixels) {
+        closest = { body, point };
+        closestPixels = pixels;
+      }
+    }
+    return closest;
+  }
+
+  function moveMap(factor: number, from?: MapPoint, to = from, markerId?: string) {
+    pendingMapApproach = undefined;
+    const projection = { overviewDistance, width: layout.stageWidth, height: layout.stageHeight, focalLength };
+    if (factor > 1 && from && to) {
+      const target = mapPlanetAt(from, markerId);
+      if (target) {
+        const { body, point } = target;
+        const end = { x: point.x + to.x - from.x, y: point.y + to.y - from.y };
+        const approach = approachOrbitMapBody(mapCamera, projection, body, factor, point, end);
+        applyMap(approach.camera);
+        if (approach.ready) pendingMapApproach = body.id;
+        return;
+      }
+    }
+    applyMap(moveOrbitMapCamera(mapCamera, projection, factor, from, to));
   }
 
   function adjustZoom(direction: -1 | 1) {
@@ -521,11 +563,16 @@ export function mountViewport(
   }
 
   stage.addEventListener('wheel', event => {
-    if (travelling || nextView || pointers.size || event.ctrlKey || !event.deltaY || contextLost) return;
+    const map = isMap();
+    const fine = map && event.shiftKey;
+    const delta = event.deltaY || (fine ? event.deltaX : 0);
+    if (travelling || nextView || pointers.size || event.ctrlKey || !delta || contextLost) return;
     event.preventDefault();
-    const factor = mapWheelFactor(event, layout.stageHeight);
-    if (isMap()) {
-      moveMap(factor, mapPoint(stage, event.clientX, event.clientY));
+    const factor = mapWheelFactor(event, layout.stageHeight, delta);
+    if (map) {
+      const marker = (event.target as Element).closest('.marker-label, .marker-dot');
+      const markerId = marker?.closest<HTMLElement>('[data-body-id]')?.dataset.bodyId;
+      moveMap(fine ? factor ** .2 : factor, mapPoint(stage, event.clientX, event.clientY), undefined, markerId);
     } else {
       updateZoom(clamp(goal.zoom * factor, minZoom, maxZoom));
     }
@@ -660,6 +707,7 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
+      pendingMapApproach = undefined;
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       let approach: RequestedView['approach'];
       const fromMap = currentView?.view.kind === 'map' && !nextView;

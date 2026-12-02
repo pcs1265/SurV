@@ -35,6 +35,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const central = blackHole ?? star;
   const input = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
+  const selectBody = useRef(onSelectBody);
   const [zoomLimit, setZoomLimit] = useState<ZoomLimit>(null);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
@@ -49,6 +50,10 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const flying = Boolean(flight && !travelling && controlsEnabled);
 
   useEffect(() => {
+    selectBody.current = onSelectBody;
+  }, [onSelectBody]);
+
+  useEffect(() => {
     const target = canvas.current!;
     const listeners = new AbortController();
     const { signal } = listeners;
@@ -60,7 +65,8 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
     target.addEventListener('webglcontextlost', () => setBlackHolePose(undefined), { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted || !renderer) return;
-      viewport.current = mountViewport(renderer, target, input.current!, system, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose);
+      viewport.current = mountViewport(renderer, target, input.current!, system, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose,
+        id => selectBody.current(id));
       setMounted(true);
     }).catch(error => {
       if (!signal.aborted) onError(error);
@@ -115,7 +121,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
             const destination = flight?.kind === 'planet' ? flight.planet.id === id
               : flight?.kind === 'central' && id === central.id;
             return (
-              <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
+              <div key={id} data-body-id={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                 style={{
                   left: `${x * 100}%`, top: `${y * 100}%`, opacity,
                   '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,

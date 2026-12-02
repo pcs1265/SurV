@@ -448,7 +448,7 @@ export function App() {
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
           onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
-          help={inGalaxy || route.page === 'map' ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
+          help={inGalaxy || route.page === 'map' ? <MapGestureHelp approachPlanets={route.page === 'map'} /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
           timeControl={viewing && <div className="controls camera-controls">
             <button type="button" aria-label={timeLabel} title={timeLabel} disabled={busy || !localCamera.timeEnabled}
               onClick={() => observationControls.current?.togglePlaying()}>
