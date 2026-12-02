@@ -34,8 +34,14 @@ export const galacticMedium = /* glsl */ `
     return mix(mix(layer.x, layer.y, f.x), mix(layer.z, layer.w, f.x), f.y);
   }
 
+  float filteredCloud(vec3 point, vec3 footprint) {
+    float width = length(footprint);
+    if (width >= 1.5) return 0.5;
+    return mix(cloudDensity(point), 0.5, smoothstep(0.5, 1.5, width));
+  }
+
   // R is the stellar disk, G is the bulge, B is young populations, A is dust.
-  vec4 galaxyDensity(vec3 point) {
+  vec4 galaxyDensity(vec3 point, vec3 footprint) {
     float radius = length(point.xz);
     float edge = 1.0 - smoothstep(44000.0, 63000.0, radius);
     float disk = exp(-radius / 21500.0) * edge;
@@ -52,8 +58,10 @@ export const galacticMedium = /* glsl */ `
     if (all(greaterThanEqual(uv, vec3(0.0))) && all(lessThanEqual(uv, vec3(1.0)))) {
       tracer = texture(formationRegions, uv).r;
     }
-    float cloud = cloudDensity(point * vec3(0.0014, 0.0038, 0.0014));
-    float fine = cloudDensity(point * vec3(0.0054, 0.011, 0.0054));
+    vec3 cloudFrequency = vec3(0.0014, 0.0038, 0.0014);
+    vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
+    float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
+    float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
     float clump = smoothstep(0.2, 0.84, 0.76 * cloud + 0.24 * fine);
     float young = disk * (arm + tracer * 1.8) * exp(-altitude / 700.0) * (0.35 + clump * 1.35);
     float dust = disk * (arm + tracer * 0.48)
@@ -61,30 +69,56 @@ export const galacticMedium = /* glsl */ `
     return vec4(oldStars, young, dust);
   }
 
+  // Compress altitude away from the midplane so the thin disk gets tighter
+  // samples. Nearly horizontal rays use uniform distance through the disk.
+  const float diskSampleHeight = 700.0;
+
+  vec2 altitudeRange(vec3 observer, vec3 ray, vec2 span) {
+    return asinh((observer.y + ray.y * span) / diskSampleHeight);
+  }
+
+  float sampleDistance(vec3 observer, vec3 ray, vec2 span, vec2 altitudes, float fraction) {
+    if (fraction >= 1.0) return span.y;
+    float uniformDistance = mix(span.x, span.y, fraction);
+    float slope = abs(ray.y);
+    if (slope <= 0.001) return uniformDistance;
+    float altitude = sinh(mix(altitudes.x, altitudes.y, fraction)) * diskSampleHeight;
+    float diskDistance = clamp((altitude - observer.y) / ray.y, span.x, span.y);
+    return mix(uniformDistance, diskDistance, smoothstep(0.001, 0.003, slope));
+  }
+
   vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
-    const int steps = 6;
+    const int steps = 8;
     vec2 span = galaxyInterval(observer, ray, distance);
-    float segment = (span.y - span.x) / float(steps);
     float dust = 0.0;
-    if (segment > 0.0) {
+    if (span.y > span.x) {
+      vec2 altitudes = altitudeRange(observer, ray, span);
+      float start = span.x;
       for (int i = 0; i < steps; i++) {
-        vec3 point = observer + ray * (span.x + (float(i) + 0.5) * segment);
-        dust += galaxyDensity(point).a;
+        float end = sampleDistance(observer, ray, span, altitudes, float(i + 1) / float(steps));
+        float segment = end - start;
+        vec3 point = observer + ray * (0.5 * (start + end));
+        dust += galaxyDensity(point, ray * segment).a * segment;
+        start = end;
       }
     }
-    return exp(-dustExtinction * (dust * segment * inverseReferenceLength));
+    return exp(-dustExtinction * (dust * inverseReferenceLength));
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray) {
-    const int steps = 12;
+    const int steps = 20;
     vec2 span = galaxyInterval(observer, ray, 850000.0);
-    float stepLength = (span.y - span.x) / float(steps);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
-    if (stepLength > 0.0) {
+    if (span.y > span.x) {
+      vec2 altitudes = altitudeRange(observer, ray, span);
+      float start = span.x;
       for (int i = 0; i < steps; i++) {
-        vec3 point = observer + ray * (span.x + (float(i) + 0.5) * stepLength);
-        vec4 density = galaxyDensity(point);
+        float end = sampleDistance(observer, ray, span, altitudes, float(i + 1) / float(steps));
+        float stepLength = end - start;
+        vec3 point = observer + ray * (0.5 * (start + end));
+        vec4 density = galaxyDensity(point, ray * stepLength);
+        start = end;
         vec3 opticalDepth = dustExtinction * (density.a * stepLength * inverseReferenceLength);
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
