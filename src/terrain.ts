@@ -1,5 +1,5 @@
 import { clamp } from './planets';
-import type { PlanetAppearance } from './space-scene';
+import type { PlanetAppearance, Vec3 } from './space-scene';
 
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
@@ -89,8 +89,83 @@ export function oceanElevation(x: number, y: number, z: number, seed: number, va
   return continent + .045 * coastDetail - seaLevels[variant];
 }
 
+function mountainRanges(seed: number, oceanVariant?: NonNullable<PlanetAppearance['surfaceVariant']>) {
+  const ranges = [];
+  for (let index = 0; index < 36 && ranges.length < 9; index++) {
+    const sample = (channel: number) => hash(index, 12, channel, seed);
+    const y = sample(0) * 2 - 1;
+    const longitude = sample(1) * TAU;
+    const sin = Math.sin(longitude), cos = Math.cos(longitude);
+    const horizontal = Math.sqrt(1 - y * y);
+    const center: Vec3 = [horizontal * cos, y, horizontal * sin];
+    if (oceanVariant !== undefined && oceanElevation(...center, seed, oceanVariant) < .045) continue;
+
+    const east: Vec3 = [-sin, 0, cos];
+    const north: Vec3 = [-y * cos, horizontal, -y * sin];
+    const bearing = sample(2) * TAU;
+    const forward = Math.cos(bearing), sideways = Math.sin(bearing);
+    const along: Vec3 = [east[0] * forward + north[0] * sideways, north[1] * sideways, east[2] * forward + north[2] * sideways];
+    const across: Vec3 = [north[0] * forward - east[0] * sideways, north[1] * forward, north[2] * forward - east[2] * sideways];
+    const length = .19 + sample(3) * .29;
+    const width = .045 + sample(4) * .06;
+    const minDot = Math.sqrt(1 - length ** 2 - (2 * width) ** 2);
+    const reach = Math.sqrt(2 - 2 * minDot);
+    ranges.push({
+      center, along, across, length, width, reach, minDot,
+      height: .60 + sample(5) * .40,
+      bend: (sample(6) - .5) * width,
+      summits: [-.54 + sample(7) * .22, -.07 + sample(8) * .26, .37 + sample(9) * .19],
+      spurs: Array.from({ length: 3 }, (_, spur) => ({
+        junction: -.62 + spur * .38 + sample(10 + spur) * .23,
+        side: sample(13 + spur) < .5 ? -1 : 1,
+        length: .21 + sample(16 + spur) * .27,
+        height: .62 + sample(19 + spur) * .28,
+      })),
+    });
+  }
+  return ranges;
+}
+
+type MountainRange = ReturnType<typeof mountainRanges>[number];
+
+function mountainHeight(x: number, y: number, z: number, seed: number, ranges: readonly MountainRange[]) {
+  let height = 0;
+  let variation: number | undefined;
+  for (const range of ranges) {
+    const { center, along, across, length, width } = range;
+    if (x * center[0] + y * center[1] + z * center[2] < range.minDot) continue;
+    const position = (x * along[0] + y * along[1] + z * along[2]) / length;
+    if (Math.abs(position) >= 1) continue;
+    const offset = x * across[0] + y * across[1] + z * across[2] - range.bend * position ** 2;
+    if (Math.abs(offset) > 1.7 * width) continue;
+
+    variation ??= noise(x * 22, y * 22, z * 22, seed + 263) - .5;
+    const flank = offset / width + .24 * variation;
+    const taper = 1 - smoothstep(.45, 1, Math.abs(position));
+    let summit = .49;
+    for (const peak of range.summits) {
+      summit = Math.max(summit, 1 - .51 * smoothstep(0, .30, Math.abs(position - peak)));
+    }
+    const highGround = 1 - smoothstep(0, .86, Math.abs(flank));
+    const foothills = 1 - smoothstep(0, 1.52, Math.abs(flank));
+    let ridge = .73 * summit * highGround + .27 * foothills;
+
+    // Each spur loses elevation as it runs downhill from the divide.
+    for (const spur of range.spurs) {
+      const progress = (position - spur.junction) / spur.length;
+      if (progress <= 0 || progress >= 1) continue;
+      const descent = (1 - smoothstep(.23, 1, progress)) * smoothstep(0, .17, progress);
+      const distance = Math.abs(flank - spur.side * (1.5 * progress));
+      const shoulder = 1 - smoothstep(0, .48, distance);
+      ridge = Math.max(ridge, spur.height * descent * shoulder);
+    }
+    height = Math.max(height, range.height * taper * ridge * (1 + .22 * variation));
+  }
+  return height;
+}
+
 function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z: number, elevation: number,
-  seed: number, palette: typeof palettes.ocean[number], grain: number) {
+  seed: number, palette: typeof palettes.ocean[number], grain: number, rangeHeight: number) {
   const latitude = Math.abs(y);
   const climate = fractalNoise(x, y, z, seed + 227, 5.6);
   const coast = smoothstep(-.004, .004, elevation);
@@ -99,15 +174,13 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
   const cold = latitude + .33 * (climate - .5);
   const seaIce = smoothstep(.94, 1.02, cold);
 
-  // Restrict ridges to elevated regions and vary vegetation independently of height.
-  const fold = 1 - Math.abs(2 * noise(x * 19, y * 19, z * 19, seed + 263) - 1);
-  const mountains = smoothstep(.035, .20, elevation) * fold ** 3;
+  const mountains = smoothstep(.01, .09, elevation) * rangeHeight;
   const dryness = 1 - smoothstep(.29, .61, climate - .11 * Math.sin(latitude * Math.PI));
   const rock = clamp(.07 + .58 * dryness + .60 * mountains + .12 * grain, 0, 1);
   const polarSnow = smoothstep(.82, 1.00, cold);
-  const mountainSnow = smoothstep(.12, .25, elevation) * smoothstep(.67, .95, cold + .17 * fold);
+  const mountainSnow = smoothstep(.31, .82, mountains) * smoothstep(.49, .79, cold + .28 * mountains);
   const snow = mix(polarSnow, 1, mountainSnow);
-  const height = .21 * smoothstep(0, .24, elevation) + .24 * mountains;
+  const height = .10 * smoothstep(0, .28, elevation) + .13 * mountains;
   texture[offset + 3] = Math.round(height * 255);
 
   for (let channel = 0; channel < 3; channel++) {
@@ -133,6 +206,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
   const craters = planet.terrain === 'rock' ? impactCraters(seed) : [];
   const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
   const ocean = planet.terrain === 'ocean';
+  const ranges = ocean || planet.terrain === 'rock' ? mountainRanges(seed, ocean ? surfaceVariant : undefined) : [];
   const bandScale = [1, .54, .77, 1.32][surfaceVariant];
   const detailWeight = clamp((width - 192) / 384, 0, 1);
   const fineWeight = clamp((width - 768) / 768, 0, 1);
@@ -141,6 +215,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
     const latitude = (row / (height - 1) - .5) * Math.PI;
     const y = Math.sin(latitude);
     const radius = Math.cos(latitude);
+    const rowRanges = ranges.filter(range => Math.abs(y - range.center[1]) < range.reach);
     const rowCraters = craters.filter(crater => Math.abs(y - crater.y) < crater.radius);
     const rowStorms = storms.filter(storm => Math.abs(latitude - storm.latitude) < storm.height);
     for (let column = 0; column < width; column++) {
@@ -157,14 +232,15 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
 
       switch (planet.terrain) {
         case 'ocean':
-          paintOcean(texture, offset, x, y, z, relief, seed, palettes.ocean[surfaceVariant], grain);
+          paintOcean(texture, offset, x, y, z, relief, seed, palettes.ocean[surfaceVariant], grain, mountainHeight(x, y, z, seed, rowRanges));
           break;
         case 'desert': {
           const palette = palettes.desert[surfaceVariant];
           const dunePhase = y * 37 + relief * 27 + x * 4;
           const dunes = Math.sin(dunePhase) * .055 + Math.sin(dunePhase * 4 + clouds * 6) * .022 * detailWeight;
           paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * 1.2 + dunes + .055 + grain * .16, 0, 1), palette.dust, clamp((clouds - .54) * 1.5, 0, 1));
-          texture[offset + 3] = Math.round((relief * .42 + dunes * .28) * 255);
+          const height = .19 * relief + .006 * Math.sin(dunePhase);
+          texture[offset + 3] = Math.round(height * 255);
           break;
         }
         case 'gas': {
@@ -194,15 +270,16 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
             const distanceSquared = 2 - 2 * (x * crater.x + y * crater.y + z * crater.z);
             if (distanceSquared >= crater.radius ** 2) continue;
             const distance = Math.sqrt(Math.max(0, distanceSquared)) / crater.radius;
-            const basin = 1 - clamp(distance / .76, 0, 1) ** 2;
-            const rim = Math.max(0, 1 - Math.abs(distance - .8) * 5);
-            impactRelief += crater.radius * (.75 * rim ** 2 - 1.45 * basin);
+            const basin = 1 - smoothstep(.28, .78, distance);
+            const rim = smoothstep(.60, .79, distance) * (1 - smoothstep(.82, 1, distance));
+            impactRelief += crater.radius * (.30 * rim - .67 * basin);
           }
-          const ridges = (1 - Math.abs(clouds * 2 - 1)) ** 5;
-          const elevation = clamp(.218 + relief * .43 + ridges * .29 + impactRelief + grain * .026, 0, 1);
+          const mountains = mountainHeight(x, y, z, seed, rowRanges);
+          const elevation = clamp(.14 + relief * .24 + mountains * .16 + impactRelief, 0, 1);
+          const shade = relief * .76 + mountains * .34 + impactRelief + grain * .075;
           const veins = Math.max(0, 1 - Math.abs(relief - .425) * 37);
           const deposits = clamp((clouds - .43) * 2.4, 0, 1);
-          paintPixel(texture, offset, palette.dark, palette.light, clamp(elevation * 1.55 - .32 + grain * .075, 0, 1),
+          paintPixel(texture, offset, palette.dark, palette.light, clamp(shade, 0, 1),
             palette.mineral, veins * deposits * .7);
           texture[offset + 3] = Math.round(elevation * 255);
           break;
@@ -211,7 +288,7 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
           const palette = palettes.ice[surfaceVariant];
           const fracture = Math.max(0, 1 - Math.abs(relief - .43) * 75) * .65;
           paintPixel(texture, offset, palette.dark, palette.light, clamp(relief * .95 + clouds * .75 + .07 + grain * .19, 0, 1), palette.fissure, fracture);
-          texture[offset + 3] = Math.round(clamp(relief * .38 + clouds * .16 - fracture * .034, 0, 1) * 255);
+          texture[offset + 3] = Math.round((.20 * relief + .06 * clouds) * 255);
           break;
         }
       }
