@@ -4,8 +4,6 @@ import { clamp } from './planets';
 import type { Vec3 } from './space-scene';
 import { auInSceneUnits } from './stellar-system';
 
-const approachRadius = 12;
-
 interface OrbitMapProjection {
   overviewDistance: number;
   width: number;
@@ -34,36 +32,13 @@ export function orbitMapDirection(longitude: number, latitude: number): { forwar
 
 export function moveOrbitMapCamera(
   camera: ReturnType<typeof initialOrbitMapView>, projection: OrbitMapProjection,
-  factor: number, from?: MapPoint, to?: MapPoint, maxZoom = Math.max(mapMaxZoom, camera.zoom),
+  factor: number, from?: MapPoint, to?: MapPoint,
 ) {
   const { overviewDistance, width, height, focalLength } = projection;
-  const zoom = clamp(camera.zoom * factor, Math.min(mapMinZoom, maxZoom), maxZoom);
+  const zoom = clamp(camera.zoom * factor, mapMinZoom, mapMaxZoom);
   const { forward, up } = orbitMapDirection(camera.longitude, camera.latitude);
   const previous = overviewDistance / camera.zoom;
   const next = overviewDistance / zoom;
   const pivot = shiftMapPivot(camera.pivot, forward, up, previous, next, width, height, focalLength, from, to);
   return { ...camera, zoom, pivot };
-}
-
-export function approachOrbitMapBody(
-  camera: ReturnType<typeof initialOrbitMapView>, projection: OrbitMapProjection,
-  body: { position: Vec3; radius: number }, factor: number, from: MapPoint, to: MapPoint,
-) {
-  const { forward } = orbitMapDirection(camera.longitude, camera.latitude);
-  const { overviewDistance } = projection;
-  const { pivot } = camera;
-  const offset = (body.position[0] - pivot[0]) * forward[0]
-    + (body.position[1] - pivot[1]) * forward[1] + (body.position[2] - pivot[2]) * forward[2];
-  const depth = overviewDistance / camera.zoom + offset;
-  const closest = body.radius * approachRadius;
-  if (depth <= closest) return { camera, ready: true };
-
-  // Move the orbit pivot onto the planet's depth plane without changing the current viewpoint.
-  const rebased = {
-    ...camera, zoom: overviewDistance / depth,
-    pivot: [pivot[0] + forward[0] * offset, pivot[1] + forward[1] * offset, pivot[2] + forward[2] * offset] as Vec3,
-  };
-  const maxZoom = overviewDistance / closest;
-  const next = moveOrbitMapCamera(rebased, projection, factor, from, to, maxZoom);
-  return { camera: next, ready: next.zoom === maxZoom };
 }
