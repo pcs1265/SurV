@@ -113,6 +113,7 @@ h1, h2, h3, p { margin: 0; }
 .app-main { position: relative; grid-area: main; min-width: 0; min-height: 0; background: var(--surface); }
 .app-scroll { position: relative; background: var(--surface); height: 100%; overflow: auto; overscroll-behavior: contain; }
 .explorer {
+  --explorer-menu-width: 460px;
   position: relative; width: 100%; height: 100%; min-width: 0;
   display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
 }
@@ -125,7 +126,6 @@ h1, h2, h3, p { margin: 0; }
 :is(.observation, .galaxy-screen)[data-pending="true"] { visibility: hidden; }
 .scene-heading {
   position: relative; z-index: 2; min-width: 0;
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
   padding: clamp(10px, 2vh, 22px) var(--hud-inset);
   background: linear-gradient(#080c18d9, #080c1860 70%, transparent);
   text-shadow: 0 2px 12px #080b17;
@@ -138,11 +138,10 @@ h1, h2, h3, p { margin: 0; }
   color: #b4c0d5; font-size: .875rem; margin-top: 4px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.hud-panel, .hud-button {
+.hud-panel {
   background: var(--hud-surface); border: 1px solid var(--hud-line); border-radius: 12px;
   box-shadow: 0 10px 34px #02050e66;
 }
-.details-link.hud-button { background: var(--hud-surface); border-color: var(--hud-line); text-shadow: none; }
 .flight-status {
   position: absolute; z-index: 2; top: 4px; left: 50%; translate: -50% 0;
   pointer-events: none; color: var(--accent); font-size: .875rem; white-space: nowrap;
@@ -323,7 +322,7 @@ h1, h2, h3, p { margin: 0; }
 @media (hover: hover) {
   .controls button:hover:not(:disabled), .planet-card:hover,
   .star-link:hover, .details-link:hover, .fallback-list a:hover,
-  .fullscreen-button:hover, .explorer-search-toggle:hover { border-color: var(--accent); }
+  .fullscreen-button:hover { border-color: var(--accent); }
 }
 
 @media (max-width: 760px) {
@@ -335,7 +334,6 @@ h1, h2, h3, p { margin: 0; }
   .detail-grid { grid-template-columns: 1fr; gap: 10px; }
 }
 
-.explorer-search-toggle { display: flex; align-items: center; gap: 9px; font: inherit; font-size: .875rem; }
 .search-icon { position: relative; width: 16px; height: 16px; flex: none; }
 .search-icon::before {
   content: ''; position: absolute; inset: 0 auto auto 0; width: 11px; height: 11px;
@@ -379,10 +377,30 @@ h1, h2, h3, p { margin: 0; }
 }
 .galaxy-marker[data-label-left="true"] span { inset-inline: auto 23px; }
 .explorer-footer {
-  grid-area: 3 / 1; z-index: 1; display: grid;
-  grid-template-columns: minmax(0, 340px) minmax(0, 1fr); align-items: end; gap: 16px;
-  padding: 6px var(--hud-inset) max(12px, env(safe-area-inset-bottom));
-  background: linear-gradient(transparent, #080c18c9);
+  grid-area: 3 / 1; z-index: 4; display: grid; justify-items: center;
+  padding: 6px var(--hud-inset) max(6px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--hud-line); background: #0f1622;
+}
+.explorer-bar {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+  width: min(var(--explorer-menu-width), 100%);
+}
+.explorer-bar button {
+  display: flex; justify-content: center; align-items: center; gap: 8px; min-height: 44px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: #aebed2; font: inherit; font-size: .875rem; font-weight: 650;
+}
+.explorer-bar button[aria-expanded="true"] { background: #26332b; border-color: #779256; color: var(--accent); }
+.explorer-bar button:disabled { opacity: .5; }
+.target-icon {
+  display: grid; place-items: center; width: 16px; height: 16px; flex: none;
+  border: 1.5px solid currentColor; border-radius: 50%;
+}
+.target-icon::before { content: ''; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
+.explorer-menu-panel {
+  position: relative; z-index: 3; grid-area: 2 / 1; align-self: end; justify-self: center;
+  width: min(var(--explorer-menu-width), calc(100% - 2 * var(--hud-inset)));
+  max-height: calc(100% - 10px); margin-bottom: 10px; min-height: 0; overflow: auto; overscroll-behavior: contain;
 }
 .explorer-target { min-width: 0; padding: 10px 12px; }
 .explorer-target-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -395,17 +413,14 @@ h1, h2, h3, p { margin: 0; }
   margin-block: 6px; color: #b4c0d5; font-size: .8125rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.explorer-tools { position: relative; display: grid; justify-items: end; align-items: center; gap: 6px; min-width: 0; }
-.explorer-camera-row { display: flex; align-items: center; justify-content: end; gap: 6px; min-width: 0; }
-.explorer-help {
-  width: 100%; color: #b4c0d5; text-shadow: 0 1px 4px #080b17;
-  font-size: .8125rem; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.galaxy-scale { margin-inline-end: 6px; color: #b4c0d5; font-size: .8125rem; white-space: nowrap; }
+.explorer-tools { padding: 10px 12px; }
+.explorer-camera-row { display: flex; align-items: center; justify-content: end; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.explorer-help { color: #b4c0d5; font-size: .8125rem; margin-top: 6px; word-break: keep-all; }
+.galaxy-scale { margin-inline: 0 auto; color: #b4c0d5; font-size: .8125rem; white-space: nowrap; }
 .galaxy-scale span { display: block; height: 5px; border: 1px solid #a6bbd9; border-top: 0; margin-bottom: 3px; }
 .explorer-extra {
-  position: absolute; bottom: calc(100% + 8px); right: 0; display: grid; gap: 4px; min-width: max-content;
-  padding: 5px 8px; --observation-accent: #ffbf8d;
+  display: grid; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hud-line);
+  --observation-accent: #ffbf8d;
 }
 .system-star {
   width: 32px; height: 32px; flex: none; border-radius: 50%;
@@ -424,9 +439,6 @@ h1, h2, h3, p { margin: 0; }
 .explorer-primary:focus-visible { outline-offset: 2px; }
 .explorer-actions { display: grid; grid-template-columns: 1.15fr 1fr; gap: 6px; }
 .explorer-directory:not([hidden]) {
-  position: relative; z-index: 3; grid-area: 2 / 1;
-  align-self: start; justify-self: end; margin-inline: var(--hud-inset);
-  width: min(340px, calc(100% - 2 * var(--hud-inset))); max-height: 100%;
   display: flex; flex-direction: column; padding: 10px; overflow: hidden;
 }
 .explorer-directory input {
@@ -451,6 +463,7 @@ h1, h2, h3, p { margin: 0; }
 
 @media (hover: hover) {
   .explorer-primary:hover { background: #defbab; }
+  .explorer-bar button:hover:enabled { border-color: #779256; color: var(--accent); }
   .explorer-results :is(a, button):hover { background: #202d39; }
 }
 
@@ -473,16 +486,6 @@ h1, h2, h3, p { margin: 0; }
 .generated-preview--rock { background: radial-gradient(ellipse at 28% 29%, #847575, #4c3439 54%, #151015 82%); }
 .card-visual .generated-preview { margin-top: 18px; }
 .generated-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
-
-@media (max-width: 680px) and (min-height: 430px) {
-  .explorer-footer {
-    grid-template-columns: minmax(0, 1fr); gap: 6px;
-    padding-bottom: max(6px, env(safe-area-inset-bottom));
-  }
-  .explorer-target { grid-row: 2; padding: 8px; }
-  .explorer-tools { grid-row: 1; }
-  .explorer-help { display: none; }
-}
 
 @media (max-width: 380px) {
   .galaxy-scale { font-size: .75rem; }
@@ -523,7 +526,7 @@ h1, h2, h3, p { margin: 0; }
   .marker-label, .galaxy-marker span, .fullscreen-status { animation: label-enter var(--motion-feedback) ease-out; }
   .play-icon, .pause-icon { animation: icon-enter var(--motion-feedback) var(--ease-out); }
 
-  .flight-path a, .details-link, .explorer-primary, .explorer-search-toggle,
+  .flight-path a, .details-link, .explorer-primary, .explorer-bar button,
   .explorer-results :is(a, button), .explorer-directory input, .planet-card, .star-link,
   .controls button, .icon-button, .marker-label {
     transition: color var(--motion-feedback) ease-out, background-color var(--motion-feedback) ease-out,
@@ -539,7 +542,7 @@ h1, h2, h3, p { margin: 0; }
 
   .controls button:active:not(:disabled), .icon-button:active:not(:disabled),
   .flight-path a:active, .details-link:active, .explorer-primary:active,
-  .explorer-search-toggle:active, .planet-card:active, .star-link:active {
+  .explorer-bar button:active:enabled, .planet-card:active, .star-link:active {
     scale: .975;
     transition-duration: 75ms;
   }
@@ -555,7 +558,7 @@ h1, h2, h3, p { margin: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .explorer-directory:not([hidden]) {
+  .explorer-menu-panel:not([hidden]) {
     animation: content-enter var(--motion-enter) var(--ease-out);
   }
 }

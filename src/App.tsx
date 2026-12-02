@@ -449,7 +449,7 @@ export function App() {
             </button>
           </div>}
           extra={viewing && system.blackHole && (
-            <div className="explorer-extra hud-panel">
+            <div className="explorer-extra">
               <div className="disk-presets" role="group" aria-label="강착원반 관측 각도">
                 {diskPresets.map(({ label, inclination }) => (
                   <button type="button" key={inclination} disabled={busy || !localCamera.enabled}
