@@ -3,7 +3,7 @@ import { systems, type StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
-import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
+import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, zoomStep } from './map-motion';
 import { createGalaxyFrame, fitGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
 import type { SpaceRenderer } from './space-renderer';
 
@@ -143,8 +143,8 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     if (direction) {
       if (event.shiftKey) setCamera(previous => moveGalaxyCamera(previous, width, height, 1, undefined, direction));
       else rotate(-direction.x, direction.y);
-    } else if (event.key === '+' || event.key === '=') zoom(1.2);
-    else if (event.key === '-') zoom(1 / 1.2);
+    } else if (event.key === '+' || event.key === '=') zoom(zoomStep);
+    else if (event.key === '-') zoom(1 / zoomStep);
     else if (event.key === 'Home') setCamera(initialCamera);
     else return;
     event.preventDefault();
@@ -209,7 +209,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       }
       onSelect(system);
     },
-    zoom: direction => zoom(1.2 ** direction),
+    zoom: direction => zoom(zoomStep ** direction),
     reset: () => setCamera(initialCamera),
   }));
 

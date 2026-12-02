@@ -1,12 +1,11 @@
 import type { StarSystem } from './galaxy';
-import { initialMapFraming } from './map-motion';
+import { mapMaxZoom, mapMinZoom, shiftMapPivot, type MapPoint } from './map-motion';
+import { clamp } from './planets';
 import type { Vec3 } from './space-scene';
 import { auInSceneUnits } from './stellar-system';
 
-export const observationFov = 48;
-
-export function initialOrbitMapView(system: StarSystem) {
-  return { longitude: Math.atan2(-system.position[0], system.position[2]), latitude: .18, roll: 0, ...initialMapFraming };
+export function initialOrbitMapView(system: StarSystem, pivot: Vec3) {
+  return { longitude: Math.atan2(-system.position[0], system.position[2]), latitude: .18, roll: 0, zoom: 1, pivot };
 }
 
 export function orbitSystemRadius(system: StarSystem) {
@@ -18,8 +17,20 @@ export function orbitMapDistance(radius: number, stageWidth: number, stageHeight
   return radius * Math.max(2.2, focalLength / mapRadius);
 }
 
-export function orbitMapDirection(longitude: number, latitude: number): { radial: Vec3; up: Vec3 } {
+export function orbitMapDirection(longitude: number, latitude: number): { forward: Vec3; up: Vec3 } {
   const x = Math.sin(longitude), z = Math.cos(longitude);
   const y = Math.sin(latitude), horizontal = Math.cos(latitude);
-  return { radial: [-x * horizontal, y, z * horizontal], up: [x * y, horizontal, -z * y] };
+  return { forward: [x * horizontal, -y, -z * horizontal], up: [x * y, horizontal, -z * y] };
+}
+
+export function moveOrbitMapCamera(
+  camera: ReturnType<typeof initialOrbitMapView>, overviewDistance: number,
+  width: number, height: number, focalLength: number, factor: number, from?: MapPoint, to?: MapPoint,
+) {
+  const zoom = clamp(camera.zoom * factor, mapMinZoom, mapMaxZoom);
+  const { forward, up } = orbitMapDirection(camera.longitude, camera.latitude);
+  const previous = overviewDistance / camera.zoom;
+  const next = overviewDistance / zoom;
+  const pivot = shiftMapPivot(camera.pivot, forward, up, previous, next, width, height, focalLength, from, to);
+  return { ...camera, zoom, pivot };
 }

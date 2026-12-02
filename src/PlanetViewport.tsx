@@ -89,7 +89,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   }, [mounted, playing]);
 
   useImperativeHandle(ref, () => ({
-    zoom: direction => viewport.current?.adjustZoom(direction * .1),
+    zoom: direction => viewport.current?.adjustZoom(direction),
     reset: () => viewport.current?.reset(),
     togglePlaying: () => setPlaying(value => !value),
     setDiskInclination: inclination => viewport.current?.setDiskInclination(inclination),

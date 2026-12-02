@@ -1,9 +1,7 @@
 import { galaxyRadius } from './galaxy';
-import { mapMaxZoom, mapMinZoom } from './map-motion';
+import { mapMaxZoom, mapMinZoom, navigationFov, shiftMapPivot, type MapPoint } from './map-motion';
 import { clamp } from './planets';
 import type { Vec3 } from './space-scene';
-
-const galaxyFov = 48;
 
 export interface GalaxyControls {
   longitude: number;
@@ -32,7 +30,7 @@ export function galaxyFocalLength(height: number, fov: number) {
 }
 
 function orbitDistance(width: number, height: number, zoom: number) {
-  const focal = galaxyFocalLength(height, galaxyFov);
+  const focal = galaxyFocalLength(height, navigationFov);
   return galaxyRadius * (.32 + focal / Math.min(width * .43, height * .53)) / zoom;
 }
 
@@ -43,7 +41,7 @@ export function createGalaxyFrame(controls: GalaxyControls, width: number, heigh
   const y = Math.sin(latitude), horizontal = Math.cos(latitude);
   const forward: Vec3 = [x * horizontal, -y, -z * horizontal];
   return {
-    width, height, verticalFov: galaxyFov, forward,
+    width, height, verticalFov: navigationFov, forward,
     position: [pivot[0] - forward[0] * distance, pivot[1] - forward[1] * distance, pivot[2] - forward[2] * distance],
     up: [x * y, horizontal, -z * y],
   };
@@ -63,29 +61,18 @@ export function galaxyProjection(frame: GalaxyFrame) {
   };
 }
 
-interface Point { x: number; y: number }
-
 export function moveGalaxyCamera(
   camera: GalaxyControls, width: number, height: number, factor: number,
-  from: Point = { x: 0, y: 0 }, to = from,
+  from?: MapPoint, to?: MapPoint,
 ) {
   const zoom = clamp(camera.zoom * factor, mapMinZoom, mapMaxZoom);
   const frame = createGalaxyFrame(camera, width, height);
-  const right = cross(frame.forward, frame.up);
   const previous = orbitDistance(width, height, camera.zoom);
   const next = orbitDistance(width, height, zoom);
   const focal = galaxyFocalLength(height, frame.verticalFov);
-  // Intersect the pointer rays with the plane through the orbit pivot.
-  const dx = (from.x * previous - to.x * next) * width / focal;
-  const dy = (to.y * next - from.y * previous) * height / focal;
-  const pivot = camera.pivot;
   return {
     ...camera, zoom,
-    pivot: [
-      pivot[0] + right[0] * dx + frame.up[0] * dy,
-      pivot[1] + right[1] * dx + frame.up[1] * dy,
-      pivot[2] + right[2] * dx + frame.up[2] * dy,
-    ] satisfies Vec3,
+    pivot: shiftMapPivot(camera.pivot, frame.forward, frame.up, previous, next, width, height, focal, from, to),
   };
 }
 

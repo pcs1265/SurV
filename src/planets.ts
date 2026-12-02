@@ -133,7 +133,3 @@ export const minZoom = 0.7;
 export const maxZoom = 1.8;
 
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-export function zoomBy(zoom: number, difference: number) {
-  return clamp(Math.round((zoom + difference) * 100) / 100, minZoom, maxZoom);
-}
