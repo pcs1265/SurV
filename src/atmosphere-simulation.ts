@@ -2,6 +2,7 @@ import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { seaLevels, surfaceScales } from './terrain';
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
+export const auroraCurtainCount = 3;
 export const weatherWidth = 256;
 export const weatherHeight = 128;
 const stepHours = .05;
@@ -109,7 +110,7 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
 
 function auroraSimulation(seed: number): LayerSimulation {
   const longitudeCount = weatherWidth;
-  const count = longitudeCount * 2;
+  const count = longitudeCount * 2 * auroraCurtainCount;
   const speed = new Float32Array(count);
   let hardness = new Float32Array(count), nextHardness = new Float32Array(count);
   let displacement = new Float32Array(count), nextDisplacement = new Float32Array(count);
@@ -117,17 +118,21 @@ function auroraSimulation(seed: number): LayerSimulation {
 
   return {
     step(tick) {
-      for (let pole = 0; pole < 2; pole++) {
-        const start = pole * longitudeCount;
-        const event = Math.floor(tick / 13);
+      for (let row = 0; row < 2 * auroraCurtainCount; row++) {
+        const pole = row % 2;
+        const curtain = Math.floor(row / 2);
+        const streamSeed = seed + curtain * 8191;
+        const start = row * longitudeCount;
+        const interval = 13 + curtain * 3;
+        const event = Math.floor(tick / interval);
         const pulses = [event, event - 1, event - 2].map(id => {
-          const age = (tick - id * 13) / 39;
+          const age = (tick - id * interval) / (3 * interval);
           return {
-            center: longitudeCount * (hash(id, 0, 0, seed) + age * .08 + pole * .025 * Math.sin(id)),
-            hardness: .2 + .75 * hash(id, 0, 5, seed),
-            width: longitudeCount * (.03 + hash(id, pole, 1, seed) * .10),
-            strength: Math.sin(Math.PI * age) ** 2 * (.6 + .4 * hash(id, pole, 2, seed)),
-            direction: hash(id, pole, 3, seed) - .5,
+            center: longitudeCount * (hash(id, 0, 0, streamSeed) + age * .08 + pole * .025 * Math.sin(id)),
+            hardness: .2 + .75 * hash(id, 0, 5, streamSeed),
+            width: longitudeCount * (.018 + hash(id, pole, 1, streamSeed) * .095) / (1 + .22 * curtain),
+            strength: Math.sin(Math.PI * age) ** 2 * (.45 + .55 * hash(id, pole, 2, streamSeed)),
+            direction: hash(id, pole, 3, streamSeed) - .5,
           };
         });
         for (let column = 0; column < longitudeCount; column++) {
@@ -169,6 +174,15 @@ function auroraSimulation(seed: number): LayerSimulation {
       }
     },
   };
+}
+
+// Still previews sample the same three independently driven curtains at the initial epoch.
+export function initialAuroraState(seed: number) {
+  const model = auroraSimulation(seed);
+  const data = new Uint8Array(weatherWidth * 2 * auroraCurtainCount * 4);
+  for (let tick = 1 - historySteps; tick <= 0; tick++) model.step(tick);
+  model.write(data, 0, 1);
+  return data;
 }
 
 export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], planet: PlanetAppearance) {

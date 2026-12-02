@@ -1,3 +1,4 @@
+import { auroraCurtainCount, initialAuroraState, weatherWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics } from './space-scene';
 import { fractalNoise, hash, noise, TAU } from './spherical-noise';
 
@@ -18,7 +19,10 @@ export function createAtmosphereTexture(
   });
   for (const [index, layer] of layers.entries()) {
     const layerSeed = seed + (index + 1) * 31337;
-    const phase = hash(index, 0, 1, seed) * TAU;
+    const arcs = layer.kind === 'aurora' ? initialAuroraState(layerSeed) : undefined;
+    const tilt = .12 + .12 * hash(11, 0, 0, seed);
+    const azimuth = TAU * hash(12, 0, 0, seed);
+    const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
     for (let row = 0; row < height; row++) {
       const latitude = (row / (height - 1) - .5) * Math.PI;
       const y = Math.sin(latitude);
@@ -33,13 +37,23 @@ export function createAtmosphereTexture(
           const weather = fractalNoise(x + warp * .28, y * 1.8, z - warp * .3, layerSeed, 6);
           density = (weather - (.7 - layer.coverage * .37)) * 5;
         } else {
-          const polePhase = phase + (y < 0 ? 1.7 : 0);
-          const oval = layer.latitude + 2.9 * Math.sin(angle * 3 + polePhase)
-            + 1.4 * Math.sin(angle * 11 - polePhase);
-          const distance = Math.abs(latitude) * 180 / Math.PI - oval;
-          const curtains = .24 + .76 * (.5 + .5 * Math.sin(angle * 23 + 2 * Math.sin(angle * 7 + polePhase))) ** 3;
-          const arc = noise(x * 13, y * 13, z * 13, layerSeed);
-          density = Math.exp(-((distance / 2.1) ** 2)) * curtains * (.3 + .7 * arc);
+          // Convert the surface map's longitude and south-positive latitude to magnetic coordinates.
+          const mx = ca * z - sa * x;
+          const rotatedZ = sa * z + ca * x;
+          const my = -ct * y + st * rotatedZ;
+          const mz = st * y + ct * rotatedZ;
+          const lon = Math.atan2(mx, mz);
+          const lat = Math.asin(Math.min(1, Math.abs(my))) * 180 / Math.PI;
+          density = 0;
+          if (arcs && Math.abs(lat - layer.latitude) < 21) {
+            const cell = Math.round((lon / TAU + 1) * weatherWidth) % weatherWidth;
+            for (let curtain = 0; curtain < auroraCurtainCount; curtain++) {
+              const pixel = ((curtain * 2 + Number(my >= 0)) * weatherWidth + cell) * 4;
+              const offset = lat - layer.latitude - (curtain - 1) * 5.5 - (arcs[pixel] / 255 * 2 - 1) * 9;
+              const width = .7 + arcs[pixel + 1] / 255;
+              density += arcs[pixel + 2] / 255 * Math.exp(-((offset / width) ** 2));
+            }
+          }
         }
         mask[((index * height + row) * width) + column] = Math.round(Math.min(1, Math.max(0, density)) * 255);
       }

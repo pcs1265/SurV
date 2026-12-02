@@ -1,5 +1,5 @@
 import { cloudDeckScaleHeight } from './space-scene';
-import { weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { auroraCurtainCount, weatherHeight, weatherWidth } from './atmosphere-simulation';
 
 export const vertexShader = /* glsl */ `
   varying vec3 viewPoint;
@@ -164,32 +164,52 @@ const optics = /* glsl */ `
       return weather;
     }
 
+    float curtainEmission(float longitude, float latitudeOffset, float height, float phase, vec4 arc) {
+      float fold = sin(9.0 * longitude + phase + 1.7 * sin(4.0 * longitude - 2.0 * phase));
+      float offset = latitudeOffset - (arc.r * 2.0 - 1.0) * 9.0 - fold * arc.g * 2.7;
+      float width = .48 + .78 * arc.g;
+      float lateral = offset / width;
+      float sheet = exp(-lateral * lateral);
+      if (abs(lateral) > 3.2) return 0.0;
+      // Each ray has a narrow footprint and a continuous column along the field.
+      // Sample its footprint once in magnetic longitude at every altitude.
+      float beamCoord = longitude * (74.0 / 6.2831853) + 0.46 * fold + 0.24 * sin(3.0 * longitude + phase);
+      float cell = mod(floor(beamCoord), 74.0);
+      vec2 seed = fract(sin(vec2(cell * 17.3 + 4.7, cell * 31.1 + 9.4)) * 4375.53);
+      float beamOffset = fract(beamCoord) - (0.3 + 0.4 * seed.x);
+      float widthInCell = .065 + .09 * seed.y;
+      float core = exp(-beamOffset * beamOffset / (widthInCell * widthInCell));
+      float rayTop = clamp(.36 + .40 * seed.x + .28 * arc.b + .10 * sin(phase + cell), .36, 1.0);
+      float base = .13 * (1.0 - arc.a);
+      float onset = smoothstep(base, base + .075, height);
+      float lowerArc = .82 * exp(-3.6 * height) * (1.0 - smoothstep(.36, .65, height));
+      float ray = core * (1.2 + seed.y) * (1.0 - smoothstep(rayTop - .22, rayTop, height));
+      return arc.b * sheet * onset * (lowerArc + ray);
+    }
+
     vec3 auroraEmission(vec3 direction, float radius, int layer) {
       vec4 parameters = layerParameters[layer];
       vec3 magnetic = bodyToMagnetic * direction;
       // Follow the dipole field line down to its footprint on the base of the curtain.
       float footCos = sqrt(parameters.x / radius) * length(magnetic.xz);
       float latitude = degrees(acos(clamp(footCos, 0.0, 1.0)));
-      if (abs(latitude - parameters.y) > 16.0) return vec3(0.0);
+      if (abs(latitude - parameters.y) > 21.0) return vec3(0.0);
       float longitude = atan(magnetic.x, magnetic.z);
       float row = float(layer) * ${weatherHeight.toFixed(1)} + (magnetic.y < 0.0 ? 0.5 : 1.5);
       vec2 uv = vec2(longitude / 6.2831853 + .5 / ${weatherWidth.toFixed(1)}, row / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)}));
-      vec4 arc = texture2D(weatherMap, uv);
-      if (arc.b <= 0.0) return vec3(0.0);
-      float phase = magnetic.y < 0.0 ? -auroraPhase : auroraPhase;
-      float fold = sin(9.0 * longitude + phase + 1.7 * sin(4.0 * longitude - 2.0 * phase));
-      float offset = latitude - parameters.y - (arc.r * 2.0 - 1.0) * 9.0 - fold * arc.g * 2.7;
-      float width = .48 + .78 * arc.g;
-      float lateral = offset / width;
-      float sheet = exp(-lateral * lateral);
-      float branch = (offset - 2.4 - 1.7 * fold) / width;
-      sheet += .46 * smoothstep(.32, .85, arc.b) * exp(-branch * branch);
-      float rays = .55 + .45 * pow(.5 + .5 * sin(83.0 * longitude + 4.0 * fold + 3.0 * phase), 2.0);
       float height = (radius - parameters.x) / parameters.w;
-      float base = .24 * (1.0 - arc.a);
-      float profile = smoothstep(base, base + .14, height) * (1.0 - smoothstep(.32, 1.0, height));
-      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.32, .86, height));
-      return tint * (2.8 * parameters.z * arc.b * sheet * rays * profile / parameters.w);
+      float phase = magnetic.y < 0.0 ? -auroraPhase : auroraPhase;
+      float emission = 0.0;
+      for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
+        float band = float(curtain);
+        float separation = (band - 1.0) * 5.5;
+        vec2 sampleUv = uv + vec2(0.0, 2.0 * band / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)}));
+        vec4 arc = texture2D(weatherMap, sampleUv);
+        if (arc.b > 0.0) emission += curtainEmission(longitude + band * 1.85,
+          latitude - parameters.y - separation, height, phase + band * 2.2, arc);
+      }
+      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.34, .78, height));
+      return tint * (3.4 * parameters.z * emission / parameters.w);
     }
 
     float cloudColumn(vec3 ground) {
@@ -218,7 +238,8 @@ const optics = /* glsl */ `
         vec4 parameters = layerParameters[layer];
         if (midRadius > parameters.x && midRadius < parameters.x + parameters.w) {
           inLayer = true;
-          viewSteps = max(parameters.y < 0.0 ? 5.0 : 8.0, viewSteps);
+          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(8.0 * (front - back) / parameters.w), 8.0, 40.0);
+          viewSteps = max(samples, viewSteps);
         }
       }
     #endif

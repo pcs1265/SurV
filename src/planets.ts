@@ -38,7 +38,7 @@ export const planets: Planet[] = [
         airglow: { altitude: .044, width: .016, emission: [.001, .008, .017] },
         layers: [
           { kind: 'cloud', altitude: .009, thickness: .014, color: [.79, .87, .95], coverage: .56, opacity: .78 },
-          { kind: 'aurora', altitude: .038, color: [.08, 1, .52], latitude: 69, thickness: .042, upperColor: [.94, .15, .12], intensity: .23 },
+          { kind: 'aurora', altitude: .018, color: [.08, 1, .42], latitude: 69, thickness: .065, upperColor: [.94, .15, .12], intensity: .32 },
         ],
       },
     },
@@ -80,7 +80,7 @@ export const planets: Planet[] = [
         layers: [
           { kind: 'cloud', altitude: .012, thickness: .008, color: [.81, .66, .95], coverage: .52, opacity: .48 },
           { kind: 'cloud', altitude: .026, thickness: .012, color: [.88, .9, 1], coverage: .36, opacity: .29 },
-          { kind: 'aurora', altitude: .052, color: [.25, .52, 1], latitude: 66, thickness: .028, upperColor: [.59, .22, .98], intensity: .43 },
+          { kind: 'aurora', altitude: .041, color: [.25, .52, 1], latitude: 66, thickness: .044, upperColor: [.59, .22, .98], intensity: .43 },
         ],
       },
     },
