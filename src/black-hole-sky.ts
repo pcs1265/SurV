@@ -1,7 +1,9 @@
 import {
   Camera, HalfFloatType, Matrix3, Matrix4, Mesh, PerspectiveCamera, PlaneGeometry, RepeatWrapping,
-  Scene, ShaderMaterial, WebGLRenderer, WebGLRenderTarget,
+  Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
+import { galaxyFocalLength } from './galaxy-camera';
+import { navigationFov } from './map-motion';
 import type { Vec3 } from './space-scene';
 
 const screenVertex = /* glsl */ `
@@ -28,9 +30,11 @@ export function createBlackHoleSky(
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
-  const texture = new WebGLRenderTarget(2048, 1024, {
+  const texture = new WebGLRenderTarget(1, 1, {
     depthBuffer: false, wrapS: RepeatWrapping, ...(halfFloat ? { type: HalfFloatType } : {}),
   });
+  const viewportSize = new Vector2();
+  const maxSkyWidth = Math.min(4096, renderer.capabilities.maxTextureSize);
   const projectionToView = new Matrix4();
   const viewToSky = new Matrix3();
   const perspective = { value: true };
@@ -64,7 +68,12 @@ export function createBlackHoleSky(
     texture: texture.texture,
     viewToSky,
     update(camera: Camera, position: Vec3) {
-      if (bakedAt !== position) {
+      // Match the normal view's angular pixel size near its center. Quantize the
+      // capture size so a small resize doesn't force a fresh all-sky render.
+      const focal = galaxyFocalLength(renderer.getSize(viewportSize).y, navigationFov);
+      const width = Math.min(maxSkyWidth, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
+      if (bakedAt !== position || texture.width !== width) {
+        texture.setSize(width, width / 2);
         const previousTarget = renderer.getRenderTarget();
         renderer.setRenderTarget(texture);
         drawPanorama(position);
