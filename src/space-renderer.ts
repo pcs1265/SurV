@@ -212,6 +212,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     shaderFailed = false;
     presented = null;
     verifyFrame = true;
+    galaxyLayer.invalidate();
     try {
       prepareSharedShaders();
       if (sceneSystem) prepareSystemShaders();

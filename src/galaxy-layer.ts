@@ -81,13 +81,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       void main() {
         // Rebase before rotating to preserve sub-light-year detail near a system.
         vec3 offset = (position - origin) + (positionLow - originLow);
+        if (!panorama) {
+          gl_Position = projectionMatrix * vec4(galaxyToView * offset, 1.0);
+          // The clip volume tests a point's center before rasterizing the sprite.
+          if (any(greaterThan(abs(gl_Position.xyz), vec3(gl_Position.w)))) {
+            gl_PointSize = 1.0;
+            return;
+          }
+        }
         float distance = length(offset);
         vec3 direction = offset / max(distance, 0.000001);
         if (panorama) {
           gl_Position = vec4(atan(direction.z, direction.x) / ${pi},
             2.0 * asin(clamp(direction.y, -1.0, 1.0)) / ${pi}, 0.0, 1.0);
-        } else {
-          gl_Position = projectionMatrix * vec4(galaxyToView * offset, 1.0);
         }
         transmission = attenuationToStar(origin, direction, distance);
         float size = style.x + 0.75;
@@ -205,7 +211,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  function renderGalaxy(width: number, height: number) {
+  let cachedView: { frame: GalaxyFrame; density: number; brightness: number } | undefined;
+
+  function renderVolume(width: number, height: number) {
     // Only the smoothly varying volume is reduced. Projected stars stay at output resolution.
     const previous = renderer.getRenderTarget();
     const scale = Math.min(.52, Math.sqrt(125000 / (width * height)));
@@ -213,7 +221,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
     renderer.setRenderTarget(previous);
-    renderer.render(scene, camera);
   }
 
   function placeObserver(x: number, y: number, z: number) {
@@ -228,29 +235,43 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     },
     draw(frame: GalaxyFrame, density: number, brightness = 1) {
       const [x, y] = frame.center ?? [.5, .5];
-      panorama.value = false;
-      volumeBrightness.value = brightness;
-      pixelRatio.value = density;
-      camera.fov = frame.verticalFov;
-      camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
-      camera.position.set(...frame.position);
-      camera.up.set(...frame.up);
-      camera.lookAt(target.set(...frame.forward).add(camera.position));
-      camera.updateMatrixWorld();
-      placeObserver(...frame.position);
-      galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
-      projectionToView.value.copy(camera.projectionMatrixInverse);
-      viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-      renderGalaxy(frame.width * density, frame.height * density);
+      const last = cachedView;
+      const sameView = last && last.density === density && last.brightness === brightness
+        && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
+        && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
+        && frame.position.every((value, i) => value === last.frame.position[i])
+        && frame.forward.every((value, i) => value === last.frame.forward[i])
+        && frame.up.every((value, i) => value === last.frame.up[i]);
+      if (!sameView) {
+        panorama.value = false;
+        volumeBrightness.value = brightness;
+        pixelRatio.value = density;
+        camera.fov = frame.verticalFov;
+        camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
+        camera.position.set(...frame.position);
+        camera.up.set(...frame.up);
+        camera.lookAt(target.set(...frame.forward).add(camera.position));
+        camera.updateMatrixWorld();
+        placeObserver(...frame.position);
+        galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
+        projectionToView.value.copy(camera.projectionMatrixInverse);
+        viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
+        renderVolume(frame.width * density, frame.height * density);
+        cachedView = { frame, density, brightness };
+      }
+      renderer.render(scene, camera);
     },
     drawPanorama(position: Vec3) {
+      cachedView = undefined;
       panorama.value = true;
       volumeBrightness.value = systemGalaxyVolumeBrightness;
       pixelRatio.value = 1;
       placeObserver(...position);
       const output = renderer.getRenderTarget();
-      renderGalaxy(output?.width ?? 2048, output?.height ?? 1024);
+      renderVolume(output?.width ?? 2048, output?.height ?? 1024);
+      renderer.render(scene, camera);
     },
+    invalidate() { cachedView = undefined; },
     dispose() {
       formationTexture.dispose();
       volumeTarget.dispose();
