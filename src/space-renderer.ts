@@ -10,6 +10,8 @@ import { createHdrPipeline } from './hdr-pipeline';
 import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
+const scaleFlightDuration = 1800;
+
 export type SpaceDestination = 'galaxy' | StarSystem | null;
 
 interface FlightMarker {
@@ -87,7 +89,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
 
   function resizeBuffer() {
-    const budget = progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
+    const budget = flying ? 700_000 : progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
     const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height)));
     if (density === nextDensity && canvas.width === Math.floor(width * density)
       && canvas.height === Math.floor(height * density)) return;
@@ -149,8 +151,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function renderFrame(time: number) {
     if (!destination || !sharedShadersReady) return;
     const enteringGalaxy = destination === 'galaxy';
-    if (!enteringGalaxy && !systemShadersReady) return;
-    if (!enteringGalaxy && updateSystem) {
+    if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
       updateSystem = undefined;
       update(time);
@@ -161,18 +162,27 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     // Galaxy coordinates are in light-years. The local camera stays in system units
     // so its clip planes retain enough precision for surfaces and atmospheres.
     const canFly = !motion.matches && galaxy && local && sceneSystem;
-    if (progress === undefined || !canFly) progress = end;
-    else {
-      const delta = Math.min(48, time - (previousTime ?? time - 16));
-      progress = enteringGalaxy ? Math.max(end, progress - delta / 2300) : Math.min(end, progress + delta / 2300);
+    const delta = time - (previousTime ?? time - 16);
+    const nextProgress = progress === undefined || !canFly ? end
+      : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
+        : Math.min(end, progress + delta / scaleFlightDuration);
+    resizeViewport();
+    const overview = nextProgress !== 1 && galaxy ? fitGalaxyFrame(galaxy, width, height) : undefined;
+    const sample = overview && nextProgress > 0 && local && sceneSystem
+      ? sampleScaleFlight(overview, sceneSystem.position, local.camera, nextProgress) : undefined;
+    if (nextProgress !== 0 && (!sample || sample.drawSystem) && !systemShadersReady) {
+      // The first part of the flight only draws the galaxy. Hold the last sky frame
+      // if the system still needs shaders when the camera reaches the local scene.
+      previousTime = undefined;
+      return;
     }
+    progress = nextProgress;
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
     const timing = quality.begin(time);
     try {
-      resizeViewport();
       resizeBuffer();
-      drawScene(timing.detail);
+      drawScene(flying ? Math.min(timing.detail, .48) : timing.detail, overview, sample);
       hdr.present();
     } finally {
       timing.end();
@@ -193,17 +203,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(detail: number) {
-    const overview = progress !== 1 && galaxy && fitGalaxyFrame(galaxy, width, height);
+  function drawScene(detail: number, overview?: GalaxyFrame, flight?: ReturnType<typeof sampleScaleFlight>) {
     if (progress === 0 && overview) {
       begin(undefined, false);
       galaxyLayer.draw(overview, density, 1, detail);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
       const system = sceneSystem;
-      const sample = overview
-        ? sampleScaleFlight(overview, system.position, camera, progress ?? 1)
-        : { view: camera, drawSystem: true };
+      const sample = flight ?? { view: camera, drawSystem: true };
       if (flying) {
         const marker = sample.marker;
         if (marker && sample.focal) {
@@ -223,7 +230,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       };
       if (sample.drawSystem) {
         systemLayer.draw(sample.view, hours, system.position, emission => {
-          begin(emission, !system.blackHole);
+          begin(emission, !flying && !system.blackHole);
           if (!system.blackHole) drawSky();
         }, detail);
       } else {

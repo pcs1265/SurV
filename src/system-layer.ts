@@ -16,7 +16,7 @@ import { createBlackHoleSky } from './black-hole-sky';
 import { createSolarTransmissionBaker, createSolarTransmissionTarget } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 
-const initialTextureWidth = 128;
+const initialTextureWidth = 64;
 function sceneTexture(data: Uint8Array, width: number, height: number) {
   const texture = new DataTexture(data, width, height);
   texture.wrapS = RepeatWrapping;
@@ -71,6 +71,7 @@ function opticalUniforms() {
     emission: { value: new Vector3() },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
+    weatherDetail: { value: 0 },
     weatherMap: { value: null as DataTexture | null },
     weatherGrid: { value: new Vector3() },
     weatherRows: { value: [] as number[] },
@@ -124,6 +125,7 @@ function createPlanetMesh(
   let wind = 0;
   let weatherOffset = 0;
   let weather: ReturnType<typeof createAtmosphereSimulation> | undefined;
+  let weatherInput: { layers: readonly AtmosphereLayer[]; appearance: ScenePlanet['appearance'] } | undefined;
   let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
   let solarTableReady = false;
 
@@ -155,10 +157,11 @@ function createPlanetMesh(
       wind = (.012 + .012 * hash(0, 0, 0, seed)) * (hash(1, 0, 0, seed) < .5 ? -1 : 1);
       weatherOffset = hash(2, 0, 0, seed) * TAU;
       optics.weatherMap.value?.dispose();
-      weather = layers.length ? createAtmosphereSimulation(layers, planet.appearance) : undefined;
-      optics.weatherMap.value = weather ? sceneTexture(weather.data, weather.width, weather.height) : null;
-      if (weather) optics.weatherGrid.value.set(weather.width, weather.cloudRows, weather.height);
-      optics.weatherRows.value = weather?.layerRows ?? [];
+      weather = undefined;
+      weatherInput = layers.length ? { layers, appearance: planet.appearance } : undefined;
+      optics.weatherMap.value = null;
+      optics.weatherDetail.value = 0;
+      optics.weatherRows.value = layers.map(() => 0);
       optics.gasGiant.value = gasGiant;
       surface.visible = !gasGiant;
       setOptics(optics, planet.appearance.atmosphere);
@@ -192,7 +195,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean,
-      elapsedHours: number, exposure: number, quality: number,
+      elapsedHours: number, exposure: number, quality: number, screenRadius: number,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
@@ -216,8 +219,19 @@ function createPlanetMesh(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
-      const weatherMap = optics.weatherMap.value;
-      if (weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
+      // Subpixel weather never needs an atlas. Fade in the detail as the planet grows.
+      const weatherDetail = weatherInput ? Math.min(1, Math.max(0, (screenRadius - 6) / 10)) : 0;
+      optics.weatherDetail.value = weatherDetail;
+      if (weatherDetail > 0 && weatherInput) {
+        if (!weather) {
+          weather = createAtmosphereSimulation(weatherInput.layers, weatherInput.appearance);
+          optics.weatherMap.value = sceneTexture(weather.data, weather.width, weather.height);
+          optics.weatherGrid.value.set(weather.width, weather.cloudRows, weather.height);
+          optics.weatherRows.value = weather.layerRows;
+        }
+        const weatherMap = optics.weatherMap.value;
+        if (weatherMap && weather.advance(elapsedHours)) weatherMap.needsUpdate = true;
+      }
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       optics.viewToBody.value.setFromMatrix4(transform);
@@ -505,7 +519,7 @@ export function createSystemLayer(
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLight, perspective, elapsedHours, exposure, quality);
+            body.prepareView(camera, frameLight, perspective, elapsedHours, exposure, quality, screenRadius);
           }
         }
       }

@@ -39,6 +39,7 @@ const optics = /* glsl */ `
 
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
+    uniform float weatherDetail;
     // Atlas width, rows per cloud layer, and total atlas height in texels.
     uniform vec3 weatherGrid;
     uniform float weatherRows[ATMOSPHERE_LAYERS];
@@ -114,6 +115,7 @@ const optics = /* glsl */ `
     }
 
     vec2 cloudWeather(vec3 direction, int layer) {
+      if (weatherDetail <= 0.0) return vec2(0.0);
       vec2 uv = terrainUv(direction);
       uv.x += 0.5 / weatherGrid.x;
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
@@ -129,7 +131,7 @@ const optics = /* glsl */ `
         weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
-      return weather;
+      return vec2(weather.r * weatherDetail, weather.g);
     }
 
     float auroraBand(float height, vec3 profile) {
@@ -145,6 +147,7 @@ const optics = /* glsl */ `
     }
 
     vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
+      if (weatherDetail <= 0.0) return vec3(0.0);
       vec4 parameters = layerParameters[layer];
       vec3 magnetic = bodyToMagnetic * direction;
       // Follow the dipole field line down to its footprint on the base of the curtain.
@@ -182,7 +185,7 @@ const optics = /* glsl */ `
           column.z += arc.a * arc.a * prompt;
         }
       }
-      float scale = fade * parameters.z / parameters.w;
+      float scale = weatherDetail * fade * parameters.z / parameters.w;
       if (hydrogen) {
         float profile = auroraBand(height, vec3(${auroraBands.hydrogen.join(', ')}));
         return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * profile * column.x);

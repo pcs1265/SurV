@@ -248,6 +248,13 @@ export function App() {
     if (!destination) setPresentedScene(null);
   }, [renderer, destination]);
 
+  useEffect(() => {
+    if (presentedScene === 'galaxy') {
+      // Prime the viewport module while the galaxy map is already usable.
+      void import('./viewport-controls').catch(() => {});
+    }
+  }, [presentedScene]);
+
   useLayoutEffect(() => {
     if (route !== displayedRoute) setDisplayedRoute(route);
   }, [route, displayedRoute]);
