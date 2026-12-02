@@ -1,4 +1,5 @@
-import { createAtmosphereTexture, orderedAtmosphereLayers } from './atmosphere-layers';
+import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
+import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
 import { createTexture } from './terrain';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
@@ -32,16 +33,31 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const texture = createTexture(appearance, textureWidth, textureHeight);
   const gasGiant = appearance.terrain === 'gas';
   const masks = createAtmosphereTexture(layers, appearance.seed, layerTextureWidth, layerTextureHeight);
-  const shellSize = layerTextureWidth * layerTextureHeight;
+  const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
     const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);
-    const slices = layer.kind === 'aurora' ? 5 : 1;
+    const slices = layer.kind === 'aurora' ? 12 : 1;
     return Array.from({ length: slices }, (_, slice) => {
       const height = (slice + .5) / slices;
-      const radius = 1 + layer.altitude + atmosphereLayerThickness(layer) * height;
-      const tint = layer.kind === 'aurora' && layer.upperColor ? layer.upperColor : layer.color;
-      const color = layer.color.map((value, channel) => mix(value, tint[channel], height * height));
-      return { layer, mask, radius, color, weight: 1 / slices };
+      const thickness = atmosphereLayerThickness(layer);
+      const radius = 1 + layer.altitude + thickness * height;
+      const halfSlice = layer.kind === 'aurora' ? thickness / (2 * slices) : 0;
+      let bands: { tint: number[]; peak: number }[] = [];
+      if (layer.kind === 'aurora') {
+        const scale = layer.intensity / slices;
+        const emission = (band: keyof typeof auroraBands, color: readonly number[]) => {
+          const strength = scale * auroraBandScales[band] * auroraBand(height, auroraBands[band]);
+          return { tint: color.map(value => value * strength), peak: Math.max(...color) * strength };
+        };
+        bands = layer.spectrum === 'hydrogen'
+          ? [emission('hydrogen', layer.color)]
+          : [
+            emission('oxygenGreen', layer.color),
+            emission('oxygenRed', layer.upperColor ?? layer.color),
+            emission('nitrogen', nitrogenColor),
+          ];
+      }
+      return { layer, mask, radius, halfSlice, bands };
     });
   }).sort((a, b) => a.radius - b.radius);
   for (let row = 0; row < size; row++) {
@@ -65,24 +81,31 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
-      for (const { layer, radius, mask, color: tint, weight } of shells) {
-        const depthSquared = radius * radius - radiusSquared;
+      for (const { layer, radius, halfSlice, mask, bands } of shells) {
+        const depthSquared = (radius + halfSlice) ** 2 - radiusSquared;
         if (depthSquared <= 0) continue;
-        const z = Math.sqrt(depthSquared);
-        const sample = textureSample(mask, layerTextureWidth, layerTextureHeight, 1, x / radius, y / radius, z / radius)(0);
-        const sun = solarElevation(x / radius, y / radius, z / radius);
-        const slant = 1 / Math.max(.3, z / radius);
+        const front = Math.sqrt(depthSquared);
+        const back = halfSlice > 0 ? Math.sqrt(Math.max(0, (radius - halfSlice) ** 2 - radiusSquared)) : front;
+        const z = (front + back) * .5;
+        const sampleRadius = Math.sqrt(radiusSquared + z * z);
+        const sample = textureSample(mask, layerTextureWidth, layerTextureHeight, layerTextureChannels, x / sampleRadius, y / sampleRadius, z / sampleRadius);
+        const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
-          const opacity = 1 - (1 - sample * layer.opacity) ** slant;
+          const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.3, z / radius));
           const shade = .005 + Math.max(0, sun);
           for (let channel = 0; channel < 3; channel++) {
             color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
           }
           alpha = mix(alpha, 1, opacity);
         } else {
-          const glow = weight * sample * layer.intensity * slant * (1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55)));
-          for (let channel = 0; channel < 3; channel++) color[channel] += tint[channel] * glow;
-          alpha = Math.max(alpha, Math.min(1, glow ** (1 / 2.2)));
+          const slant = Math.min(1 / .3, (front - back) / (2 * halfSlice));
+          const night = layer.spectrum === 'hydrogen' ? 1 : 1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55));
+          for (let band = 0; band < bands.length; band++) {
+            const { tint, peak } = bands[band];
+            const glow = sample(band) * slant * night;
+            for (let channel = 0; channel < 3; channel++) color[channel] += tint[channel] * glow;
+            alpha = Math.max(alpha, Math.min(1, (glow * peak) ** (1 / 2.2)));
+          }
         }
       }
       if (alpha <= 0) continue;

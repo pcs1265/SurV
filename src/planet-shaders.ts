@@ -1,5 +1,6 @@
 import { cloudDeckScaleHeight } from './space-scene';
 import { auroraCurtainCount, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
 
 export const vertexShader = /* glsl */ `
   varying vec3 viewPoint;
@@ -47,7 +48,7 @@ const optics = /* glsl */ `
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
     uniform mat3 bodyToMagnetic;
-    uniform float auroraPhase;
+    uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
     uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
   #endif
@@ -164,51 +165,67 @@ const optics = /* glsl */ `
       return weather;
     }
 
-    float curtainEmission(float longitude, float latitudeOffset, float height, float phase, vec4 arc) {
-      float sweep = sin(3.0 * longitude - phase);
-      float fold = sin(8.0 * longitude + phase + 1.35 * sweep);
-      float ripple = sin(17.0 * longitude - phase + 1.6 * fold);
-      float offset = latitudeOffset - (arc.r * 2.0 - 1.0) * 6.5
-        - (.8 * sweep + 1.65 * fold + .35 * ripple) * arc.g;
-      float width = .58 + .82 * arc.g;
-      float lateral = offset / width;
-      if (abs(lateral) > 3.2) return 0.0;
-      float sheet = exp(-lateral * lateral) * (1.0 - smoothstep(2.4, 3.2, abs(lateral)));
-      // Neighboring rays share a continuous ribbon. Warp the pleats at their magnetic footprints.
-      float pleat = .5 + .5 * sin(39.0 * longitude + 2.8 * fold + 1.15 * ripple);
-      float fibers = .5 + .5 * sin(67.0 * longitude + 2.4 * ripple - 1.5 * sweep);
-      float column = .27 + .64 * pleat * pleat + .23 * fibers * fibers * pleat;
-      float top = .43 + .18 * (.5 + .5 * ripple) + .16 * arc.b + .13 * pleat;
-      float base = .09 * (1.0 - arc.a);
-      float onset = smoothstep(base, base + .11, height);
-      float lowerArc = .52 * exp(-3.8 * height) * (1.0 - smoothstep(.26, .57, height));
-      float ray = column * (1.0 - smoothstep(top - .32, top, height));
-      return arc.b * sheet * onset * (lowerArc + ray);
+    float auroraBand(float height, vec3 profile) {
+      float offset = (height - profile.x) / (height < profile.x ? profile.y : profile.z);
+      return exp(-offset * offset);
     }
 
-    vec3 auroraEmission(vec3 direction, float radius, int layer) {
+    float auroraSheet(float offset, float width, float arcStep) {
+      // Approximate the average across one ray segment while preserving column light.
+      float filteredWidth = sqrt(width * width + arcStep * arcStep / 6.0);
+      float lateral = offset / filteredWidth;
+      return exp(-lateral * lateral) * width / filteredWidth;
+    }
+
+    vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
       vec4 parameters = layerParameters[layer];
       vec3 magnetic = bodyToMagnetic * direction;
       // Follow the dipole field line down to its footprint on the base of the curtain.
-      float footCos = sqrt(parameters.x / radius) * length(magnetic.xz);
-      float latitude = degrees(acos(clamp(footCos, 0.0, 1.0)));
-      if (abs(latitude - parameters.y) > 21.0) return vec3(0.0);
-      float longitude = atan(magnetic.x, magnetic.z);
+      float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
+      float footCos = sqrt(parameters.x / radius * horizontal);
+      float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
+      if (abs(latitudeOffset) > 16.0) return vec3(0.0);
+      float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
+      float latitudeStep = degrees(footCos / sqrt(1.0 - footCos * footCos)) *
+        (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
+      float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
+        (6.2831853 * horizontal * radius);
       float row = float(layer) * ${weatherHeight.toFixed(1)} + (magnetic.y < 0.0 ? 0.5 : 1.5);
-      vec2 uv = vec2(longitude / 6.2831853 + .5 / ${weatherWidth.toFixed(1)}, row / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)}));
+      float textureHeight = float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)};
+      vec2 uv = vec2(longitude + .5 / ${weatherWidth.toFixed(1)}, row / textureHeight);
       float height = (radius - parameters.x) / parameters.w;
-      float phase = magnetic.y < 0.0 ? -auroraPhase : auroraPhase;
-      float emission = 0.0;
+      float fade = smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
+      bool hydrogen = hydrogenAuroras[layer];
+      const vec3 offsets = vec3(${auroraBandOffsets.map(offset => offset.toFixed(1)).join(', ')});
+      const vec3 strengths = vec3(${auroraBandStrengths.map(strength => strength.toFixed(2)).join(', ')});
+      vec3 column = vec3(0.0);
       for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
-        float band = float(curtain);
-        float separation = (band - 1.0) * 5.5;
-        vec2 sampleUv = uv + vec2(0.0, 2.0 * band / (float(ATMOSPHERE_LAYERS) * ${weatherHeight.toFixed(1)}));
+        vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / textureHeight);
         vec4 arc = texture2D(weatherMap, sampleUv);
-        if (arc.b > 0.0) emission += curtainEmission(longitude + band * 1.85,
-          latitude - parameters.y - separation, height, phase + band * 2.2, arc);
+        float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
+        if (abs(offset) > 3.2) continue;
+        float nextCenter = texture2D(weatherMap, sampleUv + vec2(0.5 * longitudeStep, 0.0)).r;
+        float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
+        float width = (hydrogen ? .23 : .15) + .12 * arc.b;
+        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
+        column.x += prompt;
+        if (!hydrogen) {
+          float veil = auroraSheet(offset, width * 2.8, arcStep);
+          column.y += strengths[curtain] * arc.g * veil;
+          column.z += arc.a * arc.a * prompt;
+        }
       }
-      vec3 tint = mix(layerColors[layer], upperColors[layer], smoothstep(.25, .78, height));
-      return tint * (3.4 * parameters.z * emission / parameters.w);
+      float scale = fade * parameters.z / parameters.w;
+      if (hydrogen) {
+        float profile = auroraBand(height, vec3(${auroraBands.hydrogen.join(', ')}));
+        return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * profile * column.x);
+      }
+      float green = auroraBand(height, vec3(${auroraBands.oxygenGreen.join(', ')}));
+      float red = auroraBand(height, vec3(${auroraBands.oxygenRed.join(', ')}));
+      float nitrogen = auroraBand(height, vec3(${auroraBands.nitrogen.join(', ')}));
+      return scale * (layerColors[layer] * (${auroraBandScales.oxygenGreen.toFixed(2)} * green * column.x)
+        + upperColors[layer] * (${auroraBandScales.oxygenRed.toFixed(2)} * red * column.y)
+        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * nitrogen * column.z));
     }
 
     float cloudColumn(vec3 ground) {
@@ -237,12 +254,15 @@ const optics = /* glsl */ `
         vec4 parameters = layerParameters[layer];
         if (midRadius > parameters.x && midRadius < parameters.x + parameters.w) {
           inLayer = true;
-          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(12.0 * (front - back) / parameters.w), 12.0, 56.0);
+          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
           viewSteps = max(samples, viewSteps);
         }
       }
     #endif
     float stepSize = (front - back) / viewSteps;
+    #if ATMOSPHERE_LAYERS > 0
+      vec3 magneticStep = bodyToMagnetic * viewToBody * ray.towardCamera * stepSize;
+    #endif
 
     // Photon travel is opposite to the direction toward the light. Phase factors
     // include pi because radiance here is relative to a white Lambertian surface.
@@ -271,7 +291,8 @@ const optics = /* glsl */ `
             if (radius <= parameters.x || radius >= parameters.x + parameters.w) continue;
             if (parameters.y >= 0.0) {
               float night = 1.0 - smoothstep(-.25, .3, dot(normal, sunDirection));
-              auroraLight += auroraEmission(direction, radius, layer) * (stepSize * mix(.16, 1.0, night));
+              float visibility = hydrogenAuroras[layer] ? 1.0 : mix(.16, 1.0, night);
+              auroraLight += auroraEmission(direction, radius, magneticStep, layer) * (stepSize * visibility);
               continue;
             }
             vec2 weather = cloudWeather(direction, layer);

@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
-import { auroraTimeScale, createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
+import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createTexture, textureHeight, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
@@ -67,7 +67,7 @@ function opticalUniforms() {
     layerColors: { value: [] as Vector3[] },
     upperColors: { value: [] as Vector3[] },
     bodyToMagnetic: { value: new Matrix3() },
-    auroraPhase: { value: 0 },
+    hydrogenAuroras: { value: [] as boolean[] },
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
@@ -140,6 +140,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
+      optics.hydrogenAuroras.value = layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen');
       const tilt = (.12 + .12 * hash(11, 0, 0, seed));
       const azimuth = TAU * hash(12, 0, 0, seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
@@ -178,7 +179,6 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
-      optics.auroraPhase.value = weatherOffset + (elapsedHours * auroraTimeScale % 12) * TAU / 12;
       const weatherMap = optics.weatherMap.value;
       if (visible && weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
