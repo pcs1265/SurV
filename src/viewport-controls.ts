@@ -16,6 +16,7 @@ const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, zoom: 1 };
 const centered: MapPoint = { x: 0, y: 0 };
 const millisecondsPerHour = 60 * 60 * 1000;
 const markerHandoffRadius = 1.25;
+const mapTargetReleasePixels = 48;
 export type ZoomLimit = 'minimum' | 'maximum' | null;
 
 interface BodyLocation {
@@ -127,6 +128,7 @@ export function mountViewport(
   const targets = [...catalog, centralTarget];
   let pinch: ReturnType<typeof mapPinch> | undefined;
   let pendingMapApproach: string | undefined;
+  let mapTarget: { id: string; anchor: MapPoint; position: Vec3 } | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
   const defaultMapView = initialOrbitMapView(system, systemCenter);
@@ -360,6 +362,7 @@ export function mountViewport(
       for (const body of locations) {
         if (body.id !== centerBody.id) renderer.setPlanetPosition(body.id, body.position);
       }
+      followMapPlanet();
       locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
@@ -450,7 +453,7 @@ export function mountViewport(
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
         id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
-        selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0])?.id, opacity, pointOpacity,
+        selected: mapOpacity > 0 && body.id === (mapTarget?.id ?? (lastPlanet ?? planets[0])?.id), opacity, pointOpacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
       });
@@ -478,7 +481,7 @@ export function mountViewport(
     if (nextView) return;
     clearPointers();
     if (isMap()) {
-      pendingMapApproach = undefined;
+      clearMapTarget();
       applyMap(defaultMapView);
       return;
     }
@@ -495,22 +498,45 @@ export function mountViewport(
 
   function notifyZoomLimit(zoom: number, map: boolean) {
     if (zoom <= (map ? mapMinZoom : minZoom)) onZoomLimit('minimum');
-    else if (zoom >= (map ? mapMaxZoom : maxZoom)) onZoomLimit('maximum');
+    else if (map ? zoom >= mapMaxZoom && !mapTarget : zoom >= maxZoom) onZoomLimit('maximum');
     else onZoomLimit(null);
   }
 
   function applyMap(next: typeof mapCamera) {
     Object.assign(mapCamera, next);
-    if (mapGoal.zoom !== next.zoom) notifyZoomLimit(next.zoom, true);
     Object.assign(mapGoal, next);
+    notifyZoomLimit(next.zoom, true);
     invalidate();
   }
 
-  function mapPlanetAt(anchor: MapPoint, markerId: string | undefined) {
+  function clearMapTarget() {
+    pendingMapApproach = undefined;
+    if (!mapTarget) return;
+    mapTarget = undefined;
+    if (isMap()) notifyZoomLimit(mapCamera.zoom, true);
+  }
+
+  function followMapPlanet() {
+    const target = mapTarget;
+    if (!target) return;
+    const position = locations.find(body => body.id === target.id)?.position;
+    if (!position || position === target.position) return;
+    const previous = target.position;
+    const pivot = mapCamera.pivot;
+    const next: Vec3 = [
+      pivot[0] + (position[0] - previous[0]),
+      pivot[1] + (position[1] - previous[1]),
+      pivot[2] + (position[2] - previous[2]),
+    ];
+    mapCamera.pivot = mapGoal.pivot = next;
+    target.position = position;
+  }
+
+  function mapPlanetAt(anchor: MapPoint | undefined, markerId: string | undefined) {
     if (!currentView) return;
     const pose = observationPose(currentView);
     let closest: { body: BodyLocation; point: MapPoint } | undefined;
-    let closestPixels = 18;
+    let closestPixels = Infinity;
     for (const body of locations) {
       if (body.id === centerBody.id) continue;
       const slope = projectedSlope(pose, body.position);
@@ -518,8 +544,11 @@ export function mountViewport(
       const point = { x: slope.x * focalLength / layout.stageWidth, y: slope.y * focalLength / layout.stageHeight };
       if (Math.abs(point.x) > .5 || Math.abs(point.y) > .5) continue;
       if (body.id === markerId) return { body, point };
+      if (!anchor) continue;
       const pixels = Math.hypot((point.x - anchor.x) * layout.stageWidth, (point.y - anchor.y) * layout.stageHeight);
-      if (pixels < closestPixels) {
+      const distance = Math.hypot(body.position[0] - pose.position[0], body.position[1] - pose.position[1], body.position[2] - pose.position[2]);
+      const radius = focalLength * body.radius / Math.max(body.radius, distance);
+      if (pixels <= Math.max(18, radius) && pixels < closestPixels) {
         closest = { body, point };
         closestPixels = pixels;
       }
@@ -527,20 +556,29 @@ export function mountViewport(
     return closest;
   }
 
-  function moveMap(factor: number, from?: MapPoint, to = from, markerId?: string) {
+  function moveMap(factor: number, from?: MapPoint, to = from, markerId?: string, pinching = false) {
     pendingMapApproach = undefined;
     const projection = { overviewDistance, width: layout.stageWidth, height: layout.stageHeight, focalLength };
-    if (factor > 1 && from && to) {
-      const target = mapPlanetAt(from, markerId);
+    const previousTarget = mapTarget;
+    const movedAway = from && previousTarget && Math.hypot((from.x - previousTarget.anchor.x) * layout.stageWidth,
+      (from.y - previousTarget.anchor.y) * layout.stageHeight) > mapTargetReleasePixels;
+    const followsTarget = movedAway ? undefined : previousTarget;
+    if (factor > 1 && (followsTarget || from)) {
+      const locked = followsTarget ? mapPlanetAt(undefined, followsTarget.id) : undefined;
+      const target = locked ?? mapPlanetAt(from, markerId);
       if (target) {
         const { body, point } = target;
-        const end = { x: point.x + to.x - from.x, y: point.y + to.y - from.y };
+        const end = from && to ? { x: point.x + to.x - from.x, y: point.y + to.y - from.y } : point;
         const approach = approachOrbitMapBody(mapCamera, projection, body, factor, point, end);
+        const anchor = (locked && !pinching ? followsTarget?.anchor : to) ?? point;
+        mapTarget = { id: body.id, position: body.position, anchor };
         applyMap(approach.camera);
         if (approach.ready) pendingMapApproach = body.id;
         return;
       }
     }
+    if (pinching && followsTarget && to) followsTarget.anchor = to;
+    else clearMapTarget();
     applyMap(moveOrbitMapCamera(mapCamera, projection, factor, from, to));
   }
 
@@ -552,6 +590,7 @@ export function mountViewport(
   }
 
   function rotate(dx: number, dy: number, direct = false) {
+    clearMapTarget();
     const framing = direct ? camera : goal;
     const { latitude, longitude, roll } = framing;
     const cos = Math.cos(roll), sin = Math.sin(roll);
@@ -625,7 +664,7 @@ export function mountViewport(
     if (pinch) {
       const next = mapPinch(stage, pointers.values());
       const factor = next.distance / pinch.distance;
-      if (map) moveMap(factor, pinch.midpoint, next.midpoint);
+      if (map) moveMap(factor, pinch.midpoint, next.midpoint, undefined, true);
       else updateZoom(clamp(camera.zoom * factor, minZoom, maxZoom), true);
       pinch = next;
       return;
@@ -707,7 +746,7 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      pendingMapApproach = undefined;
+      clearMapTarget();
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       let approach: RequestedView['approach'];
       const fromMap = currentView?.view.kind === 'map' && !nextView;
@@ -735,6 +774,7 @@ export function mountViewport(
       active = next;
       if (active) updateLayout();
       else {
+        clearMapTarget();
         clearPointers();
         suspend();
         finishFlight();
@@ -742,7 +782,10 @@ export function mountViewport(
     },
     setTravelling(next: boolean) {
       travelling = next;
-      if (travelling) clearPointers();
+      if (travelling) {
+        clearMapTarget();
+        clearPointers();
+      }
     },
     setPlaying(next: boolean) {
       if (playing === next) return;
