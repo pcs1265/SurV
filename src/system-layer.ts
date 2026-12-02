@@ -1,9 +1,9 @@
 import {
   BufferGeometry, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
-  Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
+  Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
-import { rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
+import { cloudLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereSimulation, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -65,7 +65,8 @@ function opticalUniforms() {
     viewToBody: { value: new Matrix3() },
     weatherMap: { value: null as DataTexture | null },
     layerColors: { value: [] as Vector3[] },
-    layerParameters: { value: [] as Vector3[] },
+    layerParameters: { value: [] as Vector4[] },
+    layerBoundaries: { value: [] as Vector2[] },
     atmosphereMotion: { value: new Vector2() },
     terrain: { value: null as DataTexture | null },
     gasGiant: { value: false },
@@ -127,7 +128,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       wind = (.012 + .012 * hash(0, 0, 0, seed)) * (hash(1, 0, 0, seed) < .5 ? -1 : 1);
       weatherOffset = hash(2, 0, 0, seed) * TAU;
       optics.weatherMap.value?.dispose();
-      weather = layers.length ? createAtmosphereSimulation(layers, seed) : undefined;
+      weather = layers.length ? createAtmosphereSimulation(layers, planet.appearance) : undefined;
       optics.weatherMap.value = weather ? sceneTexture(weather.data, weatherWidth, weatherHeight * layers.length) : null;
       optics.gasGiant.value = gasGiant;
       surface.visible = !gasGiant;
@@ -135,15 +136,24 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
-      optics.layerParameters.value = layers.map(layer => {
-        optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1 + layer.altitude);
-        return layer.kind === 'cloud'
-          ? new Vector3(1 + layer.altitude, -1, layer.opacity)
-          : new Vector3(1 + layer.altitude, layer.latitude, layer.intensity);
+      const boundaries: Vector2[] = [];
+      optics.layerParameters.value = layers.map((layer, index) => {
+        const base = 1 + layer.altitude;
+        if (layer.kind === 'aurora') {
+          boundaries.push(new Vector2(base, index));
+          return new Vector4(base, layer.latitude, layer.intensity, 0);
+        }
+        const thickness = cloudLayerThickness(layer);
+        boundaries.push(new Vector2(base, -1), new Vector2(base + thickness, -1));
+        return new Vector4(base, -1, layer.opacity, thickness);
       });
+      boundaries.sort((a, b) => b.x - a.x);
+      optics.layerBoundaries.value = boundaries;
+      if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0].x);
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
-        if (material.defines.ATMOSPHERE_LAYERS === layers.length) continue;
+        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
+        material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
         material.needsUpdate = true;
       }
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);

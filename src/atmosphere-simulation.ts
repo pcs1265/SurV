@@ -1,10 +1,13 @@
-import type { AtmosphereLayer } from './space-scene';
-import { hash, mix, noise, TAU } from './spherical-noise';
+import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
+import { seaLevels, surfaceScales } from './terrain';
+import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
-export const weatherWidth = 128;
-export const weatherHeight = 64;
+export const weatherWidth = 256;
+export const weatherHeight = 128;
 const stepHours = .05;
+const cloudTimeScale = .16;
 const historySteps = 48;
+const cloudHistorySteps = 24;
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 
 interface LayerSimulation {
@@ -12,7 +15,7 @@ interface LayerSimulation {
   write: (data: Uint8Array, offset: number, blend: number) => void;
 }
 
-function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number): LayerSimulation {
+function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance): LayerSimulation {
   const count = weatherWidth * weatherHeight;
   const wind = new Float32Array(count * 2);
   const uplift = new Float32Array(count);
@@ -20,6 +23,9 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
   const frontCos = new Float32Array(count);
   let vapor = new Float32Array(count), nextVapor = new Float32Array(count);
   let water = new Float32Array(count), nextWater = new Float32Array(count);
+  const moistureSource = new Float32Array(count);
+  let warmth = new Float32Array(count), nextWarmth = new Float32Array(count);
+  const variant = planet.surfaceVariant ?? 0;
   const prevailing = hash(1, 0, 0, seed) > .5 ? 1 : -1;
 
   for (let row = 0; row < weatherHeight; row++) {
@@ -31,12 +37,21 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
       const x = horizontal * Math.cos(longitude), z = horizontal * Math.sin(longitude);
       const index = row * weatherWidth + column;
       const flow = noise(x * 3, y * 3, z * 3, seed);
-      uplift[index] = noise(x * 5, y * 6, z * 5, seed + 1) * .82 + noise(x * 12, y * 12, z * 12, seed + 2) * .18;
+      const eddy = noise(x * 14, y * 14, z * 14, seed + 2);
+      const convergence = noise(x * 5, y * 7, z * 5, seed + 1);
+      const turbulence = noise(x * 29, y * 29, z * 29, seed + 4);
+      uplift[index] = .55 * convergence + .29 * eddy + .16 * turbulence;
       const phase = 3 * longitude + noise(x * 2, y * 2, z * 2, seed + 3) * TAU;
       frontSin[index] = horizontal * Math.sin(phase);
       frontCos[index] = horizontal * Math.cos(phase);
-      wind[index * 2] = prevailing * (.4 + .32 * Math.cos(latitude * 5)) + (flow - .5) * .65;
-      wind[index * 2 + 1] = (flow - .5) * .8 * horizontal;
+      wind[index * 2] = prevailing * (.8 + .64 * Math.cos(latitude * 5)) + (flow - .5) * 1.3 + (eddy - .5) * .24;
+      wind[index * 2 + 1] = ((flow - .5) * 1.6 + (convergence - .5) * .34) * horizontal;
+      if (planet.terrain === 'ocean') {
+        const relief = fractalNoise(x, y, z, planet.seed, surfaceScales[variant]);
+        const sea = clamp((seaLevels[variant] - relief) * 32 + .5);
+        moistureSource[index] = (.14 * sea - .06) * horizontal;
+      }
+      warmth[index] = 2 * horizontal - 1;
       vapor[index] = .41 + .28 * layer.coverage + (uplift[index] - .5) * .32;
     }
   }
@@ -48,7 +63,7 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
         for (let column = 0; column < weatherWidth; column++) {
           const index = row * weatherWidth + column;
           const front = sin * frontCos[index] + cos * frontSin[index];
-          const x = column - wind[index * 2] - front * .21;
+          const x = column - wind[index * 2] - front * .42;
           const y = clamp(row - wind[index * 2 + 1], 0, weatherHeight - 1);
           const x0 = Math.floor(x), y0 = Math.floor(y);
           const left = (x0 + weatherWidth) % weatherWidth;
@@ -60,15 +75,25 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
           const carriedWater = mix(mix(water[top + left], water[top + right], dx), mix(water[bottom + left], water[bottom + right], dx), dy);
 
           // Moist air cools in rising regions. Condensate evaporates in dry air and is lost to precipitation.
+          const east = row * weatherWidth + (column + 1) % weatherWidth;
+          const north = Math.min(row + 1, weatherHeight - 1) * weatherWidth + column;
+          const windConvergence = wind[index * 2] - wind[east * 2] + wind[index * 2 + 1] - wind[north * 2 + 1];
+          const risingAir = (uplift[index] - .5) * .85 + .22 * front + 1.2 * windConvergence;
+          const carriedWarmth = mix(mix(warmth[top + left], warmth[top + right], dx), mix(warmth[bottom + left], warmth[bottom + right], dx), dy);
           const supply = .38 + .27 * layer.coverage + .29 * (uplift[index] - .5) + .18 * front;
-          const moisture = mix(carriedVapor, supply, .105);
-          const saturation = .56 - .22 * (uplift[index] - .5) - .077 * front;
+          const moisture = mix(carriedVapor, supply + moistureSource[index], .105);
+          // Transport temperature anomalies with the air. Expansion cools rising parcels.
+          const temperature = .90 * carriedWarmth - .86 * risingAir;
+          const saturation = .55 * Math.exp(.068 * temperature);
           const condensation = .38 * Math.max(0, moisture - saturation);
           const evaporation = Math.min(carriedWater, .29 * Math.max(0, saturation - moisture));
+          nextWarmth[index] = temperature + 1.8 * (condensation - evaporation);
           nextVapor[index] = moisture - condensation + evaporation;
-          nextWater[index] = Math.max(0, (carriedWater - evaporation) * .963 + condensation);
+          const precipitation = .14 * Math.max(0, carriedWater - .24);
+          nextWater[index] = Math.max(0, (carriedWater - evaporation) * .963 + condensation - precipitation);
         }
       }
+      [warmth, nextWarmth] = [nextWarmth, warmth];
       [vapor, nextVapor] = [nextVapor, vapor];
       [water, nextWater] = [nextWater, water];
     },
@@ -76,13 +101,15 @@ function cloudSimulation(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, see
       for (let index = 0; index < count; index++) {
         const condensate = mix(nextWater[index], water[index], blend);
         data[offset + index * 4] = Math.round(255 * (1 - Math.exp(-8 * Math.max(0, condensate - .012))));
+        data[offset + index * 4 + 1] = Math.round(255 * clamp(2.6 * condensate + .48 * uplift[index]));
       }
     },
   };
 }
 
 function auroraSimulation(seed: number): LayerSimulation {
-  const count = weatherWidth * 2;
+  const longitudeCount = 128;
+  const count = longitudeCount * 2;
   const speed = new Float32Array(count);
   let displacement = new Float32Array(count), nextDisplacement = new Float32Array(count);
   let energy = new Float32Array(count), nextEnergy = new Float32Array(count);
@@ -90,25 +117,25 @@ function auroraSimulation(seed: number): LayerSimulation {
   return {
     step(tick) {
       for (let pole = 0; pole < 2; pole++) {
-        const start = pole * weatherWidth;
+        const start = pole * longitudeCount;
         const event = Math.floor(tick / 13);
         const pulses = [event, event - 1, event - 2].map(id => {
           const age = (tick - id * 13) / 39;
           return {
-            center: hash(id, pole, 0, seed) * weatherWidth,
+            center: hash(id, pole, 0, seed) * longitudeCount,
             width: 4 + hash(id, pole, 1, seed) * 13,
             strength: Math.sin(Math.PI * age) ** 2 * (.6 + .4 * hash(id, pole, 2, seed)),
             direction: hash(id, pole, 3, seed) - .5,
           };
         });
-        for (let column = 0; column < weatherWidth; column++) {
+        for (let column = 0; column < longitudeCount; column++) {
           const index = start + column;
-          const left = start + (column + weatherWidth - 1) % weatherWidth;
-          const right = start + (column + 1) % weatherWidth;
+          const left = start + (column + longitudeCount - 1) % longitudeCount;
+          const right = start + (column + 1) % longitudeCount;
           let input = 0, force = 0;
           for (const pulse of pulses) {
             const delta = column - pulse.center;
-            const distance = (delta - weatherWidth * Math.round(delta / weatherWidth)) / pulse.width;
+            const distance = (delta - longitudeCount * Math.round(delta / longitudeCount)) / pulse.width;
             const precipitation = pulse.strength * Math.exp(-distance * distance);
             input += precipitation;
             force += precipitation * (pulse.direction + .62 * Math.sin(distance * 3.7));
@@ -125,44 +152,50 @@ function auroraSimulation(seed: number): LayerSimulation {
       [energy, nextEnergy] = [nextEnergy, energy];
     },
     write(data, offset, blend) {
-      for (let index = 0; index < count; index++) {
-        const activity = clamp((mix(nextEnergy[index], energy[index], blend) - .09) * 1.7);
-        const bend = mix(nextDisplacement[index], displacement[index], blend);
-        const pixel = offset + index * 4;
-        data[pixel] = Math.round(255 * (.5 + .5 * bend));
-        data[pixel + 1] = Math.round(255 * clamp(.13 + .6 * activity + .18 * Math.abs(bend)));
-        data[pixel + 2] = Math.round(255 * activity);
+      for (let pole = 0; pole < 2; pole++) {
+        for (let column = 0; column < weatherWidth; column++) {
+          const x = column * longitudeCount / weatherWidth;
+          const index = pole * longitudeCount + Math.floor(x);
+          const next = pole * longitudeCount + (Math.floor(x) + 1) % longitudeCount;
+          const fraction = x - Math.floor(x);
+          const input = mix(mix(nextEnergy[index], energy[index], blend), mix(nextEnergy[next], energy[next], blend), fraction);
+          const bend = mix(mix(nextDisplacement[index], displacement[index], blend), mix(nextDisplacement[next], displacement[next], blend), fraction);
+          const activity = clamp((input - .09) * 1.7);
+          const pixel = offset + (pole * weatherWidth + column) * 4;
+          data[pixel] = Math.round(255 * (.5 + .5 * bend));
+          data[pixel + 1] = Math.round(255 * clamp(.13 + .6 * activity + .18 * Math.abs(bend)));
+          data[pixel + 2] = Math.round(255 * activity);
+        }
       }
     },
   };
 }
 
-export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], seed: number) {
+export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], planet: PlanetAppearance) {
   const data = new Uint8Array(weatherWidth * weatherHeight * layers.length * 4);
-  const models = () => layers.map((layer, index) => layer.kind === 'cloud'
-    ? cloudSimulation(layer, seed + (index + 1) * 31337)
-    : auroraSimulation(seed + (index + 1) * 31337));
-  let simulations = models();
-  let tick = -historySteps;
+  const simulations = layers.map((layer, index) => {
+    const layerSeed = planet.seed + (index + 1) * 31337;
+    const create = () => layer.kind === 'cloud' ? cloudSimulation(layer, layerSeed, planet) : auroraSimulation(layerSeed);
+    const history = layer.kind === 'cloud' ? cloudHistorySteps : historySteps;
+    return { create, model: create(), tick: -history, history, timeScale: layer.kind === 'cloud' ? cloudTimeScale : 1 };
+  });
   let lastHours = NaN;
 
   return {
     data,
     advance(hours: number) {
       if (hours === lastHours) return false;
-      const position = hours / stepHours;
-      const target = Math.floor(position) + 1;
-      // A newly opened system can start at an already-running simulation clock.
-      if (target < tick || target - tick > historySteps + 1) {
-        simulations = models();
-        tick = target - historySteps;
-      }
-      while (tick < target) {
-        tick++;
-        for (const simulation of simulations) simulation.step(tick);
-      }
       for (const [index, simulation] of simulations.entries()) {
-        simulation.write(data, index * weatherWidth * weatherHeight * 4, position - Math.floor(position));
+        const position = hours * simulation.timeScale / stepHours;
+        const whole = Math.floor(position);
+        const target = whole + 1;
+        // A newly opened system can start at an already-running simulation clock.
+        if (target < simulation.tick || target - simulation.tick > simulation.history + 1) {
+          simulation.model = simulation.create();
+          simulation.tick = target - simulation.history;
+        }
+        while (simulation.tick < target) simulation.model.step(++simulation.tick);
+        simulation.model.write(data, index * weatherWidth * weatherHeight * 4, position - whole);
       }
       lastHours = hours;
       return true;

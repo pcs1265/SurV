@@ -5,6 +5,8 @@ import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
 export const textureWidth = 2048;
 export const textureHeight = 1024;
+export const surfaceScales = [4.1, 2.8, 5.4, 6.7] as const;
+export const seaLevels = [.455, .39, .54, .49] as const;
 
 const palettes = {
   ocean: [
@@ -72,10 +74,10 @@ export function createTexture(planet: PlanetAppearance, width = textureWidth, he
     return { angle, cos: Math.cos(angle), sin: Math.sin(angle) };
   });
   const { seed, surfaceVariant = 0 } = planet;
-  const terrainScale = [4.1, 2.8, 5.4, 6.7][surfaceVariant];
+  const terrainScale = surfaceScales[surfaceVariant];
   const craters = planet.terrain === 'rock' ? impactCraters(seed) : [];
   const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
-  const coast = [.455, .39, .54, .49][surfaceVariant];
+  const coast = seaLevels[surfaceVariant];
   const bandScale = [1, .54, .77, 1.32][surfaceVariant];
   const detailWeight = clamp((width - 192) / 384, 0, 1);
   const fineWeight = clamp((width - 768) / 768, 0, 1);

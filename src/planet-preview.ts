@@ -1,7 +1,7 @@
 import { createAtmosphereTexture, orderedAtmosphereLayers } from './atmosphere-layers';
 import { createTexture } from './terrain';
 import { mix, TAU } from './spherical-noise';
-import { cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
+import { cloudDeckScaleHeight, cloudLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
 function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
@@ -34,7 +34,8 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const masks = createAtmosphereTexture(layers, appearance.seed, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight;
   const shells = layers.map((layer, index) => ({
-    layer, radius: 1 + layer.altitude, mask: masks.subarray(index * shellSize, (index + 1) * shellSize),
+    layer, radius: 1 + layer.altitude + (layer.kind === 'cloud' ? cloudLayerThickness(layer) / 2 : 0),
+    mask: masks.subarray(index * shellSize, (index + 1) * shellSize),
   })).reverse();
   for (let row = 0; row < size; row++) {
     const y = (.5 - (row + .5) / size) * 2.24;
