@@ -97,13 +97,23 @@ export function mountViewport(
   const systemCenter = centralScene.position;
   const systemRadius = compactObject ? compactObject.horizonRadius * 100
     : orbitSystemRadius(system);
-  const catalog = planets.map(planet => ({
-    ...planet,
-    radius: planet.radiusKm / earthRadiusKm,
-    exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
-      : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / system.luminosity, .001, 12),
-    positionAt: (hours: number) => planetPosition(planet.orbit, hours, centerBody.massSolar),
-  }));
+  const catalog = planets.map(planet => {
+    let lastHours = 0;
+    let position = planetPosition(planet.orbit, 0, centerBody.massSolar);
+    return {
+      ...planet,
+      radius: planet.radiusKm / earthRadiusKm,
+      exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
+        : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / system.luminosity, .001, 12),
+      positionAt(hours: number) {
+        if (lastHours !== hours) {
+          position = planetPosition(planet.orbit, hours, centerBody.massSolar);
+          lastHours = hours;
+        }
+        return position;
+      },
+    };
+  });
   const centralTarget: ObservationTarget = {
     id: centerBody.id, name: centerBody.name,
     radius: 'radius' in centralScene ? centralScene.radius : centralScene.horizonRadius * centralScene.diskOuterRadius,
@@ -147,6 +157,8 @@ export function mountViewport(
   let previousTime: number | undefined;
   let previousFrame: number | undefined;
   let elapsedHours = 0;
+  let locationHours = NaN;
+  let locations: BodyLocation[] = [];
   let layoutDirty = true;
   let center: readonly [number, number] = [.5, .5];
   let focalLength = 1;
@@ -338,11 +350,12 @@ export function mountViewport(
       resize();
       layoutDirty = false;
     }
-    const locations: BodyLocation[] = targets.map(({ id, name, radius, positionAt }) => ({
-      id, name, radius, position: positionAt(elapsedHours),
-    }));
-    for (const body of locations) {
-      if (body.id !== centerBody.id) renderer.setPlanetPosition(body.id, body.position);
+    if (locationHours !== elapsedHours) {
+      locations = targets.map(({ id, name, radius, positionAt }) => ({ id, name, radius, position: positionAt(elapsedHours) }));
+      for (const body of locations) {
+        if (body.id !== centerBody.id) renderer.setPlanetPosition(body.id, body.position);
+      }
+      locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
     lastPose = pose;

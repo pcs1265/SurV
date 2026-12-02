@@ -12,7 +12,7 @@ import { createEmissiveStar } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { hash, TAU } from './spherical-noise';
 import { createBlackHoleRenderer } from './black-hole-renderer';
-import { createBlackHoleSky } from './black-hole-sky';
+import { createGalaxySky } from './black-hole-sky';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 
 const initialTextureWidth = 128;
@@ -71,6 +71,7 @@ function opticalUniforms() {
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
+    sampleQuality: { value: 1 },
     terrain: { value: null as DataTexture | null },
     gasGiant: { value: false },
   };
@@ -118,6 +119,7 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
     setTexture,
     update(planet: ScenePlanet, texture: DataTexture, layers: readonly AtmosphereLayer[]) {
+      group.visible = true;
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
@@ -163,7 +165,10 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
-    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number, visible: boolean) {
+    prepareView(
+      camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean,
+      elapsedHours: number, exposure: number, quality: number,
+    ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
       const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
@@ -173,12 +178,13 @@ function createPlanetMesh(geometry: SphereGeometry, radianceScale: { value: numb
       direction.transformDirection(camera.matrixWorldInverse);
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
+      optics.sampleQuality.value = Math.max(.4, Math.sqrt(quality));
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
       const weatherMap = optics.weatherMap.value;
-      if (visible && weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
+      if (weatherMap && weather?.advance(elapsedHours)) weatherMap.needsUpdate = true;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       optics.viewToBody.value.setFromMatrix4(transform);
@@ -221,9 +227,14 @@ export function createSystemLayer(
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
   const star = createEmissiveStar(scene, skyScene, radianceScale);
   const blackHoleSkyScene = new Scene();
-  let blackHoleSky: ReturnType<typeof createBlackHoleSky> | undefined;
+  const motionSkyScene = new Scene();
+  let motionSky: ReturnType<typeof createGalaxySky> | undefined;
+  let blackHoleSky: ReturnType<typeof createGalaxySky> | undefined;
   let blackHole: ReturnType<typeof createBlackHoleRenderer> | undefined;
-  const restoreSky = () => blackHoleSky?.invalidate();
+  const restoreSky = () => {
+    blackHoleSky?.invalidate();
+    motionSky?.invalidate();
+  };
   canvas.addEventListener('webglcontextrestored', restoreSky);
   const geometry = new SphereGeometry(1, 80, 56);
   const orthographicCamera = new OrthographicCamera();
@@ -248,6 +259,7 @@ export function createSystemLayer(
   let light: SceneLight | undefined;
   let blackHoleModel: SpaceScene['blackHole'];
   let width = 1, height = 1;
+  let preparedView: SpaceCamera | undefined;
 
   function finishTextureUpgrade({ key, surface, width, height }: PlanetTextureResult) {
     if (upgrading !== key) return;
@@ -318,13 +330,14 @@ export function createSystemLayer(
 
   function getBlackHoleSky() {
     if (!blackHoleSky) {
-      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama);
+      blackHoleSky = createGalaxySky(renderer, blackHoleSkyScene, radianceScale, drawPanorama);
       blackHole = createBlackHoleRenderer(scene, blackHoleSky, radianceScale);
     }
     return blackHoleSky;
   }
 
   function prepareCamera(view: SpaceCamera) {
+    if (view === preparedView) return activeCamera;
     const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
     activeCamera = camera;
     camera.near = view.near;
@@ -351,6 +364,7 @@ export function createSystemLayer(
     skyCamera.fov = view.projection === 'perspective' ? view.verticalFov : 48;
     skyCamera.setViewOffset(width, height, (.5 - centerX) * width, (.5 - centerY) * height, width, height);
     skyCamera.updateMatrixWorld();
+    preparedView = view;
     return camera;
   }
 
@@ -405,6 +419,7 @@ export function createSystemLayer(
     resize(nextWidth: number, nextHeight: number) {
       width = nextWidth;
       height = nextHeight;
+      preparedView = undefined;
     },
     setPlanetPosition(id: string, position: Vec3) {
       bodies.get(id)?.group.position.set(...position);
@@ -438,24 +453,34 @@ export function createSystemLayer(
         renderer.compileAsync(star.mesh, perspectiveCamera, scene),
       ]);
     },
-    draw(view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void) {
+    draw(
+      view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
+      quality = 1, useMotionSky = false,
+    ) {
       const camera = prepareCamera(view);
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const frameLight = light;
       const exposure = view.exposure ?? 1;
       const starBounds = star.update(blackHoleModel ? undefined : frameLight, camera, skyCamera, elapsedHours, exposure);
       if (blackHoleModel) getBlackHoleSky().update(camera, system);
-      blackHole?.update(blackHoleModel, camera, elapsedHours);
+      if (useMotionSky) {
+        // At local distances parallax against the galactic background is negligible while moving.
+        motionSky ??= createGalaxySky(renderer, motionSkyScene, radianceScale, drawPanorama, 768);
+        motionSky.update(skyCamera, system);
+      }
+      const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       if (frameLight) {
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
           const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x * body.atmosphereRadius));
-          body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure, visible);
+          body.group.visible = visible;
+          if (visible) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure, quality);
         }
       }
       begin(starBounds ? star.emission : undefined);
-      renderer.render(blackHoleModel ? blackHoleSkyScene : skyScene, skyCamera);
-      renderer.clearDepth();
+      if (useMotionSky) renderer.render(motionSkyScene, skyCamera);
+      if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
+      else if (starBounds && star.mesh.parent === skyScene) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
       upgradeVisibleTexture(camera);
     },
@@ -473,6 +498,7 @@ export function createSystemLayer(
       star.dispose();
       blackHole?.dispose();
       blackHoleSky?.dispose();
+      motionSky?.dispose();
       canvas.removeEventListener('webglcontextrestored', restoreSky);
     },
   };

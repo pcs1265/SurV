@@ -1,5 +1,6 @@
 import { Color, Vector3, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
+import { createFrameQuality } from './frame-quality';
 import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
@@ -16,7 +17,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onError: (error: unknown) => void;
 }) {
   const renderer = new WebGLRenderer({
-    canvas, alpha: false, antialias: false, premultipliedAlpha: false, powerPreference: 'low-power',
+    canvas, alpha: false, antialias: false, premultipliedAlpha: false, powerPreference: 'high-performance',
   });
   renderer.autoClear = false;
   let shaderFailed = false;
@@ -25,6 +26,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
   const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
+  const quality = createFrameQuality(renderer.getContext() as WebGL2RenderingContext, redraw => {
+    if (frame) return false;
+    if (redraw) invalidate();
+    return true;
+  });
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -49,7 +55,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let width = 0, height = 0, density = 0;
 
   function invalidate() {
-    if (destination && !failed && !contextLost && !document.hidden && !frame) frame = requestAnimationFrame(draw);
+    if (destination && !failed && !contextLost && !document.hidden && !frame) {
+      frame = requestAnimationFrame(draw);
+    }
   }
 
   function setFlying(next: boolean) {
@@ -58,22 +66,27 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     events.onFlight(next);
   }
 
-  function resize() {
+  function resizeViewport() {
     const nextWidth = Math.max(1, canvas.clientWidth);
     const nextHeight = Math.max(1, canvas.clientHeight);
-    const budget = progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
-    const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (nextWidth * nextHeight)));
-    if (width === nextWidth && height === nextHeight && density === nextDensity) return;
-    verifyFrame = true;
+    if (width === nextWidth && height === nextHeight) return;
     width = nextWidth;
     height = nextHeight;
-    density = nextDensity;
-    renderer.setDrawingBufferSize(width, height, density);
     systemLayer.resize(width, height);
   }
 
-  function begin(emission?: Vector3, multisample = true) {
-    hdr.begin(canvas.width, canvas.height, emission, multisample);
+  function resizeBuffer(scale: number) {
+    const budget = progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
+    const baseDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height)));
+    const nextDensity = Math.max(1 / Math.min(width, height), baseDensity * scale);
+    if (density === nextDensity && canvas.width === Math.floor(width * density)
+      && canvas.height === Math.floor(height * density)) return;
+    density = nextDensity;
+    renderer.setDrawingBufferSize(width, height, density);
+  }
+
+  function begin(scale: number, emission?: Vector3, multisample = true) {
+    hdr.begin(canvas.width, canvas.height, emission, multisample, scale);
     renderer.setClearColor(background, 0);
     renderer.clear();
   }
@@ -145,32 +158,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
-    resize();
-
-    const overview = galaxy && fitGalaxyFrame(galaxy, width, height);
-    if (progress === 0 && overview) {
-      begin(undefined, false);
-      galaxyLayer.draw(overview, density);
-    } else if (local && sceneSystem) {
-      const { camera, hours } = local;
-      const sample = overview
-        ? sampleScaleFlight(overview, sceneSystem.position, camera, progress)
-        : { view: camera, drawSystem: true };
-      const sky = systemGalaxyFrame(sample.view, sceneSystem.position, width, height);
-      // Finish dimming before the black hole switches to its baked sky.
-      const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, progress * 2));
-      const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
-      if (sample.drawSystem) {
-        systemLayer.draw(sample.view, hours, sceneSystem.position, emission => {
-          begin(emission);
-          if (!sceneSystem?.blackHole) galaxyLayer.draw(sky, density, skyBrightness);
-        });
-      } else {
-        begin(undefined, false);
-        galaxyLayer.draw(sky, density, skyBrightness);
-      }
+    const timing = quality.begin(time);
+    try {
+      resizeViewport();
+      resizeBuffer(timing.scale);
+      drawScene(timing.scale);
+      hdr.present();
+    } finally {
+      timing.end();
     }
-    hdr.present();
+
     const gl = renderer.getContext();
     if (gl.isContextLost()) return;
     if (shaderFailed) throw new Error('A WebGL shader failed to compile or link');
@@ -186,12 +183,44 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
+  function drawScene(scale: number) {
+    const overview = progress !== 1 && galaxy && fitGalaxyFrame(galaxy, width, height);
+    if (progress === 0 && overview) {
+      begin(scale, undefined, false);
+      galaxyLayer.draw(overview, density, 1, scale);
+    } else if (local && sceneSystem) {
+      const { camera, hours } = local;
+      const system = sceneSystem;
+      const sample = overview
+        ? sampleScaleFlight(overview, system.position, camera, progress ?? 1)
+        : { view: camera, drawSystem: true };
+      // Finish dimming before the black hole switches to its baked sky.
+      const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, (progress ?? 1) * 2));
+      const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
+      const drawSky = () => {
+        const sky = systemGalaxyFrame(sample.view, system.position, width, height);
+        galaxyLayer.draw(sky, density, skyBrightness, scale);
+      };
+      if (sample.drawSystem) {
+        const useMotionSky = progress === 1 && !system.blackHole && scale <= .6;
+        systemLayer.draw(sample.view, hours, system.position, emission => {
+          begin(scale, emission, scale === 1 && !system.blackHole);
+          if (!system.blackHole && !useMotionSky) drawSky();
+        }, scale, useMotionSky);
+      } else {
+        begin(scale, undefined, false);
+        drawSky();
+      }
+    }
+  }
+
   const observer = new ResizeObserver(invalidate);
   observer.observe(canvas);
   motion.addEventListener('change', invalidate, { signal });
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
     if (document.hidden) {
+      quality.reset(contextLost);
       cancelAnimationFrame(frame);
       frame = 0;
     } else invalidate();
@@ -199,6 +228,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     contextLost = true;
+    quality.reset(true);
     contextRevision++;
     cancelAnimationFrame(frame);
     frame = 0;
@@ -208,6 +238,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    quality.reset();
     failed = false;
     shaderFailed = false;
     presented = null;
@@ -229,6 +260,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (destination === next) return;
       destination = next;
       if (!next) {
+        quality.reset(contextLost);
         presented = null;
         progress = undefined;
         previousTime = undefined;
@@ -257,7 +289,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (updateSystem === update) updateSystem = undefined;
     },
     setCamera(camera: SpaceCamera, hours: number) {
-      resize();
+      resizeViewport();
       systemLayer.prepareCamera(camera);
       local = { camera, hours };
     },
@@ -266,6 +298,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       cancelAnimationFrame(frame);
       observer.disconnect();
       listeners.abort();
+      quality.reset(contextLost);
       systemLayer.dispose();
       galaxyLayer.dispose();
       hdr.dispose();

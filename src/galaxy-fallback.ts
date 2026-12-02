@@ -21,6 +21,7 @@ export function createGalaxyFallback(
   const context = canvas.getContext('2d');
   if (!context) return;
   let radiance = new Float32Array();
+  let columnDistance = new Float32Array();
   let image: ImageData | undefined;
   const display = [0, 0, 0];
 
@@ -39,13 +40,16 @@ export function createGalaxyFallback(
         canvas.height = h;
         image = context.createImageData(w, h);
         radiance = new Float32Array(w * h * 3);
+        columnDistance = new Float32Array(w);
+        for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
       }
       const radius = Math.max(1, 24000 * scale * density);
       const coreX = (center?.x ?? -width) * density, coreY = (center?.y ?? -height) * density;
+      for (let x = 0; x < w; x++) columnDistance[x] = ((x - coreX) / radius) ** 2;
       for (let y = 0; y < h; y++) {
         const dy = ((y - coreY) / (radius * flattening)) ** 2;
         for (let x = 0; x < w; x++) {
-          const radiusSquared = ((x - coreX) / radius) ** 2 + dy;
+          const radiusSquared = columnDistance[x] + dy;
           const haze = radiusSquared < 3 ? Math.exp(-radiusSquared * 3.8) : 0;
           const core = radiusSquared < 3 ? Math.exp(-Math.sqrt(radiusSquared) * 5.9) : 0;
           const index = (y * w + x) * 3;
@@ -59,9 +63,14 @@ export function createGalaxyFallback(
         x *= density;
         y *= density;
         const radius = Math.max(.7, (size + .75) * density / 2);
-        for (let row = Math.max(0, Math.floor(y - radius)); row <= Math.min(h - 1, Math.ceil(y + radius)); row++) {
-          for (let column = Math.max(0, Math.floor(x - radius)); column <= Math.min(w - 1, Math.ceil(x + radius)); column++) {
-            const weight = Math.max(0, 1 - ((row - y) ** 2 + (column - x) ** 2) / (radius * radius));
+        const left = Math.max(0, Math.floor(x - radius)), right = Math.min(w - 1, Math.ceil(x + radius));
+        const top = Math.max(0, Math.floor(y - radius)), bottom = Math.min(h - 1, Math.ceil(y + radius));
+        const radiusSquared = radius * radius;
+        for (let row = top; row <= bottom; row++) {
+          const offset = (row - y) ** 2;
+          for (let column = left; column <= right; column++) {
+            const weight = Math.max(0, 1 - (offset + (column - x) ** 2) / radiusSquared);
+            if (!weight) continue;
             const index = (row * w + column) * 3;
             for (let channel = 0; channel < 3; channel++) radiance[index + channel] += weight * light * color[channel];
           }
@@ -89,7 +98,6 @@ export function createGalaxyFallback(
         } else {
           for (let channel = 0; channel < 3; channel++) image.data[pixel + channel] = displayLookup[Math.round(radiance[source + channel] * 4095)];
         }
-        image.data[pixel + 3] = 255;
       }
       context.putImageData(image, 0, 0);
     },

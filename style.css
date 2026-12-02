@@ -360,7 +360,7 @@ h1, h2, h3, p { margin: 0; }
 .galaxy-field.dragging { cursor: grabbing; }
 .galaxy-canvas, .galaxy-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .galaxy-marker {
-  position: absolute; width: 26px; height: 26px; transform: translate(-50%, -50%); padding: 0;
+  position: absolute; inset: 0 auto auto 0; width: 26px; height: 26px; padding: 0;
   border: 0; border-radius: 50%; background: transparent; pointer-events: auto; color: var(--star-color);
 }
 .galaxy-marker::before {

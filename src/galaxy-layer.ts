@@ -1,7 +1,7 @@
 import {
   BufferGeometry, CustomBlending, Data3DTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, Scene, ShaderMaterial, SrcAlphaFactor,
-  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
+  Uint16BufferAttribute, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
 import { galacticMedium } from './galaxy-medium';
@@ -24,6 +24,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const viewToGalaxy = { value: new Matrix3() };
   const pixelRatio = { value: 1 };
   const pointClipMargin = { value: new Vector2() };
+  const extinctionSteps = { value: 6 };
   const panorama = { value: false };
   const volumeBrightness = { value: 1 };
   const grid = formationGrid;
@@ -55,8 +56,39 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   pointsGeometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
   pointsGeometry.setAttribute('positionLow', new Float32BufferAttribute(positions.map(value => value - Math.fround(value)), 3));
   pointsGeometry.setAttribute('style', new Float32BufferAttribute(styles, 3));
+  const pointCount = positions.length / 3;
+  const allPoints = Uint16Array.from({ length: pointCount }, (_, index) => index);
+  const pointIndex = new Uint16BufferAttribute(allPoints.slice(), 1);
+  pointsGeometry.setIndex(pointIndex);
+  const sparsePoints = new Map<number, Uint16Array>([[1, allPoints]]);
+  let pointStride = 1;
+
+  function setPointDetail(quality: number) {
+    const stride = quality >= .71 ? 1 : quality >= .50 ? 2 : quality >= .29 ? 4 : quality >= .20 ? 8 : 16;
+    extinctionSteps.value = quality >= .71 ? 6 : quality >= .35 ? 4 : 2;
+    if (stride === pointStride) return;
+    pointStride = stride;
+    let subset = sparsePoints.get(stride);
+    if (!subset) {
+      const indices: number[] = [];
+      const dustEnd = distantStars.length + dust.length;
+      for (let i = 0; i < dustEnd; i++) {
+        // The interleaved arms share four deterministic offsets. Sample across all arms.
+        if (i % (stride + 1) === 0) indices.push(i);
+      }
+      for (let i = dustEnd; i < pointCount; i++) indices.push(i);
+      subset = Uint16Array.from(indices);
+      sparsePoints.set(stride, subset);
+    }
+    pointIndex.array.set(subset);
+    pointIndex.addUpdateRange(0, subset.length);
+    pointIndex.needsUpdate = true;
+    pointsGeometry.setDrawRange(0, subset.length);
+  }
   const pointsMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference },
+    uniforms: {
+      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, extinctionSteps, panorama, radianceScale, reference,
+    },
     depthTest: false,
     depthWrite: false,
     transparent: true,
@@ -73,6 +105,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat3 galaxyToView;
       uniform float pixelRatio;
       uniform vec2 pointClipMargin;
+      uniform int extinctionSteps;
       uniform bool panorama;
       varying vec3 pointStyle;
       uniform vec3 reference;
@@ -98,7 +131,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           gl_Position = vec4(atan(direction.z, direction.x) / ${pi},
             2.0 * asin(clamp(direction.y, -1.0, 1.0)) / ${pi}, 0.0, 1.0);
         }
-        transmission = attenuationToStar(origin, direction, distance);
+        transmission = attenuationToStar(origin, direction, distance, extinctionSteps);
         float size = style.x + 0.75;
         fluxScale = 1.0;
         pointStyle = style;
@@ -107,7 +140,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           float referenceDistance = length(fromReference);
           float relativeDistance = referenceDistance / max(distance, 0.05);
           // Catalog magnitudes already include extinction towards the reference observer.
-          vec3 measuredTransmission = attenuationToStar(reference, fromReference / referenceDistance, referenceDistance);
+          vec3 measuredTransmission = attenuationToStar(reference, fromReference / referenceDistance, referenceDistance, extinctionSteps);
           transmission /= max(measuredTransmission, vec3(0.04));
           float flux = exp2(-1.32877 * (style.x - 2.8)) * relativeDistance * relativeDistance;
           pointStyle.x = min(flux, 40.0);
@@ -214,12 +247,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  let cachedView: { frame: GalaxyFrame; density: number; brightness: number } | undefined;
+  let cachedView: { frame: GalaxyFrame; density: number; brightness: number; quality: number } | undefined;
 
-  function renderVolume(width: number, height: number) {
+  function renderVolume(width: number, height: number, quality = 1) {
     // Only the smoothly varying volume is reduced. Projected stars stay at output resolution.
     const previous = renderer.getRenderTarget();
-    const scale = Math.min(.52, Math.sqrt(125000 / (width * height)));
+    const scale = Math.min(.52, quality * Math.sqrt(125000 / (width * height)));
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
@@ -236,10 +269,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     prepareShaders() {
       return Promise.all([renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera)]);
     },
-    draw(frame: GalaxyFrame, density: number, brightness = 1) {
+    draw(frame: GalaxyFrame, density: number, brightness = 1, quality = 1) {
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
-      const sameView = last && last.density === density && last.brightness === brightness
+      const sameView = last && last.density === density && last.brightness === brightness && last.quality === quality
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -249,6 +282,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         panorama.value = false;
         volumeBrightness.value = brightness;
         pixelRatio.value = density;
+        setPointDetail(quality);
         // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
         pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
         camera.fov = frame.verticalFov;
@@ -261,14 +295,15 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        renderVolume(frame.width * density, frame.height * density);
-        cachedView = { frame, density, brightness };
+        renderVolume(frame.width * density, frame.height * density, quality);
+        cachedView = { frame, density, brightness, quality };
       }
       renderer.render(scene, camera);
     },
     drawPanorama(position: Vec3) {
       cachedView = undefined;
       panorama.value = true;
+      setPointDetail(1);
       volumeBrightness.value = systemGalaxyVolumeBrightness;
       pixelRatio.value = 1;
       placeObserver(...position);

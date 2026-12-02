@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { distanceFromOrion, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
@@ -14,6 +14,11 @@ import { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+const searchCatalog = systems.map(system => {
+  const central = system.blackHole ?? system.star;
+  const keywords = `${system.name} ${system.code} ${system.architecture} ${central.type} ${system.blackHole?.catalogName ?? ''}`.toLowerCase();
+  return { system, keywords };
+});
 function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
   const temperature = system.star.temperatureK;
@@ -44,11 +49,7 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
   const searchToggle = useRef<HTMLButtonElement>(null);
   const search = query.trim().toLowerCase();
   const orionDistance = distanceFromOrion(selected);
-  const matching = systems.filter(system => {
-    const central = system.blackHole ?? system.star;
-    return `${system.name} ${system.code} ${system.architecture} ${central.type} ${system.blackHole?.catalogName ?? ''}`
-      .toLowerCase().includes(search);
-  });
+  const matching = useMemo(() => searchCatalog.filter(({ keywords }) => keywords.includes(search)), [search]);
 
   function clearPointers(element: HTMLElement) {
     const activePointers = [...pointers.current.keys()];
@@ -93,9 +94,9 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
   }, [active]);
 
   const { width, height } = bounds;
-  const galaxyFrame = createGalaxyFrame(camera, width, height);
+  const galaxyFrame = useMemo(() => createGalaxyFrame(camera, width, height), [camera, width, height]);
   const scale = galaxyScale(galaxyFrame, camera.pivot);
-  const project = galaxyProjection(galaxyFrame);
+  const project = useMemo(() => galaxyProjection(galaxyFrame), [galaxyFrame]);
 
   useEffect(() => {
     if (frameReady) fallback.current = undefined;
@@ -106,7 +107,7 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
     if (!target) return;
     fallback.current ??= createGalaxyFallback(target, dust, [...distantStars, ...catalogSkyPoints]);
     fallback.current?.draw(galaxyFrame, project);
-  });
+  }, [active, frameReady, galaxyFrame, height, project, renderer, width]);
 
   function rotate(longitude: number, latitude: number) {
     setCamera(previous => ({
@@ -231,14 +232,17 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
         }}>
         {!frameReady && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
         <div className="galaxy-markers" hidden={travelling}>
-          {systems.map(system => {
+          {active && !travelling && systems.map(system => {
             const point = project(system.position);
             if (!point || point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
             return (
               <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
                 aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
                 data-label-left={point.x > width - 110} title={system.name} onClick={() => onSelect(system)}
-                style={{ left: point.x, top: point.y, '--star-color': spectralColor(system) } as CSSProperties}>
+                style={{
+                  transform: `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`,
+                  '--star-color': spectralColor(system),
+                } as CSSProperties}>
                 {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
               </button>
             );
@@ -285,18 +289,18 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing || matching.length !== 1) return;
             event.preventDefault();
-            selectFromSearch(matching[0]);
+            selectFromSearch(matching[0].system);
           }} />
-        <ul className="galaxy-results">
-          {matching.map(system => (
+        {searchOpen && <ul className="galaxy-results">
+          {matching.map(({ system }) => (
             <li key={system.id}>
               <button type="button" aria-pressed={system === selected} onClick={() => selectFromSearch(system)}>
                 <span>{system.name}<span className="system-architecture">{system.architecture}</span></span><small>{system.code}</small>
               </button>
             </li>
           ))}
-        </ul>
-        {matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
+        </ul>}
+        {searchOpen && matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
       </section>
     </section>
   );

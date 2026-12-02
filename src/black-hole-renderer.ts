@@ -1,9 +1,9 @@
-import { Camera, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from 'three';
-import { sampleBlackHoleSky, type createBlackHoleSky } from './black-hole-sky';
+import { Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from 'three';
+import { sampleBlackHoleSky, type createGalaxySky } from './black-hole-sky';
 import { criticalImpact, diskInnerRadius } from './black-hole';
 import type { SceneBlackHole } from './space-scene';
 
-export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number }) {
+export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof createGalaxySky>, radianceScale: { value: number }) {
   const geometry = new PlaneGeometry(2, 2);
   const uniforms = {
     centerInView: { value: new Vector3() },
@@ -13,6 +13,7 @@ export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof cre
     diskOuterRadius: { value: 11 },
     perspective: { value: true },
     diskPhase: { value: 0 },
+    stepScale: { value: 1 },
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
     radianceScale,
@@ -38,6 +39,7 @@ export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof cre
       uniform float diskOuterRadius;
       uniform bool perspective;
       uniform float diskPhase;
+      uniform float stepScale;
       uniform mat3 viewToSky;
       uniform float radianceScale;
       varying vec3 pixelInView;
@@ -111,7 +113,8 @@ export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof cre
         vec3 background = shadow;
         float angle = 0.0;
         // Use smaller steps around the unstable photon orbit to resolve the far side of the disk.
-        float stepSize = mix(0.024, 0.071, smoothstep(0.15, 2.1, abs(impact - criticalImpact)));
+        float ringDistance = smoothstep(0.15, 2.1, abs(impact - criticalImpact));
+        float stepSize = mix(0.024, 0.071 * stepScale, ringDistance);
         for (int step = 0; step < 328; step++) {
           // Velocity Verlet integration keeps the turning point continuous.
           float halfVelocity = velocity + 0.5 * stepSize * radialAcceleration(u);
@@ -150,14 +153,15 @@ export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof cre
   const corner = new Vector3();
 
   return {
-    update(blackHole: SceneBlackHole | undefined, camera: Camera, elapsedHours: number) {
+    update(blackHole: SceneBlackHole | undefined, camera: OrthographicCamera | PerspectiveCamera, elapsedHours: number, quality = 1) {
       disk.visible = false;
-      if (!blackHole) return;
+      if (!blackHole) return false;
       const { position, horizonRadius, diskOuterRadius } = blackHole;
       disk.position.set(...position);
       const distance = offset.subVectors(disk.position, camera.position).length();
       const center = uniforms.centerInView.value.copy(disk.position).applyMatrix4(camera.matrixWorldInverse);
-      if (distance <= horizonRadius || center.z >= 0) return;
+      if (distance <= horizonRadius || center.z >= 0) return false;
+      const coversBackground = -center.z >= camera.near && -center.z <= camera.far;
       disk.visible = true;
       // Cover the whole projected background, including off-axis projection offsets.
       let width = 0, height = 0;
@@ -176,6 +180,8 @@ export function createBlackHoleRenderer(scene: Scene, sky: ReturnType<typeof cre
       uniforms.diskOuterRadius.value = diskOuterRadius;
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
       uniforms.diskPhase.value = elapsedHours * 0.85;
+      uniforms.stepScale.value = 1.0 + .5 * (1.0 - quality);
+      return coversBackground;
     },
     dispose() {
       disk.removeFromParent();

@@ -81,17 +81,18 @@ const optics = /* glsl */ `
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
-  vec3 densities(vec3 point) {
-    return exp(-max(0.0, length(point) - 1.0) / scaleHeights);
+  vec3 densities(float radius) {
+    return exp(-max(0.0, radius - 1.0) / scaleHeights);
   }
 
   vec3 extinction(vec3 column) {
     return column.x * molecularCoefficient + column.y * aerosolExtinction + column.z * absorptionCoefficient;
   }
 
-  float deckDensity(vec3 point) {
-    return exp(clamp((1.0 - length(point)) / cloudDeckScaleHeight, -20.0, 5.0)) / cloudDeckScaleHeight;
+  float deckDensity(float radius) {
+    return exp(clamp((1.0 - radius) / cloudDeckScaleHeight, -20.0, 5.0)) / cloudDeckScaleHeight;
   }
+  uniform float sampleQuality;
 
   float sunVisibility(vec3 point) {
     if (gasGiant) return 1.0;
@@ -112,19 +113,20 @@ const optics = /* glsl */ `
     if (gasGiant && alongSun < 0.0 && r2 - alongSun * alongSun < opaqueDeckRadius * opaqueDeckRadius) {
       return vec3(0.0);
     }
-    const int lightSteps = 8;
-    for (int index = 0; index < lightSteps; index++) {
+    int lightSteps = int(ceil(8.0 * sampleQuality));
+    for (int index = 0; index < 8; index++) {
+      if (index >= lightSteps) break;
       // Cluster solar samples toward the tangent point when the path grazes the surface.
       float u = (float(index) + 0.5) / float(lightSteps);
       float right = tangent + (distance - tangent) * u * u;
-      vec3 rightPoint = point + right * sunDirection;
-      vec3 sampleColumn = densities(rightPoint) * (distance - tangent);
-      float sampleDeck = gasGiant ? deckDensity(rightPoint) * (distance - tangent) : 0.0;
+      float rightRadius = length(point + right * sunDirection);
+      vec3 sampleColumn = densities(rightRadius) * (distance - tangent);
+      float sampleDeck = gasGiant ? deckDensity(rightRadius) * (distance - tangent) : 0.0;
       if (tangent > 0.0) {
         float left = tangent * (1.0 - u * u);
-        vec3 leftPoint = point + left * sunDirection;
-        sampleColumn += densities(leftPoint) * tangent;
-        if (gasGiant) sampleDeck += deckDensity(leftPoint) * tangent;
+        float leftRadius = length(point + left * sunDirection);
+        sampleColumn += densities(leftRadius) * tangent;
+        if (gasGiant) sampleDeck += deckDensity(leftRadius) * tangent;
       }
       column += sampleColumn * (2.0 * u);
       deckColumn += sampleDeck * (2.0 * u);
@@ -260,6 +262,7 @@ const optics = /* glsl */ `
         }
       }
     #endif
+    viewSteps = max(1.0, ceil(viewSteps * sampleQuality));
     float stepSize = (front - back) / viewSteps;
     #if ATMOSPHERE_LAYERS > 0
       vec3 magneticStep = bodyToMagnetic * viewToBody * ray.towardCamera * stepSize;
@@ -272,19 +275,20 @@ const optics = /* glsl */ `
     vec3 g2 = aerosolAsymmetry * aerosolAsymmetry;
     vec3 miePhase = 0.25 * (1.0 - g2)
       / pow(1.0 + g2 - 2.0 * aerosolAsymmetry * cosine, vec3(1.5));
+    bool hasAirglow = any(greaterThan(emission, vec3(0.0)));
 
     for (int index = 0; index < int(viewSteps); index++) {
       float z = front - (float(index) + 0.5) * stepSize;
       vec3 point = ray.closestPoint + z * ray.towardCamera;
-      vec3 segment = densities(point) * stepSize;
+      float radius = length(point);
+      vec3 segment = densities(radius) * stepSize;
       vec3 gasExtinction = extinction(segment);
-      float deckDepth = gasGiant ? deckDensity(point) * stepSize : 0.0;
+      float deckDepth = gasGiant ? deckDensity(radius) * stepSize : 0.0;
       float cloudDepth = 0.0;
       vec3 cloudLight = vec3(0.0);
       vec3 auroraLight = vec3(0.0);
       #if ATMOSPHERE_LAYERS > 0
         if (inLayer) {
-          float radius = length(point);
           vec3 normal = point / radius;
           vec3 direction = normalize(viewToBody * normal);
           for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
@@ -330,8 +334,10 @@ const optics = /* glsl */ `
         result.light += result.transmission * exp(-(gasExtinction + deckDepth) * 0.5)
           * cloudLight * (0.006 + direct) * (1.0 - exp(-cloudDepth)) / cloudDepth;
       }
-      float airglowHeight = (length(point) - 1.0 - emissionLayer.x) / emissionLayer.y;
-      result.light += transmission * exp(-airglowHeight * airglowHeight) * emission * stepSize;
+      if (hasAirglow) {
+        float airglowHeight = (radius - 1.0 - emissionLayer.x) / emissionLayer.y;
+        result.light += transmission * exp(-airglowHeight * airglowHeight) * emission * stepSize;
+      }
       result.transmission *= exp(-gasExtinction - deckDepth - cloudDepth);
       if (max(result.transmission.r, max(result.transmission.g, result.transmission.b)) < 0.0001) break;
     }

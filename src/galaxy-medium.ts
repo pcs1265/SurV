@@ -57,12 +57,13 @@ export const galacticMedium = /* glsl */ `
     return vec4(disk * exp(-abs(point.y) / 1850.0), exp(-0.5 * dot(core, core)), young, dust);
   }
 
-  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
+  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance, int steps) {
     vec2 span = galaxyInterval(observer, ray, distance);
-    float segment = (span.y - span.x) / 6.0;
+    float segment = (span.y - span.x) / float(steps);
     float dust = 0.0;
     if (segment > 0.0) {
       for (int i = 0; i < 6; i++) {
+        if (i >= steps) break;
         vec3 point = observer + ray * (span.x + (float(i) + 0.5) * segment);
         dust += galaxyDensity(point).a;
       }

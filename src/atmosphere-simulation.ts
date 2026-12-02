@@ -11,6 +11,7 @@ const stepHours = .05;
 const cloudTimeScale = .16;
 const historySteps = 48;
 const cloudHistorySteps = 24;
+const textureFramesPerStep = 64;
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 
 interface LayerSimulation {
@@ -214,16 +215,20 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
     const layerSeed = planet.seed + (index + 1) * 31337;
     const create = () => layer.kind === 'cloud' ? cloudSimulation(layer, layerSeed, planet) : auroraSimulation(layerSeed, layer.spectrum === 'hydrogen');
     const history = layer.kind === 'cloud' ? cloudHistorySteps : historySteps;
-    return { create, model: create(), tick: -history, history, timeScale: layer.kind === 'cloud' ? cloudTimeScale : auroraTimeScale };
+    return {
+      create, model: create(), tick: -history, history, textureFrame: NaN,
+      timeScale: layer.kind === 'cloud' ? cloudTimeScale : auroraTimeScale,
+    };
   });
-  let lastHours = NaN;
 
   return {
     data,
     advance(hours: number) {
-      if (hours === lastHours) return false;
+      let changed = false;
       for (const [index, simulation] of simulations.entries()) {
-        const position = hours * simulation.timeScale / stepHours;
+        const textureFrame = Math.round(hours * simulation.timeScale / stepHours * textureFramesPerStep);
+        if (textureFrame === simulation.textureFrame) continue;
+        const position = textureFrame / textureFramesPerStep;
         const whole = Math.floor(position);
         const target = whole + 1;
         // A newly opened system can start at an already-running simulation clock.
@@ -233,9 +238,10 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
         }
         while (simulation.tick < target) simulation.model.step(++simulation.tick);
         simulation.model.write(data, index * weatherWidth * weatherHeight * 4, position - whole);
+        simulation.textureFrame = textureFrame;
+        changed = true;
       }
-      lastHours = hours;
-      return true;
+      return changed;
     },
   };
 }
