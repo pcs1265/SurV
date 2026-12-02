@@ -3,7 +3,7 @@ import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, zoomBy, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm, orbitPath, planetPosition, star as orionStar, stellarLuminosity } from './stellar-system';
 import { approach, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
-import { arrowPan, initialMapFraming, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
+import { arrowPan, initialMapFraming, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, transformMap } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { initialOrbitMapView, observationFov as verticalFov, orbitMapDirection, orbitMapDistance, orbitSystemRadius } from './orbit-map-camera';
 import { createBlackHoleScene, diskInclinations } from './black-hole';
@@ -15,6 +15,7 @@ import {
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, ...initialMapFraming };
 const millisecondsPerHour = 60 * 60 * 1000;
 const markerHandoffRadius = 1.25;
+export type ZoomLimit = 'minimum' | 'maximum' | null;
 
 interface BodyLocation {
   id: string;
@@ -80,7 +81,7 @@ export function mountViewport(
   canvas: HTMLCanvasElement,
   input: HTMLDivElement,
   system: StarSystem,
-  onZoom: (zoom: number) => void,
+  onZoomLimit: (limit: ZoomLimit) => void,
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
   onFlightChange: (view: ObservationView | null) => void,
@@ -236,7 +237,7 @@ export function mountViewport(
     }
     camera = view.kind === 'map' ? mapCamera : view.kind === 'central' ? centralCamera : planetCamera;
     goal = view.kind === 'map' ? mapGoal : view.kind === 'central' ? centralGoal : planetGoal;
-    onZoom(goal.zoom);
+    notifyZoomLimit(goal.zoom, view.kind === 'map');
     lastMarkers = undefined;
     onViewChange(view);
     onFlightChange(null);
@@ -466,7 +467,7 @@ export function mountViewport(
     if (direct) camera.zoom = next;
     if (goal.zoom !== next) {
       goal.zoom = next;
-      onZoom(next);
+      notifyZoomLimit(next, false);
     }
     invalidate();
   }
@@ -487,9 +488,15 @@ export function mountViewport(
     return currentView?.view.kind === 'map';
   }
 
+  function notifyZoomLimit(zoom: number, map: boolean) {
+    if (zoom <= (map ? mapMinZoom : minZoom)) onZoomLimit('minimum');
+    else if (zoom >= (map ? mapMaxZoom : maxZoom)) onZoomLimit('maximum');
+    else onZoomLimit(null);
+  }
+
   function applyMap(next: typeof mapCamera) {
     Object.assign(mapCamera, next);
-    if (mapGoal.zoom !== next.zoom) onZoom(next.zoom);
+    if (mapGoal.zoom !== next.zoom) notifyZoomLimit(next.zoom, true);
     Object.assign(mapGoal, next);
     invalidate();
   }

@@ -75,18 +75,17 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     systemLayer.resize(width, height);
   }
 
-  function resizeBuffer(scale: number) {
+  function resizeBuffer() {
     const budget = progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
-    const baseDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height)));
-    const nextDensity = Math.max(1 / Math.min(width, height), baseDensity * scale);
+    const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height)));
     if (density === nextDensity && canvas.width === Math.floor(width * density)
       && canvas.height === Math.floor(height * density)) return;
     density = nextDensity;
     renderer.setDrawingBufferSize(width, height, density);
   }
 
-  function begin(scale: number, emission?: Vector3, multisample = true) {
-    hdr.begin(canvas.width, canvas.height, emission, multisample, scale);
+  function begin(emission?: Vector3, multisample = true) {
+    hdr.begin(canvas.width, canvas.height, emission, multisample);
     renderer.setClearColor(background, 0);
     renderer.clear();
   }
@@ -161,8 +160,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const timing = quality.begin(time);
     try {
       resizeViewport();
-      resizeBuffer(timing.scale);
-      drawScene(timing.scale);
+      resizeBuffer();
+      drawScene(timing.detail);
       hdr.present();
     } finally {
       timing.end();
@@ -183,11 +182,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(scale: number) {
+  function drawScene(detail: number) {
     const overview = progress !== 1 && galaxy && fitGalaxyFrame(galaxy, width, height);
     if (progress === 0 && overview) {
-      begin(scale, undefined, false);
-      galaxyLayer.draw(overview, density, 1, scale);
+      begin(undefined, false);
+      galaxyLayer.draw(overview, density, 1, detail);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
       const system = sceneSystem;
@@ -199,16 +198,15 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
       const drawSky = () => {
         const sky = systemGalaxyFrame(sample.view, system.position, width, height);
-        galaxyLayer.draw(sky, density, skyBrightness, scale);
+        galaxyLayer.draw(sky, density, skyBrightness, detail);
       };
       if (sample.drawSystem) {
-        const useMotionSky = progress === 1 && !system.blackHole && scale <= .6;
         systemLayer.draw(sample.view, hours, system.position, emission => {
-          begin(scale, emission, scale === 1 && !system.blackHole);
-          if (!system.blackHole && !useMotionSky) drawSky();
-        }, scale, useMotionSky);
+          begin(emission, !system.blackHole);
+          if (!system.blackHole) drawSky();
+        }, detail);
       } else {
-        begin(scale, undefined, false);
+        begin(undefined, false);
         drawSky();
       }
     }

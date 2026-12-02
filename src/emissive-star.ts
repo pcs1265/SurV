@@ -52,13 +52,18 @@ export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { va
       float granulation(vec3 point) {
         vec3 cell = floor(point);
         vec3 local = fract(point);
-        float nearest = 4.0;
+        vec3 randomCenter = cellHash(cell);
+        vec3 centerOffset = mix(vec3(0.12), vec3(0.88), randomCenter) - local;
+        float nearest = dot(centerOffset, centerOffset);
         float second = 4.0;
-        float cellTone = 0.0;
+        float cellTone = randomCenter.z;
         for (int z = -1; z <= 1; z++) {
           for (int y = -1; y <= 1; y++) {
             for (int x = -1; x <= 1; x++) {
               vec3 neighbor = vec3(float(x), float(y), float(z));
+              if (x == 0 && y == 0 && z == 0) continue;
+              vec3 boxDistance = max(abs(neighbor + 0.5 - local) - 0.38, vec3(0.0));
+              if (dot(boxDistance, boxDistance) > second) continue;
               vec3 random = cellHash(cell + neighbor);
               vec3 offset = neighbor + mix(vec3(0.12), vec3(0.88), random) - local;
               float distanceSquared = dot(offset, offset);

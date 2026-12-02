@@ -1,5 +1,7 @@
 import { linearToDisplay } from './hdr-color';
 import { galaxyScale, type GalaxyFrame } from './galaxy-camera';
+import { distantStars, dust } from './galaxy-visuals';
+import { catalogSkyPoints } from './galactic-structure';
 import type { Vec3 } from './space-scene';
 
 const background: Vec3 = [.0028, .0037, .011];
@@ -13,11 +15,9 @@ const displayLookup = Uint8ClampedArray.from({ length: 4096 }, (_, index) => {
   return color[0] * 255;
 });
 
-export function createGalaxyFallback(
-  canvas: HTMLCanvasElement,
-  dust: readonly { position: Vec3; size: number; tone: number; central: boolean }[],
-  stars: readonly { position: Vec3; size: number; tone: number }[],
-) {
+const stars = [...distantStars, ...catalogSkyPoints];
+
+export function createGalaxyFallback(canvas: HTMLCanvasElement) {
   const context = canvas.getContext('2d');
   if (!context) return;
   let radiance = new Float32Array();

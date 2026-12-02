@@ -1,4 +1,4 @@
-const scales = [1, .84, .71, .60, .50, .42, .35, .29, .24, .20, .16, .125];
+const detailLevels = [1, .84, .68, .52, .4];
 const frameBudget = 1000 / 60;
 const resumeQualityAfterMs = 160;
 
@@ -29,9 +29,8 @@ export function createFrameQuality(gl: WebGL2RenderingContext, settle: (redraw: 
         if (frameTime > frameBudget * 1.15 || gpuTime > frameBudget * .9) {
           fast = 0;
           slow++;
-          if ((slow >= 2 || frameTime > frameBudget * 2) && level < scales.length - 1) {
-            const target = scales[level] * Math.sqrt(frameBudget / Math.max(frameBudget, frameTime));
-            do { level++; } while (level < scales.length - 1 && scales[level] > target * 1.2);
+          if ((slow >= 2 || frameTime > frameBudget * 2) && level < detailLevels.length - 1) {
+            level = Math.min(detailLevels.length - 1, level + (frameTime > frameBudget * 2 ? 2 : 1));
             slow = 0;
           }
         } else {
@@ -43,20 +42,20 @@ export function createFrameQuality(gl: WebGL2RenderingContext, settle: (redraw: 
         }
       }
       previousTime = time;
-      const scale = interval > 0 ? scales[level] : 1;
+      const detail = interval > 0 ? detailLevels[level] : 1;
       const handle = timerExtension && !query ? gl.createQuery() : null;
       if (handle && timerExtension) {
-        query = { handle, level: scale === 1 ? 0 : level, pendingFrames: 0 };
+        query = { handle, level: detail === 1 ? 0 : level, pendingFrames: 0 };
         gl.beginQuery(timerExtension.TIME_ELAPSED_EXT, handle);
       }
       const started = performance.now();
       return {
-        scale,
+        detail,
         end() {
           if (handle && timerExtension) gl.endQuery(timerExtension.TIME_ELAPSED_EXT);
           previousWork = performance.now() - started;
           idleTimer = window.setTimeout(() => {
-            if (!settle(scale < 1)) return;
+            if (!settle(detail < 1)) return;
             previousTime = undefined;
             slow = fast = 0;
           }, resumeQualityAfterMs);

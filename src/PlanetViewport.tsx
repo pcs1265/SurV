@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { maxZoom, minZoom } from './planets';
-import { mapMaxZoom, mapMinZoom } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { OrbitMapPreview } from './OrbitMapPreview';
@@ -11,7 +9,7 @@ import { diskInclinations } from './black-hole';
 import { CameraControls } from './CameraControls';
 import { MapGestureHelp } from './MapGestureHelp';
 import type { SpaceRenderer } from './space-renderer';
-import type { BlackHolePose, mountViewport, ObservationView, SkyMarker } from './viewport-controls';
+import type { BlackHolePose, mountViewport, ObservationView, SkyMarker, ZoomLimit } from './viewport-controls';
 
 const diskPresets = [
   { label: '정면', inclination: diskInclinations.faceOn },
@@ -38,7 +36,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const input = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
-  const [zoom, setZoom] = useState(1);
+  const [zoomLimit, setZoomLimit] = useState<ZoomLimit>(null);
   const [mountFailed, setMountFailed] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
@@ -52,8 +50,6 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
   const mapVisible = shown.kind === 'map' && controlsEnabled;
   const orbitEnabled = controlsEnabled && !flight && !travelling;
   const mapControls = view.kind === 'map';
-  const lowerZoom = mapControls ? mapMinZoom : minZoom;
-  const upperZoom = mapControls ? mapMaxZoom : maxZoom;
   const body = view.kind === 'planet' ? view.planet : central;
   const shownBody = shown.kind === 'planet' ? shown.planet : central;
   const viewKey = view.kind === 'planet' ? `planet/${view.planet.id}` : view.kind;
@@ -73,7 +69,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
     target.addEventListener('webglcontextlost', () => setBlackHolePose(undefined), { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted || !renderer) return;
-      viewport.current = mountViewport(renderer, target, input.current!, system, setZoom, setMarkers, setShown, setFlight, setBlackHolePose);
+      viewport.current = mountViewport(renderer, target, input.current!, system, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose);
       setMounted(true);
     }).catch(error => {
       if (signal.aborted) return;
@@ -176,7 +172,7 @@ export function PlanetViewport({ system, view, canvas, active, renderer, availab
       </div>
       <div className="viewer-footer">
         <div className="viewer-tools">
-          <CameraControls label="관측 화면 조작" disabled={!orbitEnabled} atMin={zoom <= lowerZoom} atMax={zoom >= upperZoom}
+          <CameraControls label="관측 화면 조작" disabled={!orbitEnabled} atMin={zoomLimit === 'minimum'} atMax={zoomLimit === 'maximum'}
             onZoom={direction => viewport.current?.adjustZoom(direction * .1)} onReset={() => viewport.current?.reset()}>
             <button type="button" aria-label={timeControlLabel}
               title={!blackHole && !playing ? '시간 재생 · 1배속' : timeControlLabel} disabled={!controlsEnabled || travelling}

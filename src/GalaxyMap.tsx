@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { distanceFromOrion, systems, type StarSystem } from './galaxy';
 import { centralHref, systemHref } from './navigation';
 import { MapGestureHelp } from './MapGestureHelp';
@@ -7,10 +7,8 @@ import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
 import { createGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
-import { distantStars, dust } from './galaxy-visuals';
-import { catalogSkyPoints } from './galactic-structure';
 import type { SpaceRenderer } from './space-renderer';
-import { createGalaxyFallback } from './galaxy-fallback';
+import type { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
@@ -37,6 +35,7 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
   const canvas = useRef<HTMLCanvasElement>(null);
   const fallback = useRef<ReturnType<typeof createGalaxyFallback>>(undefined);
   const field = useRef<HTMLDivElement>(null);
+  const markerLayer = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
   const [camera, setCamera] = useState(initialCamera);
@@ -97,17 +96,54 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
   const galaxyFrame = useMemo(() => createGalaxyFrame(camera, width, height), [camera, width, height]);
   const scale = galaxyScale(galaxyFrame, camera.pivot);
   const project = useMemo(() => galaxyProjection(galaxyFrame), [galaxyFrame]);
+  const markerButtons = useMemo(() => systems.map(system => (
+    <button key={system.id} type="button" className="galaxy-marker" hidden data-black-hole={Boolean(system.blackHole)}
+      aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
+      title={system.name} onClick={() => onSelect(system)}
+      style={{ '--star-color': spectralColor(system) } as CSSProperties}>
+      {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
+    </button>
+  )), [onSelect, selected]);
+
+  useLayoutEffect(() => {
+    if (!active || width <= 1 || height <= 1) return;
+    renderer?.setGalaxy(galaxyFrame);
+  }, [active, galaxyFrame, height, renderer, width]);
+
+  useLayoutEffect(() => {
+    if (!active || travelling || !markerLayer.current) return;
+    const markers = markerLayer.current.children;
+    for (const [index, system] of systems.entries()) {
+      const button = markers[index] as HTMLButtonElement;
+      const point = project(system.position);
+      const onScreen = point && point.x >= 13 && point.x <= width - 13 && point.y >= 13 && point.y <= height - 13;
+      if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
+      if (!onScreen) continue;
+      button.style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
+      const labelLeft = String(point.x > width - 110);
+      if (button.dataset.labelLeft !== labelLeft) button.dataset.labelLeft = labelLeft;
+    }
+  }, [active, height, project, travelling, width]);
 
   useEffect(() => {
     if (frameReady) fallback.current = undefined;
-    if (!active || width <= 1 || height <= 1) return;
-    renderer?.setGalaxy(galaxyFrame);
-    if (frameReady) return;
+    if (!active || width <= 1 || height <= 1 || frameReady) return;
     const target = canvas.current;
     if (!target) return;
-    fallback.current ??= createGalaxyFallback(target, dust, [...distantStars, ...catalogSkyPoints]);
-    fallback.current?.draw(galaxyFrame, project);
-  }, [active, frameReady, galaxyFrame, height, project, renderer, width]);
+    if (fallback.current) {
+      fallback.current.draw(galaxyFrame, project);
+      return;
+    }
+    let cancelled = false;
+    void import('./galaxy-fallback').then(({ createGalaxyFallback }) => {
+      if (cancelled) return;
+      fallback.current = createGalaxyFallback(target);
+      fallback.current?.draw(galaxyFrame, project);
+    }).catch(error => {
+      if (!cancelled) console.warn('Galaxy fallback is unavailable', error);
+    });
+    return () => { cancelled = true; };
+  }, [active, frameReady, galaxyFrame, height, project, width]);
 
   function rotate(longitude: number, latitude: number) {
     setCamera(previous => ({
@@ -231,22 +267,8 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
         }}>
         {!frameReady && <canvas ref={canvas} className="galaxy-canvas" aria-hidden="true" />}
-        <div className="galaxy-markers" hidden={travelling}>
-          {active && !travelling && systems.map(system => {
-            const point = project(system.position);
-            if (!point || point.x < 13 || point.x > width - 13 || point.y < 13 || point.y > height - 13) return null;
-            return (
-              <button key={system.id} type="button" className="galaxy-marker" data-black-hole={Boolean(system.blackHole)}
-                aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
-                data-label-left={point.x > width - 110} title={system.name} onClick={() => onSelect(system)}
-                style={{
-                  transform: `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`,
-                  '--star-color': spectralColor(system),
-                } as CSSProperties}>
-                {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
-              </button>
-            );
-          })}
+        <div ref={markerLayer} className="galaxy-markers" hidden={travelling}>
+          {active && !travelling && markerButtons}
         </div>
       </div>
       <div className="flight-status" role="status">{travelling ? '은하 지도로 비행 중' : ''}</div>

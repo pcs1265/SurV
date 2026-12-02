@@ -25,6 +25,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const pixelRatio = { value: 1 };
   const pointClipMargin = { value: new Vector2() };
   const extinctionSteps = { value: 6 };
+  const volumeSteps = { value: 12 };
   const panorama = { value: false };
   const volumeBrightness = { value: 1 };
   const grid = formationGrid;
@@ -189,7 +190,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
   const volumeGeometry = new PlaneGeometry(2, 2);
   const volumeMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale, volumeBrightness },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale, volumeBrightness, volumeSteps },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -205,6 +206,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat3 viewToGalaxy;
       uniform float radianceScale;
       uniform float volumeBrightness;
+      uniform int volumeSteps;
       uniform bool panorama;
       varying vec2 screenPoint;
       ${galacticMedium}
@@ -220,7 +222,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float scale = panorama ? 1.0 : radianceScale;
-        gl_FragColor = vec4(galaxyRadiance(origin, ray) * (scale * volumeBrightness), 0.0);
+        gl_FragColor = vec4(galaxyRadiance(origin, ray, volumeSteps) * (scale * volumeBrightness), 0.0);
       }
     `,
   });
@@ -249,10 +251,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
   let cachedView: { frame: GalaxyFrame; density: number; brightness: number; quality: number } | undefined;
 
-  function renderVolume(width: number, height: number, quality = 1) {
+  function renderVolume(width: number, height: number) {
     // Only the smoothly varying volume is reduced. Projected stars stay at output resolution.
     const previous = renderer.getRenderTarget();
-    const scale = Math.min(.52, quality * Math.sqrt(125000 / (width * height)));
+    const scale = Math.min(.52, Math.sqrt(125000 / (width * height)));
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
@@ -283,6 +285,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         volumeBrightness.value = brightness;
         pixelRatio.value = density;
         setPointDetail(quality);
+        volumeSteps.value = Math.round(5 + 7 * quality);
         // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
         pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
         camera.fov = frame.verticalFov;
@@ -295,7 +298,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        renderVolume(frame.width * density, frame.height * density, quality);
+        renderVolume(frame.width * density, frame.height * density);
         cachedView = { frame, density, brightness, quality };
       }
       renderer.render(scene, camera);
@@ -304,6 +307,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       cachedView = undefined;
       panorama.value = true;
       setPointDetail(1);
+      volumeSteps.value = 12;
       volumeBrightness.value = systemGalaxyVolumeBrightness;
       pixelRatio.value = 1;
       placeObserver(...position);

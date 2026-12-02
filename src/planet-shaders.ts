@@ -1,5 +1,5 @@
 import { terrainRelief } from './terrain';
-import { cloudDeckScaleHeight } from './space-scene';
+import { solarOptics } from './solar-transmission';
 import { auroraCurtainCount, weatherHeight, weatherWidth } from './atmosphere-simulation';
 import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
 
@@ -16,6 +16,7 @@ export const vertexShader = /* glsl */ `
 `;
 
 const optics = /* glsl */ `
+  ${solarOptics}
   varying vec3 viewPoint;
   uniform vec3 centerInView;
   uniform vec3 sunDirection;
@@ -24,25 +25,17 @@ const optics = /* glsl */ `
   uniform float bodyRadius;
   uniform float exposure;
   uniform float radianceScale;
-  uniform float atmosphereRadius;
   uniform bool perspective;
-  uniform vec3 scaleHeights;
-  uniform vec3 molecularCoefficient;
-  uniform vec3 aerosolExtinction;
   uniform vec3 aerosolScattering;
   uniform vec3 aerosolAsymmetry;
-  uniform vec3 absorptionCoefficient;
   uniform vec3 emission;
   uniform vec2 emissionLayer;
-  uniform bool gasGiant;
   uniform sampler2D terrain;
+  uniform sampler2D solarTransmissionTable;
+  uniform bool useSolarTransmissionTable;
   uniform mat3 viewToBody;
   // Longitude drift in turns and the gas deck's weather phase in radians.
   uniform vec2 atmosphereMotion;
-
-  const float cloudDeckScaleHeight = ${cloudDeckScaleHeight};
-  // The remaining transmission at this depth is negligible.
-  const float opaqueDeckRadius = 0.95;
 
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
@@ -81,17 +74,6 @@ const optics = /* glsl */ `
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
-  vec3 densities(float radius) {
-    return exp(-max(0.0, radius - 1.0) / scaleHeights);
-  }
-
-  vec3 extinction(vec3 column) {
-    return column.x * molecularCoefficient + column.y * aerosolExtinction + column.z * absorptionCoefficient;
-  }
-
-  float deckDensity(float radius) {
-    return exp(clamp((1.0 - radius) / cloudDeckScaleHeight, -20.0, 5.0)) / cloudDeckScaleHeight;
-  }
   uniform float sampleQuality;
 
   float sunVisibility(vec3 point) {
@@ -105,33 +87,13 @@ const optics = /* glsl */ `
   vec3 sunTransmission(vec3 point) {
     float r2 = dot(point, point);
     float alongSun = dot(point, sunDirection);
-    float outer = atmosphereRadius * atmosphereRadius;
-    float distance = max(0.0, sqrt(max(0.0, outer - r2 + alongSun * alongSun)) - alongSun);
-    float tangent = clamp(-alongSun, 0.0, distance);
-    vec3 column = vec3(0.0);
-    float deckColumn = 0.0;
-    if (gasGiant && alongSun < 0.0 && r2 - alongSun * alongSun < opaqueDeckRadius * opaqueDeckRadius) {
-      return vec3(0.0);
-    }
-    int lightSteps = int(ceil(8.0 * sampleQuality));
-    for (int index = 0; index < 8; index++) {
-      if (index >= lightSteps) break;
-      // Cluster solar samples toward the tangent point when the path grazes the surface.
-      float u = (float(index) + 0.5) / float(lightSteps);
-      float right = tangent + (distance - tangent) * u * u;
-      float rightRadius = length(point + right * sunDirection);
-      vec3 sampleColumn = densities(rightRadius) * (distance - tangent);
-      float sampleDeck = gasGiant ? deckDensity(rightRadius) * (distance - tangent) : 0.0;
-      if (tangent > 0.0) {
-        float left = tangent * (1.0 - u * u);
-        float leftRadius = length(point + left * sunDirection);
-        sampleColumn += densities(leftRadius) * tangent;
-        if (gasGiant) sampleDeck += deckDensity(leftRadius) * tangent;
-      }
-      column += sampleColumn * (2.0 * u);
-      deckColumn += sampleDeck * (2.0 * u);
-    }
-    return exp(-(extinction(column) + vec3(deckColumn)) / float(lightSteps));
+    if (!useSolarTransmissionTable) return integrateSolarTransmission(r2, alongSun);
+    if (blockedByDeck(r2, alongSun)) return vec3(0.0);
+    float radius = sqrt(r2);
+    float mu = clamp(alongSun / radius, -1.0, 1.0);
+    float minimum = minimumLookupRadius();
+    vec2 uv = vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp((radius - minimum) / (atmosphereRadius - minimum), 0.0, 1.0)));
+    return texture2D(solarTransmissionTable, (0.5 + uv * (solarTableSize - 1.0)) / solarTableSize).rgb;
   }
 
   struct AtmosphereSample {

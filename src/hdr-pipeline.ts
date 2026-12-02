@@ -35,7 +35,6 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
   const materialOptions = { depthTest: false, depthWrite: false, toneMapped: false, vertexShader: fullscreenVertex };
   const emission = { value: new Vector3() };
   const pixel = { value: new Vector2() };
-  let bloomScale = 1;
   const extract = new ShaderMaterial({
     ...materialOptions,
     uniforms: { source: { value: capture.texture }, pixel, radianceRange, emission },
@@ -138,7 +137,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
         renderer.setRenderTarget(previous);
       }
     },
-    begin(width: number, height: number, starEmission?: Vector3, multisample = true, frameScale = 1) {
+    begin(width: number, height: number, starEmission?: Vector3, multisample = true) {
       const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
       if (capture.samples !== samples) {
         capture.dispose();
@@ -151,8 +150,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
         emission.value.copy(starEmission).multiplyScalar(Math.min(.40, 5 / peak));
       }
       else emission.value.set(0, 0, 0);
-      bloomScale = Math.max(.4, Math.sqrt(frameScale));
-      const downsample = 4 * renderer.getPixelRatio() / bloomScale;
+      const downsample = 4 * renderer.getPixelRatio();
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
@@ -161,10 +159,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
     present() {
       renderPass(extract, highlights);
       blur.uniforms.source.value = highlights.texture;
-      blur.uniforms.axis.value.set(bloomScale / highlights.width, 0);
+      blur.uniforms.axis.value.set(1 / highlights.width, 0);
       renderPass(blur, horizontal);
       blur.uniforms.source.value = horizontal.texture;
-      blur.uniforms.axis.value.set(0, bloomScale / horizontal.height);
+      blur.uniforms.axis.value.set(0, 1 / horizontal.height);
       renderPass(blur, glow);
       renderPass(composite, null);
     },

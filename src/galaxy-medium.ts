@@ -39,6 +39,11 @@ export const galacticMedium = /* glsl */ `
     float radius = length(point.xz);
     float edge = 1.0 - smoothstep(44000.0, 63000.0, radius);
     float disk = exp(-radius / 21500.0) * edge;
+    float altitude = abs(point.y);
+    vec3 core = point / vec3(7200.0, 2850.0, 7200.0);
+    vec2 oldStars = vec2(disk * exp(-altitude / 1850.0), exp(-0.5 * dot(core, core)));
+    // These thin components are negligible several scale heights above the disk.
+    if (disk == 0.0 || altitude > 11000.0) return vec4(oldStars, 0.0, 0.0);
     float phase = atan(point.z, point.x + 0.001) - 1.65 * log(1.0 + radius / 3600.0);
     float crest = 0.5 + 0.5 * cos(4.0 * phase);
     float arm = 0.24 + 0.76 * crest * crest;
@@ -50,11 +55,10 @@ export const galacticMedium = /* glsl */ `
     float cloud = cloudDensity(point * vec3(0.0014, 0.0038, 0.0014));
     float fine = cloudDensity(point * vec3(0.0054, 0.011, 0.0054));
     float clump = smoothstep(0.2, 0.84, 0.76 * cloud + 0.24 * fine);
-    float young = disk * (arm + tracer * 1.8) * exp(-abs(point.y) / 700.0) * (0.35 + clump * 1.35);
+    float young = disk * (arm + tracer * 1.8) * exp(-altitude / 700.0) * (0.35 + clump * 1.35);
     float dust = disk * (arm + tracer * 0.48)
       * exp(-abs(point.y + 160.0 * (cloud - 0.5)) / 435.0) * (0.12 + 5.3 * clump * clump);
-    vec3 core = point / vec3(7200.0, 2850.0, 7200.0);
-    return vec4(disk * exp(-abs(point.y) / 1850.0), exp(-0.5 * dot(core, core)), young, dust);
+    return vec4(oldStars, young, dust);
   }
 
   vec3 attenuationToStar(vec3 observer, vec3 ray, float distance, int steps) {
@@ -71,13 +75,14 @@ export const galacticMedium = /* glsl */ `
     return exp(-dustExtinction * (dust * segment * inverseReferenceLength));
   }
 
-  vec3 galaxyRadiance(vec3 observer, vec3 ray) {
+  vec3 galaxyRadiance(vec3 observer, vec3 ray, int steps) {
     vec2 span = galaxyInterval(observer, ray, 850000.0);
-    float stepLength = (span.y - span.x) / 12.0;
+    float stepLength = (span.y - span.x) / float(steps);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (stepLength > 0.0) {
       for (int i = 0; i < 12; i++) {
+        if (i >= steps) break;
         vec3 point = observer + ray * (span.x + (float(i) + 0.5) * stepLength);
         vec4 density = galaxyDensity(point);
         vec3 opticalDepth = dustExtinction * (density.a * stepLength * inverseReferenceLength);

@@ -23,13 +23,12 @@ export const sampleBlackHoleSky = /* glsl */ `
   }
 `;
 
-export function createGalaxySky(
+export function createBlackHoleSky(
   renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
-  width = 2048,
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
-  const texture = new WebGLRenderTarget(width, width / 2, {
+  const texture = new WebGLRenderTarget(2048, 1024, {
     depthBuffer: false, wrapS: RepeatWrapping, ...(halfFloat ? { type: HalfFloatType } : {}),
   });
   const projectionToView = new Matrix4();
