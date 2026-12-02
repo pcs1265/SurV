@@ -65,7 +65,6 @@ h1, h2, h3, p { margin: 0; }
 }
 .flight-path > a { flex: none; }
 .flight-path-detail { display: flex; align-items: center; gap: inherit; min-width: 0; }
-.flight-path[data-flight="true"] .flight-path-detail { opacity: var(--local-hud-opacity, 0); }
 .flight-path [aria-current="page"] { color: var(--accent); font-weight: 700; }
 .flight-path .path-detail { margin-inline-start: 6px; white-space: nowrap; }
 @media (hover: hover) {
@@ -113,20 +112,17 @@ h1, h2, h3, p { margin: 0; }
 
 .app-main { position: relative; grid-area: main; min-width: 0; min-height: 0; background: var(--surface); }
 .app-scroll { position: relative; background: var(--surface); height: 100%; overflow: auto; overscroll-behavior: contain; }
-.observation { isolation: isolate; position: relative; display: flex; height: 100%; min-width: 0; }
-.observation[hidden], .galaxy-screen[hidden] { display: none; }
-:is(.observation, .galaxy-screen)[data-pending="true"] { position: absolute; inset: 0; visibility: hidden; }
-.app-main[data-flight="true"] :is(.observation, .galaxy-screen)[data-pending="true"] { visibility: visible; }
-.app-main[data-flight="true"] .observation :is(.viewer-heading, .viewer-footer) {
-  opacity: var(--local-hud-opacity, 0);
-}
-.app-main[data-flight="true"] .galaxy-screen :is(.galaxy-heading, .galaxy-footer, .galaxy-directory) {
-  opacity: calc(1 - var(--local-hud-opacity, 0));
-}
-.viewer {
-  position: relative; width: 100%; min-width: 0;
+.explorer {
+  position: relative; width: 100%; height: 100%; min-width: 0;
   display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
 }
+.explorer[hidden], .observation[hidden], .galaxy-screen[hidden] { display: none; }
+.explorer[data-pending="true"] { position: absolute; inset: 0; visibility: hidden; }
+.explorer > .scene-heading { grid-area: 1 / 1; }
+.explorer-stage { grid-area: 2 / 1; }
+.observation, .galaxy-screen { position: absolute; inset: 0; }
+.observation { display: grid; place-items: center; }
+:is(.observation, .galaxy-screen)[data-pending="true"] { visibility: hidden; }
 .scene-heading {
   position: relative; z-index: 2; min-width: 0;
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
@@ -138,7 +134,10 @@ h1, h2, h3, p { margin: 0; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 800;
   font-size: clamp(1.5rem, 3.8vw, 2.8rem); line-height: 1.13; letter-spacing: -.045em;
 }
-.scene-heading p { color: #b4c0d5; font-size: .875rem; margin-top: 4px; }
+.scene-heading p {
+  color: #b4c0d5; font-size: .875rem; margin-top: 4px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .hud-panel, .hud-button {
   background: var(--hud-surface); border: 1px solid var(--hud-line); border-radius: 12px;
   box-shadow: 0 10px 34px #02050e66;
@@ -150,7 +149,6 @@ h1, h2, h3, p { margin: 0; }
 }
 .flight-status:not(:empty) { background: var(--hud-surface); border: 1px solid var(--hud-line); border-radius: 8px; padding: 5px 10px; }
 .planet-code { color: var(--accent); font: 700 .8125rem/1.5 var(--mono); letter-spacing: .1em; }
-.viewer-kicker { min-height: 1.3rem; }
 .details-link {
   display: inline-grid; place-items: center; min-height: 44px;
   padding-inline: 14px; border: 1px solid var(--line); border-radius: 9px;
@@ -197,33 +195,13 @@ h1, h2, h3, p { margin: 0; }
   box-shadow: 0 0 26px #ffa65d66;
 }
 
-.viewer-footer { position: relative; min-width: 0; background: linear-gradient(transparent, #080c18bd); }
-.viewer-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px var(--hud-inset); }
 .controls { display: flex; justify-content: center; align-items: center; gap: 4px; flex: none; }
 .camera-controls {
   width: max-content; padding: 3px; background: var(--hud-surface); border: 1px solid var(--hud-line); border-radius: 11px;
 }
-.viewer-help { color: var(--muted); font-size: .8125rem; text-align: right; word-break: keep-all; }
-.body-dock {
-  display: flex; gap: 5px; overflow-x: auto; padding: 5px var(--hud-inset) calc(5px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--hud-line); background: #101827ee; scrollbar-width: thin;
-}
-.body-dock a {
-  display: flex; flex: none; align-items: center; gap: 7px; min-height: 44px; padding: 3px 9px;
-  border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: .875rem; white-space: nowrap;
-}
-.body-dock a[aria-current="page"] { border-color: #779256; background: #26332b; color: var(--accent); }
-.body-dock a:focus-visible { outline-offset: -3px; }
-.body-dock img, .body-dock .star-icon, .body-dock .generated-preview { width: 26px; height: 26px; }
-.viewer[data-black-hole="true"] { --observation-accent: #ffbf8d; }
-.viewer[data-black-hole="true"] .planet-code { color: var(--observation-accent); }
 .black-hole-fallback {
   display: block; width: min(100%, 760px); height: auto; max-height: 54dvh;
   object-fit: contain; border-radius: 10px;
-}
-.black-hole-dock {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 3px 16px;
-  min-height: 57px; padding: 6px var(--hud-inset) calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--hud-line); background: #101827ee;
 }
 .disk-presets { display: flex; gap: 4px; }
 .disk-presets button {
@@ -345,8 +323,7 @@ h1, h2, h3, p { margin: 0; }
 @media (hover: hover) {
   .controls button:hover:not(:disabled), .planet-card:hover,
   .star-link:hover, .details-link:hover, .fallback-list a:hover,
-  .fullscreen-button:hover, .galaxy-search-toggle:hover { border-color: var(--accent); }
-  .body-dock a:hover:not([aria-current]) { border-color: var(--line); background: var(--panel); color: var(--accent); }
+  .fullscreen-button:hover, .explorer-search-toggle:hover { border-color: var(--accent); }
 }
 
 @media (max-width: 760px) {
@@ -358,10 +335,7 @@ h1, h2, h3, p { margin: 0; }
   .detail-grid { grid-template-columns: 1fr; gap: 10px; }
 }
 
-.galaxy-screen { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; }
-.galaxy-heading { position: absolute; inset: 0 0 auto; pointer-events: none; }
-.galaxy-heading button { pointer-events: auto; display: flex; align-items: center; gap: 9px; font: inherit; font-size: .875rem; }
-.galaxy-field { grid-row: 1; }
+.explorer-search-toggle { display: flex; align-items: center; gap: 9px; font: inherit; font-size: .875rem; }
 .search-icon { position: relative; width: 16px; height: 16px; flex: none; }
 .search-icon::before {
   content: ''; position: absolute; inset: 0 auto auto 0; width: 11px; height: 11px;
@@ -370,12 +344,8 @@ h1, h2, h3, p { margin: 0; }
 .search-icon::after {
   content: ''; position: absolute; width: 6px; border-top: 1.5px solid; right: 0; bottom: 2px; rotate: 45deg;
 }
-.scale-flight-status {
-  z-index: 4; top: clamp(95px, 14vh, 130px);
-  opacity: var(--flight-status-opacity, 0);
-}
 .galaxy-field {
-  position: relative; overflow: hidden;
+  position: absolute; inset: 0; overflow: hidden;
   cursor: grab; touch-action: none; outline-offset: -3px;
 }
 .galaxy-field.dragging { cursor: grabbing; }
@@ -404,28 +374,39 @@ h1, h2, h3, p { margin: 0; }
 }
 .galaxy-marker span {
   position: absolute; inset: 50% auto auto 23px; transform: translateY(-50%);
-  padding: 2px 6px; border-radius: 5px; font-size: .8125rem; white-space: nowrap;
-  background: #0b101fdf; pointer-events: none;
+  padding: 2px 6px; border: 1px solid #6f82b64f; border-radius: 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;
+  background: #0e1427ed; pointer-events: none;
 }
 .galaxy-marker[data-label-left="true"] span { inset-inline: auto 23px; }
-.galaxy-footer {
-  z-index: 1; position: absolute; inset: auto var(--hud-inset) max(15px, env(safe-area-inset-bottom));
-  display: flex; justify-content: space-between; align-items: end; gap: 12px; pointer-events: none;
+.explorer-footer {
+  grid-area: 3 / 1; z-index: 1; display: grid;
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr); align-items: end; gap: 16px;
+  padding: 6px var(--hud-inset) max(12px, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, #080c18c9);
 }
-.galaxy-selection, .galaxy-tools .camera-controls { pointer-events: auto; }
-.galaxy-selection { width: min(330px, 100%); min-width: 0; padding: 12px; }
-.galaxy-selection-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.galaxy-selection-heading > div { min-width: 0; }
-.galaxy-selection h2 { font-size: 1.15rem; line-height: 1.25; overflow-wrap: anywhere; }
-.target-meta { display: flex; flex-wrap: wrap; gap: 1px 10px; margin-block: 7px; color: #b4c0d5; font-size: .8125rem; }
-.galaxy-tools {
-  display: grid; grid-template-columns: auto auto; justify-items: end; align-items: center; gap: 6px 12px;
-  color: #b4c0d5; text-shadow: 0 1px 4px #080b17;
+.explorer-target { min-width: 0; padding: 10px 12px; }
+.explorer-target-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.explorer-target-heading > div { min-width: 0; }
+.explorer-target-heading h2 {
+  font-size: 1.125rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.galaxy-tools .camera-controls { grid-column: 2; grid-row: 1; }
-.galaxy-tools p { grid-column: 1 / -1; font-size: .8125rem; text-align: end; word-break: keep-all; }
-.galaxy-scale { font-size: .8125rem; justify-self: start; }
+.explorer-target-heading img, .explorer-target-heading .generated-preview { width: 32px; height: 32px; flex: none; }
+.target-meta {
+  margin-block: 6px; color: #b4c0d5; font-size: .8125rem;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.explorer-tools { position: relative; display: grid; justify-items: end; align-items: center; gap: 6px; min-width: 0; }
+.explorer-camera-row { display: flex; align-items: center; justify-content: end; gap: 6px; min-width: 0; }
+.explorer-help {
+  width: 100%; color: #b4c0d5; text-shadow: 0 1px 4px #080b17;
+  font-size: .8125rem; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.galaxy-scale { margin-inline-end: 6px; color: #b4c0d5; font-size: .8125rem; white-space: nowrap; }
 .galaxy-scale span { display: block; height: 5px; border: 1px solid #a6bbd9; border-top: 0; margin-bottom: 3px; }
+.explorer-extra {
+  position: absolute; bottom: calc(100% + 8px); right: 0; display: grid; gap: 4px; min-width: max-content;
+  padding: 5px 8px; --observation-accent: #ffbf8d;
+}
 .system-star {
   width: 32px; height: 32px; flex: none; border-radius: 50%;
   background: radial-gradient(circle, var(--star-color) 12%, #c9a57446 30%, #1b2639 64%);
@@ -436,36 +417,41 @@ h1, h2, h3, p { margin: 0; }
     radial-gradient(circle, #05050b 20%, #ffa954 24%, #6f291f 28%, transparent 36%);
   box-shadow: none;
 }
-.galaxy-primary {
+.explorer-primary {
   display: grid; place-items: center; min-height: 44px; padding-inline: 8px;
   color: #16251a; background: var(--accent); border-radius: 8px; font-weight: 800; font-size: .9rem;
 }
-.galaxy-primary:focus-visible { outline-offset: 2px; }
-.galaxy-actions { display: grid; grid-template-columns: 1.15fr 1fr; gap: 6px; }
-.galaxy-directory:not([hidden]) {
-  position: absolute; z-index: 3; inset: clamp(66px, 11vh, 92px) var(--hud-inset) auto auto;
-  width: min(340px, calc(100% - 2 * var(--hud-inset))); max-height: 52%;
+.explorer-primary:focus-visible { outline-offset: 2px; }
+.explorer-actions { display: grid; grid-template-columns: 1.15fr 1fr; gap: 6px; }
+.explorer-directory:not([hidden]) {
+  position: relative; z-index: 3; grid-area: 2 / 1;
+  align-self: start; justify-self: end; margin-inline: var(--hud-inset);
+  width: min(340px, calc(100% - 2 * var(--hud-inset))); max-height: 100%;
   display: flex; flex-direction: column; padding: 10px; overflow: hidden;
 }
-.galaxy-directory input {
+.explorer-directory input {
   min-height: 42px; width: 100%; padding: 6px 10px; border: 1px solid var(--line);
   border-radius: 8px; color: inherit; background: #0b1220; font: inherit; font-size: .875rem;
 }
-.galaxy-directory input::placeholder { color: var(--muted); }
-.galaxy-directory > p { margin-top: 9px; font-size: .875rem; color: var(--muted); }
-.galaxy-results { min-height: 0; margin: 7px 0 0; padding: 0; list-style: none; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.galaxy-results button {
+.explorer-directory input::placeholder { color: var(--muted); }
+.explorer-directory > p { margin-top: 9px; font-size: .875rem; color: var(--muted); }
+.explorer-results { min-height: 0; margin: 7px 0 0; padding: 0; list-style: none; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.explorer-results :is(a, button) {
   display: flex; justify-content: space-between; align-items: center; gap: 7px; width: 100%; min-height: 42px;
   border: 0; border-radius: 6px; color: inherit; text-align: left; padding: 5px 8px; background: transparent; font-size: .875rem;
 }
-.system-architecture { display: block; color: var(--muted); font-size: .75rem; }
-.galaxy-results button small { color: var(--muted); font: .75rem var(--mono); }
-.galaxy-results button[aria-pressed="true"] { background: #202d39; }
-.galaxy-results button:focus-visible { outline-offset: -2px; }
+.explorer-results .target-entry-label { flex: 1; }
+.explorer-results :is(a, button) img, .explorer-results :is(a, button) .generated-preview, .explorer-results :is(a, button) .system-star {
+  width: 26px; height: 26px; flex: none;
+}
+.target-description { display: block; color: var(--muted); font-size: .75rem; }
+.explorer-results :is(a, button) small { color: var(--muted); font: .75rem var(--mono); }
+.explorer-results :is([aria-pressed="true"], [aria-current="page"]) { background: #202d39; }
+.explorer-results :is(a, button):focus-visible { outline-offset: -2px; }
 
 @media (hover: hover) {
-  .galaxy-primary:hover { background: #defbab; }
-  .galaxy-results button:hover { background: #202d39; }
+  .explorer-primary:hover { background: #defbab; }
+  .explorer-results :is(a, button):hover { background: #202d39; }
 }
 
 .planet-card--desert { --planet-glow: #654439; }
@@ -488,29 +474,24 @@ h1, h2, h3, p { margin: 0; }
 .card-visual .generated-preview { margin-top: 18px; }
 .generated-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
 
-@media (max-width: 760px) {
-  .galaxy-footer {
-    position: relative; inset: auto; grid-row: 2; flex-direction: column-reverse; align-items: stretch; gap: 5px;
-    padding: 0 var(--hud-inset) max(6px, env(safe-area-inset-bottom)); background: #080c18d9;
+@media (max-width: 680px) and (min-height: 430px) {
+  .explorer-footer {
+    grid-template-columns: minmax(0, 1fr); gap: 6px;
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
   }
-  .galaxy-tools { grid-template-columns: auto auto; padding-block: 2px; }
-  .galaxy-tools p { display: none; }
-  .galaxy-selection { width: 100%; padding: 8px; }
-  .galaxy-directory:not([hidden]) { max-height: 48%; }
+  .explorer-target { grid-row: 2; padding: 8px; }
+  .explorer-tools { grid-row: 1; }
+  .explorer-help { display: none; }
 }
 
-@media (max-height: 480px) and (min-width: 560px) and (max-width: 760px) {
-  .galaxy-footer {
-    position: absolute; inset: auto var(--hud-inset) 8px; flex-direction: row; align-items: end;
-    padding: 0; background: none;
-  }
-  .galaxy-selection { width: min(310px, 54%); }
+@media (max-width: 380px) {
+  .galaxy-scale { font-size: .75rem; }
 }
 
 @media (max-height: 530px) {
   .scene-heading { padding-block: 8px; }
   .scene-heading h1 { font-size: 1.4rem; }
-  .viewer-help { font-size: .75rem; }
+  .explorer-help { font-size: .75rem; }
 }
 
 .map-touch-help { display: none; }
@@ -519,11 +500,9 @@ h1, h2, h3, p { margin: 0; }
   .map-touch-help { display: inline; }
 }
 @media (max-width: 540px) {
-  .viewer-help, .galaxy-tools p { font-size: .75rem; }
   .controls { gap: 2px; }
   .black-hole-dossier { grid-template-columns: minmax(0, 1fr); }
   .black-hole-cover { height: auto; }
-  .black-hole-dock { gap: 2px 8px; }
   .disk-presets { gap: 1px; }
   .disk-presets button { padding: 0 6px; }
   .black-hole-readings { display: grid; gap: 3px; }
@@ -532,9 +511,7 @@ h1, h2, h3, p { margin: 0; }
 
 @media (prefers-reduced-motion: no-preference) {
   .catalog-header, .section-heading, .planet-list > li, .catalog > .star-link,
-  .dossier-header, .detail-panel,
-  .observation:not([hidden]) :is(.view-identity, .planet-fallback),
-  .galaxy-screen:not([hidden]) :is(.galaxy-heading > div, .galaxy-selection-heading) {
+  .dossier-header, .detail-panel, .planet-fallback {
     animation: content-enter var(--motion-enter) var(--ease-out) backwards;
   }
   .section-heading, .dossier-header { animation-delay: 24ms; }
@@ -546,8 +523,8 @@ h1, h2, h3, p { margin: 0; }
   .marker-label, .galaxy-marker span, .fullscreen-status { animation: label-enter var(--motion-feedback) ease-out; }
   .play-icon, .pause-icon { animation: icon-enter var(--motion-feedback) var(--ease-out); }
 
-  .flight-path a, .body-dock a, .details-link, .galaxy-primary, .galaxy-search-toggle,
-  .galaxy-results button, .galaxy-directory input, .planet-card, .star-link,
+  .flight-path a, .details-link, .explorer-primary, .explorer-search-toggle,
+  .explorer-results :is(a, button), .explorer-directory input, .planet-card, .star-link,
   .controls button, .icon-button, .marker-label {
     transition: color var(--motion-feedback) ease-out, background-color var(--motion-feedback) ease-out,
       border-color var(--motion-feedback) ease-out, opacity var(--motion-feedback) ease-out,
@@ -559,11 +536,10 @@ h1, h2, h3, p { margin: 0; }
   }
   .galaxy-marker:is([aria-pressed="true"], :hover)::after { scale: 1; }
   .galaxy-marker { transition: color var(--motion-feedback) ease-out; }
-  .body-dock { scroll-behavior: smooth; }
 
   .controls button:active:not(:disabled), .icon-button:active:not(:disabled),
-  .flight-path a:active, .body-dock a:active, .details-link:active, .galaxy-primary:active,
-  .galaxy-search-toggle:active, .planet-card:active, .star-link:active {
+  .flight-path a:active, .details-link:active, .explorer-primary:active,
+  .explorer-search-toggle:active, .planet-card:active, .star-link:active {
     scale: .975;
     transition-duration: 75ms;
   }
@@ -579,7 +555,7 @@ h1, h2, h3, p { margin: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .galaxy-directory:not([hidden]) {
+  .explorer-directory:not([hidden]) {
     animation: content-enter var(--motion-enter) var(--ease-out);
   }
 }

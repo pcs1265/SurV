@@ -1,18 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { PlanetViewport } from './PlanetViewport';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { PlanetViewport, type ViewportActions, type ViewportStatus } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
 import type { ObservationView } from './viewport-controls';
-import { clamp, planetPhysicalMetrics, type Planet } from './planets';
-import { orionSystem, type StarSystem } from './galaxy';
-import { GalaxyMap } from './GalaxyMap';
+import { planetPhysicalMetrics, type Planet } from './planets';
+import { distanceFromOrion, orionSystem, systems, type StarSystem } from './galaxy';
+import { GalaxyMap, spectralColor, type GalaxyCameraStatus, type GalaxyMapControls } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
 import { orbitalPeriodHours } from './stellar-system';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
-import { smoothStep } from './camera-motion';
-import { criticalImpact, diskInnerRadius, eventHorizonKm } from './black-hole';
+import { ExplorerHud, type TargetEntry, type TargetPanel } from './ExplorerHud';
+import { MapGestureHelp } from './MapGestureHelp';
+import { criticalImpact, diskInclinations, diskInnerRadius, eventHorizonKm } from './black-hole';
 
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 3 });
 
@@ -121,11 +122,77 @@ function CentralDetails({ system }: { system: StarSystem }) {
   );
 }
 
-function requestedView(route: Route): { route: Route; system: StarSystem; view: ObservationView } | null {
-  if (route.page === 'observe') return { route, system: route.system, view: { kind: 'planet', planet: route.planet } };
-  if (route.page === 'map') return { route, system: route.system, view: { kind: 'map' } };
-  if (route.page === 'observe-central') return { route, system: route.system, view: { kind: 'central' } };
+function requestedView(route: Route): { system: StarSystem; view: ObservationView } | null {
+  if (route.page === 'observe') return { system: route.system, view: { kind: 'planet', planet: route.planet } };
+  if (route.page === 'map') return { system: route.system, view: { kind: 'map' } };
+  if (route.page === 'observe-central') return { system: route.system, view: { kind: 'central' } };
   return null;
+}
+
+const systemEntries: TargetEntry[] = systems.map(system => ({
+  id: system.id, name: system.name, description: system.architecture, code: system.code,
+  keywords: system.blackHole ? `${system.blackHole.type} ${system.blackHole.catalogName}` : system.star.type,
+}));
+
+const diskPresets = [
+  { label: '정면', inclination: diskInclinations.faceOn },
+  { label: '사선', inclination: diskInclinations.oblique },
+  { label: '측면', inclination: diskInclinations.edgeOn },
+];
+
+function SystemIcon({ system }: { system: StarSystem }) {
+  return <span className={`system-star${system.blackHole ? ' black-hole-icon' : ''}`}
+    style={{ '--star-color': spectralColor(system) } as CSSProperties} aria-hidden="true" />;
+}
+
+function systemTargets(system: StarSystem): TargetEntry[] {
+  const central = system.blackHole ?? system.star;
+  return [
+    { id: central.id, name: central.name, description: central.type, href: centralHref(system, true), icon: <SystemIcon system={system} /> },
+    ...system.planets.map(planet => ({
+      id: planet.id, name: planet.name, description: planet.type, code: planet.code,
+      href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
+    })),
+  ];
+}
+
+function targetPanel(route: Route, system: StarSystem): TargetPanel {
+  const central = system.blackHole ?? system.star;
+  const directory = { href: systemHref(system), label: '행성 목록' };
+  const galaxy = { href: '#galaxy', label: '은하 지도' };
+  const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
+  const centralDetails = { href: centralHref(system), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
+  if (route.page === 'observe') {
+    const { planet } = route;
+    return {
+      name: planet.name, code: planet.code, metadata: planet.type, icon: <PlanetPreview planet={planet} />,
+      primary: map, secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
+    };
+  }
+  if (route.page === 'observe-central') {
+    return {
+      name: central.name, code: system.code, metadata: central.type, icon: <SystemIcon system={system} />,
+      primary: system.blackHole ? galaxy : map, secondary: centralDetails,
+    };
+  }
+  const distance = distanceFromOrion(system);
+  return {
+    name: system.name, code: system.code, icon: <SystemIcon system={system} />,
+    metadata: [
+      central.type,
+      system.blackHole ? null : `행성 ${system.planets.length}개`,
+      distance > 0 ? `오리온에서 ${number.format(Math.round(distance))} 광년` : null,
+    ].filter(Boolean).join(' · '),
+    primary: route.page === 'galaxy'
+      ? system.blackHole ? { href: centralHref(system, true), label: '블랙홀 관측' } : { ...map, label: '궤도 지도 열기' }
+      : galaxy,
+    secondary: system.blackHole ? centralDetails : directory,
+  };
+}
+
+function openSystemTarget(system: StarSystem, id: string) {
+  window.location.hash = id === (system.blackHole ?? system.star).id
+    ? centralHref(system, true) : systemHref(system, `planet/${id}`);
 }
 
 function Catalog({ system }: { system: StarSystem }) {
@@ -182,7 +249,12 @@ export function App() {
   const [unavailable, setUnavailable] = useState(false);
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
-  const flightPath = useRef<HTMLElement>(null);
+  const galaxyControls = useRef<GalaxyMapControls>(null);
+  const observationControls = useRef<ViewportActions>(null);
+  const [galaxyCamera, setGalaxyCamera] = useState<GalaxyCameraStatus>({ enabled: true, atMin: false, atMax: false });
+  const [localCamera, setLocalCamera] = useState<ViewportStatus>({
+    enabled: false, atMin: false, atMax: false, timeEnabled: false, playing: false, flying: false,
+  });
   const focusPage = useRef(false);
   const nextObservation = requestedView(requestedRoute);
   const openingGalaxy = requestedRoute.page === 'galaxy';
@@ -198,9 +270,14 @@ export function App() {
   const destination = openingGalaxy ? 'galaxy' : nextObservation?.system ?? null;
   const central = system.blackHole ?? system.star;
   const scrollPanel = useRef<HTMLDivElement>(null);
-  const pathRoute = travelling && inGalaxy ? observation?.route ?? route : route;
-  const pathSystem = pathRoute.page === 'galaxy' ? selectedSystem : pathRoute.system;
-  const pathCentral = pathSystem.blackHole ?? pathSystem.star;
+  const localEntries = useMemo(() => systemTargets(system), [system]);
+  const selectedTarget = inGalaxy ? selectedSystem.id
+    : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
+  const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
+    : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
+  const busy = travelling || (inGalaxy && waitingForObservation);
+  const timeLabel = system.blackHole ? (localCamera.playing ? '원반 일시정지' : '원반 재생')
+    : (localCamera.playing ? '시간 일시정지' : '시간 재생');
 
   useEffect(() => {
     const target = canvas.current!;
@@ -227,13 +304,6 @@ export function App() {
       if (signal.aborted) return;
       renderer = createSpaceRenderer(target, {
         onFlight: setTravelling,
-        onFlightProgress: progress => {
-          const localOpacity = smoothStep(clamp((progress - .27) / .48, 0, 1));
-          const statusOpacity = smoothStep(Math.min(1, Math.min(progress, 1 - progress) * 7));
-          main.current?.style.setProperty('--local-hud-opacity', String(localOpacity));
-          main.current?.style.setProperty('--flight-status-opacity', String(statusOpacity));
-          flightPath.current?.style.setProperty('--local-hud-opacity', String(localOpacity));
-        },
         onFlightMarker: marker => {
           const element = flightMarker.current;
           if (!element) return;
@@ -293,13 +363,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const sectionSelector = inGalaxy ? '.galaxy-screen' : viewing ? '.observation' : '.app-scroll';
+    const sectionSelector = inGalaxy || viewing ? '.explorer' : '.app-scroll';
     const heading = main.current?.querySelector<HTMLElement>(`${sectionSelector} [data-page-heading]`);
     if (heading) {
       const section = route.page === 'details' ? ' 행성 정보'
         : route.page === 'central' ? ` ${route.system.blackHole ? '블랙홀 정보' : '항성 정보'}`
-        : route.page === 'observe' || route.page === 'observe-central' ? ' 관측' : '';
-      document.title = `${heading.textContent}${section} · 성간 항로`;
+        : '';
+      const name = route.page === 'observe' ? route.planet.name + ' 관측'
+        : route.page === 'observe-central' ? (route.system.blackHole ?? route.system.star).name + ' 관측' : heading.textContent;
+      document.title = `${name}${section} · 성간 항로`;
     }
     if (!focusPage.current) return;
     focusPage.current = false;
@@ -311,27 +383,27 @@ export function App() {
     <>
       <header className="topbar">
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
-        <nav ref={flightPath} className="flight-path" data-flight={travelling} aria-label="탐색 경로">
+        <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
-          {pathRoute.page !== 'galaxy' && (
-            <span className="flight-path-detail" inert={inGalaxy}>
+          {!inGalaxy && (
+            <span className="flight-path-detail">
               <span aria-hidden="true">/</span>
-              <a href={pathSystem.blackHole ? centralHref(pathSystem) : systemHref(pathSystem, 'orbits')}
-                aria-current={pathRoute.page === 'map' || (pathSystem.blackHole && pathRoute.page === 'central') ? 'page' : undefined}>
-                {pathSystem.name}
+              <a href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
+                aria-current={route.page === 'map' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
+                {system.name}
               </a>
-              {pathRoute.page !== 'map' && !(pathSystem.blackHole && pathRoute.page === 'central') && (
+              {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a href={pathRoute.page === 'observe' || pathRoute.page === 'details' ? systemHref(pathSystem, `planet/${pathRoute.planet.id}`)
-                    : pathRoute.page === 'observe-central' ? centralHref(pathSystem, true)
-                    : pathRoute.page === 'central' ? centralHref(pathSystem) : systemHref(pathSystem)}
-                    aria-current={pathRoute.page === 'details' ? undefined : 'page'}>
-                    {pathRoute.page === 'observe' || pathRoute.page === 'details' ? pathRoute.planet.name
-                      : pathRoute.page === 'observe-central' ? (pathSystem.blackHole ? '관측' : pathCentral.name)
-                      : pathRoute.page === 'central' ? pathCentral.name : '행성 목록'}
+                  <a href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
+                    : route.page === 'observe-central' ? centralHref(system, true)
+                    : route.page === 'central' ? centralHref(system) : systemHref(system)}
+                    aria-current={route.page === 'details' ? undefined : 'page'}>
+                    {route.page === 'observe' || route.page === 'details' ? route.planet.name
+                      : route.page === 'observe-central' ? (system.blackHole ? '관측' : central.name)
+                      : route.page === 'central' ? central.name : '행성 목록'}
                   </a>
-                  {pathRoute.page === 'details' && <span className="path-detail" aria-current="page">정보</span>}
+                  {route.page === 'details' && <span className="path-detail" aria-current="page">정보</span>}
                 </>
               )}
             </span>
@@ -353,27 +425,61 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main" data-flight={travelling}>
+      <main ref={main} className="app-main">
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
-        <div className="flight-status scale-flight-status" role="status">{travelling ? '비행 중' : ''}</div>
-        <GalaxyMap active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
-          selected={selectedSystem} onSelect={setSelectedSystem}
-          renderer={renderer} frameReady={available} travelling={travelling} />
-        {observation && (
-          <div className="observation" hidden={!nextObservation && !viewing} data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
-            <PlanetViewport key={observation.system.id} system={observation.system} view={observation.view} canvas={canvas} active={Boolean(nextObservation)}
-              renderer={renderer} available={available} frameReady={presentedScene === observation.system}
-              unavailable={unavailable} travelling={travelling} onMountFailed={setFailedSystem}
-              onSelectBody={id => {
-                const { system } = observation;
-                window.location.hash = id === (system.blackHole ?? system.star).id
-                  ? centralHref(system, true) : systemHref(system, `planet/${id}`);
-              }} />
-          </div>
-        )}
+        <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
+          subtitle={inGalaxy ? `${systems.length}개 관측 대상` : system.name}
+          scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system)}
+          entries={inGalaxy ? systemEntries : localEntries} selectedId={selectedTarget}
+          onSelect={id => {
+            const selected = systems.find(entry => entry.id === id);
+            if (selected) galaxyControls.current?.selectSystem(selected);
+          }}
+          camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
+          onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
+          onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
+          help={inGalaxy || route.page === 'map' ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
+          timeControl={viewing && <div className="controls camera-controls">
+            <button type="button" aria-label={timeLabel} title={timeLabel} disabled={busy || !localCamera.timeEnabled}
+              onClick={() => observationControls.current?.togglePlaying()}>
+              <span key={String(localCamera.playing)} className={localCamera.playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
+            </button>
+          </div>}
+          extra={viewing && system.blackHole && (
+            <div className="explorer-extra hud-panel">
+              <div className="disk-presets" role="group" aria-label="강착원반 관측 각도">
+                {diskPresets.map(({ label, inclination }) => (
+                  <button type="button" key={inclination} disabled={busy || !localCamera.enabled}
+                    aria-pressed={localCamera.blackHolePose?.inclination === inclination}
+                    onClick={() => observationControls.current?.setDiskInclination(inclination)}>{label}</button>
+                ))}
+              </div>
+              {localCamera.blackHolePose && available && (
+                <dl className="black-hole-readings">
+                  <div><dt title="원반 정면에서 잰 각도">원반 경사각</dt><dd>{localCamera.blackHolePose.inclination}°</dd></div>
+                  <div><dt>중심까지</dt><dd>{number.format(Math.round(localCamera.blackHolePose.distanceKm))} km</dd></div>
+                </dl>
+              )}
+            </div>
+          )}>
+          <div className="flight-status" role="status">{travelling || (viewing && localCamera.flying) ? '비행 중' : ''}</div>
+          <GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
+            selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
+            renderer={renderer} frameReady={available} travelling={travelling} />
+          {observation && (
+            <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
+              data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
+              <PlanetViewport ref={observationControls} key={observation.system.id} system={observation.system} view={observation.view}
+                canvas={canvas} active={Boolean(nextObservation)} onCameraStatus={setLocalCamera}
+                renderer={renderer} available={available} frameReady={presentedScene === observation.system}
+                unavailable={unavailable} travelling={travelling} onMountFailed={setFailedSystem}
+                onSelectBody={id => openSystemTarget(observation.system, id)} />
+            </div>
+          )}
+        </ExplorerHud>
         {!inGalaxy && !viewing && (
           <div className="app-scroll" ref={scrollPanel}>
             {route.page === 'catalog' && <Catalog key={system.id} system={route.system} />}

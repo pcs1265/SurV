@@ -1,29 +1,35 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { distanceFromOrion, systems, type StarSystem } from './galaxy';
-import { centralHref, systemHref } from './navigation';
-import { MapGestureHelp } from './MapGestureHelp';
-import { CameraControls } from './CameraControls';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
+import { systems, type StarSystem } from './galaxy';
+import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
 import { orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor } from './map-motion';
-import { createGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
+import { createGalaxyFrame, fitGalaxyFrame, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
 import type { SpaceRenderer } from './space-renderer';
 import type { createGalaxyFallback } from './galaxy-fallback';
 
 const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const searchCatalog = systems.map(system => {
-  const central = system.blackHole ?? system.star;
-  const keywords = `${system.name} ${system.code} ${system.architecture} ${central.type} ${system.blackHole?.catalogName ?? ''}`.toLowerCase();
-  return { system, keywords };
-});
-function spectralColor(system: StarSystem) {
+export function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
   const temperature = system.star.temperatureK;
   return temperature < 4000 ? '#ffa28a' : temperature < 5200 ? '#ffd099' : temperature < 6100 ? '#fff1c9' : '#cbdcff';
 }
 
-export function GalaxyMap({ active, pending, selected, onSelect, renderer, frameReady, travelling }: {
+export interface GalaxyCameraStatus extends CameraStatus {
+  scale?: { width: number; label: string };
+}
+
+export interface GalaxyMapControls {
+  selectSystem: (system: StarSystem) => void;
+  zoom: (direction: -1 | 1) => void;
+  reset: () => void;
+}
+
+export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSelect, renderer, frameReady, travelling, onCameraStatus }: {
+  ref: Ref<GalaxyMapControls>;
+  viewportCanvas: RefObject<HTMLCanvasElement | null>;
+  onCameraStatus: (status: GalaxyCameraStatus) => void;
   active: boolean;
   pending: boolean;
   selected: StarSystem;
@@ -41,15 +47,6 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
   const [camera, setCamera] = useState(initialCamera);
   const [dragging, setDragging] = useState(false);
   const [bounds, setBounds] = useState({ width: 1, height: 1 });
-  const [query, setQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const selectionTitle = useRef<HTMLHeadingElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  const searchToggle = useRef<HTMLButtonElement>(null);
-  const search = query.trim().toLowerCase();
-  const orionDistance = distanceFromOrion(selected);
-  const matching = useMemo(() => searchCatalog.filter(({ keywords }) => keywords.includes(search)), [search]);
-
   function clearPointers(element: HTMLElement) {
     const activePointers = [...pointers.current.keys()];
     pointers.current.clear();
@@ -107,8 +104,16 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
 
   useLayoutEffect(() => {
     if (!active || width <= 1 || height <= 1) return;
-    renderer?.setGalaxy(galaxyFrame);
-  }, [active, galaxyFrame, height, renderer, width]);
+    const viewport = viewportCanvas.current?.getBoundingClientRect();
+    const stage = field.current?.getBoundingClientRect();
+    if (!renderer || !viewport?.width || !viewport.height || !stage) return;
+    const frame = fitGalaxyFrame(galaxyFrame, viewport.width, viewport.height);
+    renderer.setGalaxy({
+      ...frame,
+      center: [(stage.left - viewport.left + width / 2) / viewport.width,
+        (stage.top - viewport.top + height / 2) / viewport.height],
+    });
+  }, [active, galaxyFrame, height, renderer, viewportCanvas, width]);
 
   useLayoutEffect(() => {
     if (!active || travelling || !markerLayer.current) return;
@@ -220,48 +225,33 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
     }
   }
 
-  useEffect(() => {
-    if (!active || !searchOpen) return;
-    searchInput.current?.focus({ preventScroll: true });
-    function escape(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Escape' || field.current?.inert) return;
-      event.preventDefault();
-      setSearchOpen(false);
-      searchToggle.current?.focus();
-    }
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [active, searchOpen]);
-
-  function selectFromSearch(system: StarSystem) {
-    const point = project(system.position);
-    if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
-      setCamera(previous => ({ ...previous, pivot: system.position }));
-    }
-    onSelect(system);
-    setSearchOpen(false);
-    requestAnimationFrame(() => selectionTitle.current?.focus({ preventScroll: true }));
-  }
+  useImperativeHandle(ref, () => ({
+    selectSystem(system) {
+      const point = project(system.position);
+      if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
+        setCamera(previous => ({ ...previous, pivot: system.position }));
+      }
+      onSelect(system);
+    },
+    zoom: direction => zoom(1.2 ** direction),
+    reset: () => setCamera(initialCamera),
+  }));
 
   const maxScaleDistance = Math.min(90, width * .3) / scale;
   const scaleMagnitude = 10 ** Math.floor(Math.log10(maxScaleDistance));
   const scaleDistance = ([5, 2, 1].find(step => step * scaleMagnitude <= maxScaleDistance) ?? 1) * scaleMagnitude;
-  const central = selected.blackHole ?? selected.star;
+  useLayoutEffect(() => {
+    if (!active) return;
+    onCameraStatus({
+      enabled: true, atMin: camera.zoom <= mapMinZoom, atMax: camera.zoom >= mapMaxZoom,
+      scale: { width: scaleDistance * scale, label: `${number.format(scaleDistance)} 광년` },
+    });
+  }, [active, camera.zoom, onCameraStatus, scale, scaleDistance]);
+
   return (
-    <section className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending || travelling} aria-labelledby="galaxy-title">
-      <div className="galaxy-heading scene-heading">
-        <div>
-          <h1 id="galaxy-title" data-page-heading tabIndex={-1}>은하 지도</h1>
-          <p>{systems.length}개 관측 대상</p>
-        </div>
-        <button ref={searchToggle} className="details-link hud-button galaxy-search-toggle" type="button"
-          aria-controls="galaxy-directory" aria-expanded={searchOpen}
-          onClick={() => setSearchOpen(!searchOpen)}>
-          <span className="search-icon" aria-hidden="true" />{searchOpen ? '검색 닫기' : '대상 검색'}
-        </button>
-      </div>
+    <div className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending || travelling}>
       <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
-        inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="galaxy-help"
+        inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="explorer-help"
         onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
         onLostPointerCapture={event => {
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
@@ -271,58 +261,6 @@ export function GalaxyMap({ active, pending, selected, onSelect, renderer, frame
           {active && !travelling && markerButtons}
         </div>
       </div>
-      <div className="galaxy-footer">
-        <section className="galaxy-selection hud-panel" aria-labelledby="galaxy-selection-title">
-          <div className="galaxy-selection-heading" key={selected.id}>
-            <span className={`system-star${selected.blackHole ? ' black-hole-icon' : ''}`}
-              style={{ '--star-color': spectralColor(selected) } as CSSProperties} aria-hidden="true" />
-            <div>
-              <p className="planet-code">{selected.code}</p>
-              <h2 id="galaxy-selection-title" ref={selectionTitle} tabIndex={-1}>{selected.name}</h2>
-            </div>
-          </div>
-          <p className="target-meta">
-            <span>{central.type}</span>
-            {!selected.blackHole && <span>행성 {selected.planets.length}개</span>}
-            {orionDistance > 0 && <span title="오리온으로부터의 거리">오리온에서 {number.format(orionDistance)} 광년</span>}
-          </p>
-          <div className="galaxy-actions">
-            <a className="galaxy-primary" href={selected.blackHole ? centralHref(selected, true) : systemHref(selected, 'orbits')}>
-              {selected.blackHole ? '블랙홀 관측' : '궤도 지도 열기'}
-            </a>
-            <a className="details-link" href={selected.blackHole ? centralHref(selected) : systemHref(selected)}>
-              {selected.blackHole ? '블랙홀 정보' : '행성 목록'}
-            </a>
-          </div>
-        </section>
-        <div className="galaxy-tools">
-          <CameraControls label="은하 지도 조작" atMin={camera.zoom <= mapMinZoom} atMax={camera.zoom >= mapMaxZoom}
-            onZoom={direction => zoom(1.2 ** direction)} onReset={() => setCamera(initialCamera)} />
-          <div className="galaxy-scale" aria-hidden="true">
-            <span style={{ width: scaleDistance * scale }} />{number.format(scaleDistance)} 광년
-          </div>
-          <p id="galaxy-help"><MapGestureHelp /></p>
-        </div>
-      </div>
-      <section className="galaxy-directory hud-panel" id="galaxy-directory" aria-label="관측 대상 목록" hidden={!searchOpen}>
-        <input ref={searchInput} aria-label="관측 대상 검색" type="search" placeholder="이름, 코드, 유형 검색" value={query}
-          onChange={event => setQuery(event.currentTarget.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing || matching.length !== 1) return;
-            event.preventDefault();
-            selectFromSearch(matching[0].system);
-          }} />
-        {searchOpen && <ul className="galaxy-results">
-          {matching.map(({ system }) => (
-            <li key={system.id}>
-              <button type="button" aria-pressed={system === selected} onClick={() => selectFromSearch(system)}>
-                <span>{system.name}<span className="system-architecture">{system.architecture}</span></span><small>{system.code}</small>
-              </button>
-            </li>
-          ))}
-        </ul>}
-        {searchOpen && matching.length === 0 && <p role="status">일치하는 대상이 없습니다.</p>}
-      </section>
-    </section>
+    </div>
   );
 }
