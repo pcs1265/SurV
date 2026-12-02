@@ -44,6 +44,10 @@ export function orbitalPeriodHours(orbit: Orbit, massSolar = star.massSolar) {
 }
 
 export function planetPosition(orbit: Orbit, hours: number, massSolar = star.massSolar): Vec3 {
+  return positionAtAnomaly(orbit, eccentricAnomaly(orbit, hours, massSolar));
+}
+
+function eccentricAnomaly(orbit: Orbit, hours: number, massSolar: number) {
   const period = orbitalPeriodHours(orbit, massSolar);
   const mean = orbit.epochMeanAnomalyDegrees * radiansPerDegree + (hours % period) / period * 2 * Math.PI;
   const { eccentricity: e } = orbit;
@@ -51,7 +55,7 @@ export function planetPosition(orbit: Orbit, hours: number, massSolar = star.mas
   for (let step = 0; step < 8; step++) {
     eccentric -= (eccentric - e * Math.sin(eccentric) - mean) / (1 - e * Math.cos(eccentric));
   }
-  return positionAtAnomaly(orbit, eccentric);
+  return eccentric;
 }
 
 function positionAtAnomaly(orbit: Orbit, eccentric: number): Vec3 {
@@ -68,9 +72,23 @@ function positionAtAnomaly(orbit: Orbit, eccentric: number): Vec3 {
     acrossNode * Math.sin(tilt), -alongNode * Math.sin(node) - flat * Math.cos(node)];
 }
 
-export function orbitPath(orbit: Orbit, samples: number): Vec3[] {
-  return Array.from({ length: samples }, (_, index) =>
-    positionAtAnomaly(orbit, 2 * Math.PI * index / samples));
+export function orbitPath(orbit: Orbit, hours: number, massSolar: number): Vec3[] {
+  const anomaly = eccentricAnomaly(orbit, hours, massSolar);
+  const [x, y, z] = positionAtAnomaly(orbit, anomaly);
+  const segments = 160;
+  const turn = 2 * Math.PI;
+  const step = turn / segments;
+  const subdivisions = 32;
+  const points: Vec3[] = [[0, 0, 0]];
+  function addPoint(offset: number) {
+    const [px, py, pz] = positionAtAnomaly(orbit, anomaly + offset);
+    points.push([px - x, py - y, pz - z]);
+  }
+  // Refine the two segments next to the planet, where the map allows close-ups.
+  for (let i = 1; i < subdivisions; i++) addPoint(i * step / subdivisions);
+  for (let i = 1; i < segments; i++) addPoint(i * step);
+  for (let i = subdivisions - 1; i > 0; i--) addPoint(turn - i * step / subdivisions);
+  return points;
 }
 function stellarColor(temperature: number): Vec3 {
   const color = rgbWavelengths.map(wavelength => {

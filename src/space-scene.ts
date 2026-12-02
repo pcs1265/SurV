@@ -66,7 +66,8 @@ export interface SpaceScene {
   planets: readonly ScenePlanet[];
   light?: SceneLight;
   blackHole?: SceneBlackHole;
-  orbits?: readonly { planetId: string; points: readonly Vec3[] }[];
+  // Orbit points are relative to the planet's center at the requested time.
+  orbits?: readonly { planetId: string; pointsAt: (hours: number) => readonly Vec3[] }[];
 }
 
 export interface SceneBlackHole {

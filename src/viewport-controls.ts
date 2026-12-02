@@ -183,7 +183,9 @@ export function mountViewport(
     })),
     light: 'irradiance' in centralScene ? centralScene : undefined,
     blackHole: compactObject,
-    orbits: catalog.map(planet => ({ planetId: planet.id, points: orbitPath(planet.orbit, 160) })),
+    orbits: catalog.map(planet => ({
+      planetId: planet.id, pointsAt: hours => orbitPath(planet.orbit, hours, centerBody.massSolar),
+    })),
   });
 
   function resize() {

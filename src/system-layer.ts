@@ -265,11 +265,16 @@ export function createSystemLayer(
   orbitMaterial.color.multiplyScalar(radianceScale.value);
   selectedOrbitMaterial.color.setHex(0xcafa89).multiplyScalar(radianceScale.value);
   selectedOrbitMaterial.opacity = .75;
-  const orbits = new Map<string, LineLoop<BufferGeometry, LineBasicMaterial>>();
+  const orbits = new Map<string, {
+    line: LineLoop<BufferGeometry, LineBasicMaterial>;
+    pointsAt: (hours: number) => readonly Vec3[];
+  }>();
+  let orbitHours = NaN;
   function clearOrbits() {
-    for (const line of orbits.values()) line.geometry.dispose();
+    for (const { line } of orbits.values()) line.geometry.dispose();
     orbitGroup.clear();
     orbits.clear();
+    orbitHours = NaN;
   }
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
@@ -419,11 +424,10 @@ export function createSystemLayer(
       blackHoleModel = world.blackHole;
       clearOrbits();
       orbitGroup.visible = false;
-      for (const { planetId, points } of world.orbits ?? []) {
-        const geometry = new BufferGeometry().setFromPoints(points.map(point => new Vector3(...point)));
-        const line = new LineLoop(geometry, orbitMaterial);
+      for (const { planetId, pointsAt } of world.orbits ?? []) {
+        const line = new LineLoop(new BufferGeometry(), orbitMaterial);
         orbitGroup.add(line);
-        orbits.set(planetId, line);
+        orbits.set(planetId, { line, pointsAt });
       }
       bodyTextures.clear();
       const inUse = new Set<string>();
@@ -471,7 +475,7 @@ export function createSystemLayer(
       if (!orbitGroup.visible) return;
       orbitMaterial.opacity = .55 * opacity;
       selectedOrbitMaterial.opacity = .75 * opacity;
-      for (const [planetId, line] of orbits) {
+      for (const [planetId, { line }] of orbits) {
         line.material = planetId === selectedId ? selectedOrbitMaterial : orbitMaterial;
       }
     },
@@ -501,6 +505,18 @@ export function createSystemLayer(
       quality = 1,
     ) {
       const camera = prepareCamera(view);
+      if (orbitGroup.visible && orbitHours !== elapsedHours) {
+        for (const [planetId, { line, pointsAt }] of orbits) {
+          const body = bodies.get(planetId);
+          if (!body) continue;
+          // Keep the planet's vertex at the origin so GPU rounding cannot move
+          // the orbit away from the globe in a close-up far from the star.
+          line.position.copy(body.group.position);
+          line.geometry.setFromPoints(pointsAt(elapsedHours).map(point => new Vector3(...point)));
+          line.geometry.computeBoundingSphere();
+        }
+        orbitHours = elapsedHours;
+      }
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const frameLight = light;
       const perspective = view.projection === 'perspective';
