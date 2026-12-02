@@ -1,7 +1,7 @@
 import { Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, type Texture, type WebGLRenderer } from 'three';
 import { sampleBlackHoleSky, type createBlackHoleSky } from './black-hole-sky';
 import { criticalImpact, diskInnerRadius } from './black-hole';
-import { createBlackHoleTraces, traceAngleLimit, traceSamples, traceWidth } from './black-hole-traces';
+import { createBlackHoleTraces, traceWidth } from './black-hole-traces';
 import type { SceneBlackHole } from './space-scene';
 
 export function createBlackHoleRenderer(
@@ -16,9 +16,8 @@ export function createBlackHoleRenderer(
     diskOuterRadius: { value: 11 },
     perspective: { value: true },
     diskPhase: { value: 0 },
-    stepScale: { value: 1 },
-    rayTraces: { value: null as Texture | null },
-    useRayTraces: { value: false },
+    skyTraces: { value: null as Texture | null },
+    useSkyTraces: { value: false },
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
     radianceScale,
@@ -45,9 +44,8 @@ export function createBlackHoleRenderer(
       uniform float diskOuterRadius;
       uniform bool perspective;
       uniform float diskPhase;
-      uniform float stepScale;
-      uniform sampler2D rayTraces;
-      uniform bool useRayTraces;
+      uniform sampler2D skyTraces;
+      uniform bool useSkyTraces;
       uniform mat3 viewToSky;
       uniform float radianceScale;
       varying vec3 pixelInView;
@@ -87,35 +85,9 @@ export function createBlackHoleRenderer(
           * smoothstep(innerRadius, innerRadius + 0.24, radius));
       }
 
-      vec3 cachedLight(vec3 radial, vec3 tangent, float impact, float crossing, vec3 weakExit, float weakWeight) {
-        const float rows = ${traceSamples + 1}.0;
-        const float columns = ${traceWidth}.0;
-        const float angleLimit = ${traceAngleLimit}.0;
-        float column = (0.5 + (columns - 1.0) * impact / (diskOuterRadius + 8.0)) / columns;
-        float outerU = 1.0 / diskOuterRadius;
-        const float innerU = 1.0 / innerRadius;
-        vec4 emission = vec4(0.0);
-        for (int layer = 0; layer < 3; layer++) {
-          if (crossing > angleLimit || emission.a >= 0.999) break;
-          float row = (0.5 + (rows - 2.0) * crossing / angleLimit) / rows;
-          vec2 trace = texture2D(rayTraces, vec2(column, row)).rg;
-          if (trace.x > outerU && trace.x < innerU) {
-            float cosine = cos(crossing), sine = sin(crossing);
-            vec3 hit = radial * cosine + tangent * sine;
-            vec3 along = -radial * sine + tangent * cosine;
-            vec3 direction = normalize(along * trace.x * sqrt(1.0 - trace.x) - hit * trace.y);
-            vec4 disk = diskColor(hit, 1.0 / trace.x, direction);
-            emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
-          }
-          crossing += pi;
-        }
-        vec3 background = shadow;
-        float exitAngle = texture2D(rayTraces, vec2(column, (rows - 0.5) / rows)).r;
-        if (exitAngle >= 0.0 && emission.a < 0.999) {
-          vec3 escaped = radial * cos(exitAngle) + tangent * sin(exitAngle);
-          background = skyLight(viewToSky * normalize(mix(escaped, weakExit, weakWeight)));
-        }
-        return emission.rgb + (1.0 - emission.a) * background;
+      vec3 escapedLight(vec3 radial, vec3 tangent, float exitAngle, vec3 weakExit, float weakWeight) {
+        vec3 escaped = radial * cos(exitAngle) + tangent * sin(exitAngle);
+        return skyLight(viewToSky * normalize(mix(escaped, weakExit, weakWeight)));
       }
 
       void main() {
@@ -127,7 +99,8 @@ export function createBlackHoleRenderer(
         vec3 tangent = ray - radial * radialSpeed;
         float angularSpeed = length(tangent);
         if (angularSpeed < 0.00001) {
-          gl_FragColor = vec4(shadow * radianceScale, 0.0);
+          vec3 light = radialSpeed > 0.0 ? skyLight(viewToSky * ray) : shadow;
+          gl_FragColor = vec4(light * radianceScale, 0.0);
           return;
         }
         tangent /= angularSpeed;
@@ -147,35 +120,49 @@ export function createBlackHoleRenderer(
             return;
           }
         }
-        float velocity = -radialSpeed * u * sqrt(max(0.0, 1.0 - u)) / angularSpeed;
+        // The conserved impact parameter puts a lower bound on the closest approach.
+        // Cache only rays that cannot reach the disk, keeping its images independent of quality.
+        float diskImpact = diskOuterRadius * inversesqrt(1.0 - 1.0 / diskOuterRadius);
+        if (useSkyTraces && radialSpeed < 0.0 && impact >= diskImpact) {
+          const float columns = ${traceWidth}.0;
+          float fraction = (impact - diskImpact) / (diskOuterRadius + 8.0 - diskImpact);
+          float column = (0.5 + (columns - 1.0) * fraction) / columns;
+          float exitAngle = texture2D(skyTraces, vec2(column, 0.5)).r;
+          if (exitAngle >= 0.0) {
+            gl_FragColor = vec4(escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight) * radianceScale, 0.0);
+            return;
+          }
+        }
+        float velocity = -radialSpeed / impact;
 
         // The ray crosses the disk plane at intervals of pi in its orbital plane.
         vec2 plane = vec2(dot(tangent, diskNormal), -dot(radial, diskNormal));
         float crossing = dot(plane, plane) < 1.0e-10 ? 20.0 : mod(atan(plane.y, plane.x), pi);
-        // Interpolation is poorly conditioned on the photon ring, so those rays are still traced directly.
-        if (useRayTraces && radialSpeed < 0.0 && impact > 0.1 && abs(impact - criticalImpact) > 0.32) {
-          gl_FragColor = vec4(cachedLight(radial, tangent, impact, crossing, weakExit, weakFieldWeight) * radianceScale, 0.0);
-          return;
-        }
         vec4 emission = vec4(0.0);
         vec3 background = shadow;
         float angle = 0.0;
         // Use smaller steps around the unstable photon orbit to resolve the far side of the disk.
         float ringDistance = smoothstep(0.15, 2.1, abs(impact - criticalImpact));
-        float stepSize = mix(0.024, 0.071 * stepScale, ringDistance);
+        float stepSize = mix(0.024, 0.071, ringDistance);
         float outerU = 1.0 / diskOuterRadius;
         const float innerU = 1.0 / innerRadius;
         for (int step = 0; step < 328; step++) {
-          // Velocity Verlet integration keeps the turning point continuous.
-          float halfVelocity = velocity + 0.5 * stepSize * radialAcceleration(u);
-          float nextU = u + stepSize * halfVelocity;
+          // Fourth-order Runge–Kutta–Nyström keeps the turning point continuous.
+          float stepSquared = stepSize * stepSize;
+          float startForce = radialAcceleration(u);
+          float middleForce = radialAcceleration(u + 0.5 * stepSize * velocity + 0.125 * stepSquared * startForce);
+          float endForce = radialAcceleration(u + stepSize * velocity + 0.5 * stepSquared * middleForce);
+          float nextU = u + stepSize * velocity + stepSquared * (startForce + 2.0 * middleForce) / 6.0;
+          float nextVelocity = velocity + stepSize * (startForce + 4.0 * middleForce + endForce) / 6.0;
           if (angle <= crossing && crossing < angle + stepSize) {
-            float diskU = mix(u, nextU, (crossing - angle) / stepSize);
+            float fraction = (crossing - angle) / stepSize;
+            float diskU = mix(u, nextU, fraction)
+              - fraction * (1.0 - fraction) * 0.5 * stepSquared * middleForce;
             if (diskU > outerU && diskU < innerU) {
               float cosCrossing = cos(crossing), sinCrossing = sin(crossing);
               vec3 hit = radial * cosCrossing + tangent * sinCrossing;
               vec3 along = -radial * sinCrossing + tangent * cosCrossing;
-              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * halfVelocity);
+              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * mix(velocity, nextVelocity, fraction));
               vec4 disk = diskColor(hit, 1.0 / diskU, direction);
               emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
               if (emission.a >= 0.999) break;
@@ -184,15 +171,14 @@ export function createBlackHoleRenderer(
           }
           if (nextU >= 1.0) break;
           // A subcritical ray moving inward past the last emitting radius can only hit the horizon.
-          if (impact < criticalImpact && nextU >= innerU && halfVelocity > 0.0) break;
+          if (impact < criticalImpact && nextU >= innerU && nextVelocity > 0.0) break;
           if (nextU <= 0.0) {
             float exitAngle = angle + stepSize * u / (u - nextU);
-            vec3 escaped = radial * cos(exitAngle) + tangent * sin(exitAngle);
-            background = skyLight(viewToSky * normalize(mix(escaped, weakExit, weakFieldWeight)));
+            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
             break;
           }
           angle += stepSize;
-          velocity = halfVelocity + 0.5 * stepSize * radialAcceleration(nextU);
+          velocity = nextVelocity;
           u = nextU;
         }
         gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
@@ -233,14 +219,16 @@ export function createBlackHoleRenderer(
       uniforms.diskOuterRadius.value = diskOuterRadius;
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
       uniforms.diskPhase.value = elapsedHours * 0.85;
-      uniforms.stepScale.value = 1.0 + 1.2 * (1.0 - quality);
-      uniforms.useRayTraces.value = false;
-      if (quality < 1 && camera instanceof PerspectiveCamera && distance > 8 * horizonRadius) {
+      uniforms.useSkyTraces.value = false;
+      const observerRadius = distance / horizonRadius;
+      const outerImpact = diskOuterRadius + 8;
+      if (quality < 1 && camera instanceof PerspectiveCamera && observerRadius > outerImpact) {
         traces ??= createBlackHoleTraces(renderer);
         if (traces) {
-          traces.update(distance / horizonRadius, diskOuterRadius + 8);
-          uniforms.rayTraces.value = traces.texture;
-          uniforms.useRayTraces.value = true;
+          const firstImpact = diskOuterRadius / Math.sqrt(1 - 1 / diskOuterRadius);
+          traces.update(observerRadius, firstImpact, outerImpact);
+          uniforms.skyTraces.value = traces.texture;
+          uniforms.useSkyTraces.value = true;
         }
       }
       return coversBackground;

@@ -1,58 +1,54 @@
-import { DataTexture, FloatType, LinearFilter, WebGLRenderer } from 'three';
-import { criticalImpact } from './black-hole';
+import { DataTexture, FloatType, LinearFilter, RedFormat, WebGLRenderer } from 'three';
 
 export const traceWidth = 192;
-export const traceSamples = 160;
-export const traceAngleLimit = 8;
-const angleInterval = traceAngleLimit / (traceSamples - 1);
+const step = .071;
+
+function radialAcceleration(u: number) {
+  return 1.5 * u * u - u;
+}
+
+function traceExit(startU: number, impact: number) {
+  const angularSpeed = impact * startU * Math.sqrt(1 - startU);
+  // This impact parameter has no inward ray from the observer.
+  if (angularSpeed > 1) return -1;
+
+  let u = startU;
+  let velocity = Math.sqrt(1 - angularSpeed * angularSpeed) / impact;
+  // Match the shader's integration for rays outside the disk.
+  const stepSquared = step * step;
+  for (let index = 0; index < 328; index++) {
+    const startForce = radialAcceleration(u);
+    const middleForce = radialAcceleration(u + .5 * step * velocity + .125 * stepSquared * startForce);
+    const endForce = radialAcceleration(u + step * velocity + .5 * stepSquared * middleForce);
+    const nextU = u + step * velocity + stepSquared * (startForce + 2 * middleForce) / 6;
+    if (nextU <= 0) return step * (index + u / (u - nextU));
+    if (nextU >= 1) break;
+    velocity += step * (startForce + 4 * middleForce + endForce) / 6;
+    u = nextU;
+  }
+  return -1;
+}
 
 export function createBlackHoleTraces(renderer: WebGLRenderer) {
   if (!renderer.extensions.has('OES_texture_float_linear')) return;
-  const data = new Float32Array(traceWidth * (traceSamples + 1) * 4);
-  const texture = new DataTexture(data, traceWidth, traceSamples + 1, undefined, FloatType);
+  const data = new Float32Array(traceWidth);
+  const texture = new DataTexture(data, traceWidth, 1, RedFormat, FloatType);
   texture.minFilter = texture.magFilter = LinearFilter;
-  let lastDistance = 0, lastImpact = 0;
+  let lastDistance = 0;
+  let lastOuterImpact = 0;
 
   return {
     texture,
-    update(distance: number, maxImpact: number) {
-      if (Math.abs(distance - lastDistance) <= 1e-6 * distance && maxImpact === lastImpact) return;
+    update(distance: number, firstImpact: number, outerImpact: number) {
+      if (Math.abs(distance - lastDistance) <= 1e-6 * distance && outerImpact === lastOuterImpact) return;
       const startU = 1 / distance;
-      const gravity = Math.sqrt(1 - startU);
       for (let column = 0; column < traceWidth; column++) {
-        const impact = Math.max(.001, column * maxImpact / (traceWidth - 1));
-        const angularSpeed = Math.min(1, impact * gravity / distance);
-        let velocity = Math.sqrt(1 - angularSpeed * angularSpeed) * startU * gravity / angularSpeed;
-        let u = startU, angle = 0, exitAngle = -1;
-        const ring = Math.max(0, Math.min(1, (Math.abs(impact - criticalImpact) - .15) / 1.95));
-        const step = .024 + (.071 - .024) * ring * ring * (3 - 2 * ring);
-        let row = 0;
-        while (row < traceSamples && u > 0 && u < 1) {
-          const halfVelocity = velocity + .5 * step * (1.5 * u * u - u);
-          const nextU = u + step * halfVelocity;
-          const nextVelocity = halfVelocity + .5 * step * (1.5 * nextU * nextU - nextU);
-          const end = angle + step;
-          while (row < traceSamples && row * angleInterval <= end) {
-            const fraction = (row * angleInterval - angle) / step;
-            const offset = (row++ * traceWidth + column) * 4;
-            data[offset] = u + (nextU - u) * fraction;
-            data[offset + 1] = velocity + (nextVelocity - velocity) * fraction;
-          }
-          if (nextU <= 0) exitAngle = angle + step * u / (u - nextU);
-          angle = end;
-          u = nextU;
-          velocity = nextVelocity;
-        }
-        while (row < traceSamples) {
-          const offset = (row++ * traceWidth + column) * 4;
-          data[offset] = u >= 1 ? 1 : 0;
-          data[offset + 1] = 0;
-        }
-        data[(traceSamples * traceWidth + column) * 4] = exitAngle;
+        const impact = firstImpact + column * (outerImpact - firstImpact) / (traceWidth - 1);
+        data[column] = traceExit(startU, impact);
       }
       texture.needsUpdate = true;
       lastDistance = distance;
-      lastImpact = maxImpact;
+      lastOuterImpact = outerImpact;
     },
     dispose() { texture.dispose(); },
   };
