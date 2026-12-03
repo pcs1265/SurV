@@ -103,7 +103,7 @@ const optics = /* glsl */ `
     float mu = clamp(alongSun / radius, -1.0, 1.0);
     float minimum = minimumLookupRadius();
     vec2 uv = vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp((radius - minimum) / (atmosphereRadius - minimum), 0.0, 1.0)));
-    return texture2D(solarTransmissionTable, (0.5 + uv * (solarTableSize - 1.0)) / solarTableSize).rgb;
+    return textureLod(solarTransmissionTable, (0.5 + uv * (solarTableSize - 1.0)) / solarTableSize, 0.0).rgb;
   }
 
   struct AtmosphereSample {
@@ -112,6 +112,8 @@ const optics = /* glsl */ `
   };
 
   #if ATMOSPHERE_LAYERS > 0
+    const float auroraLatitudeCutoff = 16.0;
+
     float cloudNoise(vec3 p) {
       vec3 cell = floor(p);
       vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
@@ -125,7 +127,8 @@ const optics = /* glsl */ `
       vec2 uv = terrainUv(direction);
       uv.x += 0.5 / weatherGrid.x;
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
-      vec2 weather = texture2D(weatherMap, uv).rg;
+      // The atlas has no mipmaps and is sampled inside divergent ray loops.
+      vec2 weather = textureLod(weatherMap, uv, 0.0).rg;
       if (weather.r > 0.0) {
         float drift = atmosphereMotion.x * 6.2831853;
         vec3 parcel = direction;
@@ -152,6 +155,21 @@ const optics = /* glsl */ `
       return exp(-lateral * lateral) * width / filteredWidth;
     }
 
+    bool mayCrossAurora(ViewRay ray, float front, float back, vec4 parameters) {
+      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
+      vec2 start = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
+      vec2 span = (viewToMagnetic * ray.towardCamera).xz * (front - back);
+      float spanSquared = dot(span, span);
+      float t = spanSquared > 0.0 ? clamp(-dot(start, span) / spanSquared, 0.0, 1.0) : 0.0;
+      vec2 nearest = start + span * t;
+      // Bound the dipole footprint cosine using the minimum distance to the
+      // magnetic axis and the maximum radius anywhere along the segment.
+      float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
+      float minFootCosSquared = parameters.x * dot(nearest, nearest) / (maxRadius * maxRadius * maxRadius);
+      float bandEdge = cos(radians(max(0.0, parameters.y - auroraLatitudeCutoff)));
+      return minFootCosSquared <= bandEdge * bandEdge + 1e-5;
+    }
+
     vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
       if (weatherDetail <= 0.0) return vec3(0.0);
       vec4 parameters = layerParameters[layer];
@@ -160,7 +178,7 @@ const optics = /* glsl */ `
       float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
       float footCos = sqrt(parameters.x / radius * horizontal);
       float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
-      if (abs(latitudeOffset) > 16.0) return vec3(0.0);
+      if (abs(latitudeOffset) > auroraLatitudeCutoff) return vec3(0.0);
       float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
       float latitudeStep = degrees(footCos / sqrt(1.0 - footCos * footCos)) *
         (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
@@ -177,10 +195,10 @@ const optics = /* glsl */ `
       vec3 column = vec3(0.0);
       for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
         vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
-        vec4 arc = texture2D(weatherMap, sampleUv);
+        vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         if (abs(offset) > 3.2) continue;
-        float nextCenter = texture2D(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0)).r;
+        float nextCenter = textureLod(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0), 0.0).r;
         float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
         float width = (hydrogen ? .23 : .15) + .12 * arc.b;
         float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
@@ -226,13 +244,17 @@ const optics = /* glsl */ `
     float viewSteps = ceil(18.0 * (front - back) / totalLength);
     bool inLayer = false;
     #if ATMOSPHERE_LAYERS > 0
-      float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
-      for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
-        vec4 parameters = layerParameters[layer];
-        if (midRadius > parameters.x && midRadius < parameters.x + parameters.w) {
-          inLayer = true;
-          float samples = parameters.y < 0.0 ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
-          viewSteps = max(samples, viewSteps);
+      if (weatherDetail > 0.0) {
+        float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
+        for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
+          vec4 parameters = layerParameters[layer];
+          if (midRadius <= parameters.x || midRadius >= parameters.x + parameters.w) continue;
+          bool cloud = parameters.y < 0.0;
+          if (cloud || mayCrossAurora(ray, front, back, parameters)) {
+            inLayer = true;
+            float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
+            viewSteps = max(samples, viewSteps);
+          }
         }
       }
     #endif
@@ -313,7 +335,7 @@ const optics = /* glsl */ `
       }
       if (illuminated && deckDepth > 0.0002) {
         vec2 uv = cloudUv(normalize(viewToBody * point), atmosphereMotion.x, atmosphereMotion.y);
-        vec3 color = sRGBTransferEOTF(texture2D(terrain, uv)).rgb;
+        vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
         float coverage = 1.0 - exp(-deckDepth);
         result.light += result.transmission * exp(-gasExtinction * 0.5) * coverage * color * (0.012 + deckIllumination);
       }

@@ -254,7 +254,8 @@ function createPlanetMesh(
       optics.weatherDetail.value = optics.weatherMap.value ? weatherDetail : 0;
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
-      optics.viewToBody.value.setFromMatrix4(transform);
+      // Shader ray lengths are already expressed in planet radii.
+      optics.viewToBody.value.setFromMatrix4(transform).multiplyScalar(group.scale.x);
     },
     dispose() {
       weather?.dispose();
