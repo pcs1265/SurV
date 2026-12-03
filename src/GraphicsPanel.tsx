@@ -87,6 +87,8 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
   const interval = snapshot?.interval;
   const idle = age !== undefined && age > Math.max(1250, Math.min(5000, (interval ?? 0) * 2.5));
   const fps = idle ? '대기' : interval && interval > 0 ? `${(1000 / interval).toFixed(1)} FPS` : '—';
+  const cadence = idle ? undefined : snapshot?.cadence;
+  const count = (value?: number) => value?.toLocaleString('ko-KR') ?? '—';
   const completion = snapshot?.completion;
   const completionFps = completion && !completion.available ? '측정 미지원'
     : completion?.fps === undefined ? '—' : `${completion.fps.toFixed(1)} FPS`;
@@ -96,6 +98,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
   const gpuTotal = snapshot && !snapshot.gpu.supported ? '측정 미지원' : milliseconds(gpu?.total);
   const rows = [
     ['프레임 제출', fps],
+    ['프레임 간격 P95', milliseconds(cadence?.p95)],
     ['GPU 완료 감지', completionFps],
     ['완료 대기 / 지연', `${pending} / ${milliseconds(completion?.latency)}`],
     ['CPU 장면 / HDR', `${milliseconds(snapshot?.cpuScene)} / ${milliseconds(snapshot?.cpuPost)}`],
@@ -106,13 +109,21 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['광선 품질 / MSAA', snapshot
       ? `${snapshot.atmosphereDetail === undefined ? '—' : Math.round(snapshot.atmosphereDetail * 100) + '%'} / ${snapshot.samples ? snapshot.samples + '×' : '끔'}` : '—'],
   ];
+  const detailRows = [
+    ['프레임 간격 평균 / 최대', `${milliseconds(cadence?.average)} / ${milliseconds(cadence?.peak)}`],
+    ['최근 2초 간격 표본', count(cadence?.count)],
+    ['렌더링 요청 대기', milliseconds(snapshot?.dispatchDelay)],
+    ['드로 콜 장면 / HDR', `${count(snapshot?.sceneDrawCalls)} / ${count(snapshot?.postDrawCalls)}`],
+    ['삼각형 / 점', `${count(snapshot?.triangles)} / ${count(snapshot?.points)}`],
+    ['텍스처 / 지오메트리', `${count(snapshot?.textures)} / ${count(snapshot?.geometries)}`],
+  ];
 
   async function copyReport() {
     const text = [
       '성간 항로 성능 보고서',
       `장면 — ${scene} · ${target}`,
       `경로 — ${window.location.hash || '#galaxy'}`,
-      ...rows.map(([label, value]) => `${label} — ${value}`),
+      ...[...rows, ...detailRows].map(([label, value]) => `${label} — ${value}`),
       `네이티브 해상도 — ${snapshot ? `${snapshot.nativeWidth} × ${snapshot.nativeHeight}px` : '—'}`,
       `프레임 제출 간격 — ${milliseconds(interval)}`,
       `마지막 제출 경과 — ${milliseconds(age)}`,
@@ -147,6 +158,14 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
         ))}
       </dl>
+      <details className="performance-details">
+        <summary>상세 지표</summary>
+        <dl>
+          {detailRows.map(([label, value]) => (
+            <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+          ))}
+        </dl>
+      </details>
       {copyStatus && <p role="status">{copyStatus}</p>}
       {manualCopy && <textarea aria-label="성능 보고서" value={manualCopy} readOnly
         onFocus={event => event.currentTarget.select()} />}

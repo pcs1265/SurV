@@ -13,6 +13,9 @@ import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
 const scaleFlightDuration = 1800;
+const frameHistoryWindow = 2000;
+const frameHistoryLimit = 240;
+const frameHistoryIdleGap = 1000;
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
 
@@ -21,6 +24,13 @@ interface RenderPerformance {
   interval?: number;
   cpuScene: number;
   cpuPost: number;
+  dispatchDelay: number;
+  sceneDrawCalls: number;
+  postDrawCalls: number;
+  triangles: number;
+  points: number;
+  textures: number;
+  geometries: number;
   width: number;
   height: number;
   pixelRatio: number;
@@ -134,6 +144,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let nativeDensity = 1;
   let settings = defaultGraphicsSettings;
   let performanceFrame: RenderPerformance | undefined;
+  const frameHistory: { time: number; interval: number }[] = [];
   let gpuRenderer: string | undefined;
 
   function invalidate() {
@@ -247,6 +258,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
   function renderFrame(time: number, frameRequestedAt: number) {
     if (!destination || !sharedShadersReady) return;
+    const profile = settings.performanceOverlay;
+    const dispatchDelay = profile ? Math.max(0, performance.now() - frameRequestedAt) : 0;
     const enteringGalaxy = destination === 'galaxy';
     if (!enteringGalaxy && !completion.canSubmitObservation(time)) {
       // Keep the newest camera input pending until the GPU can accept a frame.
@@ -283,23 +296,39 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     progress = nextProgress;
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
-    const profile = settings.performanceOverlay;
     const timing = quality.begin(time, frameRequestedAt, slowPlayback, profile);
     const selectedDetail = settings.atmosphere === 'auto' ? timing.detail : atmosphereDetails[settings.atmosphere];
     const detail = flying ? Math.min(selectedDetail, .48) : selectedDetail;
+    const { info } = renderer;
+    if (profile) {
+      info.autoReset = false;
+      info.reset();
+    }
     const started = profile ? performance.now() : 0;
     try {
       resizeBuffer();
       drawScene(detail, overview, sample);
       const postStarted = profile ? performance.now() : 0;
+      const sceneDrawCalls = profile ? info.render.calls : 0;
       if (profile) timing.beginPost();
       hdr.present(settings.bloom);
       if (profile) {
         const postEnded = performance.now();
         const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
+        const interval = performanceFrame && time - performanceFrame.frameTime;
+        if (!performanceFrame || performanceFrame.realtimePlayback !== slowPlayback
+          || frameRequestedAt - performanceFrame.frameTime >= frameHistoryIdleGap) {
+          frameHistory.length = 0;
+        } else if (interval !== undefined && interval > 0) {
+          frameHistory.push({ time, interval });
+          if (frameHistory.length > frameHistoryLimit) frameHistory.shift();
+        }
         performanceFrame = {
-          frameTime: time, interval: performanceFrame && time - performanceFrame.frameTime,
-          cpuScene: postStarted - started, cpuPost: postEnded - postStarted,
+          frameTime: time, interval,
+          cpuScene: postStarted - started, cpuPost: postEnded - postStarted, dispatchDelay,
+          sceneDrawCalls, postDrawCalls: info.render.calls - sceneDrawCalls,
+          triangles: info.render.triangles, points: info.render.points,
+          textures: info.memory.textures, geometries: info.memory.geometries,
           width: canvas.width, height: canvas.height, pixelRatio: density, samples: hdr.samples,
           nativeWidth: Math.max(1, Math.floor(width * nativeDensity)),
           nativeHeight: Math.max(1, Math.floor(height * nativeDensity)),
@@ -313,6 +342,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         };
       }
     } finally {
+      if (profile) info.autoReset = true;
       timing.end();
     }
 
@@ -462,7 +492,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         const info = gl.getExtension('WEBGL_debug_renderer_info');
         gpuRenderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) as string;
       }
-      return { ...performanceFrame, gpu: quality.getGpuTiming(), completion: completion.snapshot(), renderer: gpuRenderer };
+      const cutoff = performanceFrame.frameTime - frameHistoryWindow;
+      const intervals = frameHistory.filter(frame => frame.time > cutoff)
+        .map(frame => frame.interval).sort((a, b) => a - b);
+      const cadence = intervals.length >= 5 ? {
+        count: intervals.length,
+        average: intervals.reduce((sum, interval) => sum + interval, 0) / intervals.length,
+        p95: intervals[Math.ceil(intervals.length * .95) - 1],
+        peak: intervals[intervals.length - 1],
+      } : undefined;
+      return { ...performanceFrame, cadence, gpu: quality.getGpuTiming(), completion: completion.snapshot(), renderer: gpuRenderer };
     },
     setDestination(next: SpaceDestination) {
       if (destination === next) return;

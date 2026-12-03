@@ -449,6 +449,8 @@ h1, h2, h3, p { margin: 0; }
 .performance-overlay dl > div { display: flex; justify-content: space-between; gap: 8px; }
 .performance-overlay dt { color: #b4c0d5; }
 .performance-overlay dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.performance-details { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--hud-line); }
+.performance-details summary { width: fit-content; cursor: pointer; }
 .performance-overlay p { margin-top: 6px; color: var(--accent); }
 .performance-overlay textarea {
   width: 100%; min-height: 80px; margin-top: 6px; color: inherit; background: #111b2c;
