@@ -1,6 +1,6 @@
 import {
   BufferGeometry, CubeTexture, DynamicDrawUsage, Float32BufferAttribute, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
+  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RedFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
@@ -8,6 +8,7 @@ import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createGlobeTexture, textureWidth } from './terrain';
+import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createCloudNoiseTable } from './cloud-noise';
@@ -31,13 +32,25 @@ function sceneTexture(data: Uint8Array, width: number, height: number) {
   return texture;
 }
 
-function globeTexture(data: ReturnType<typeof createGlobeTexture>) {
-  if (!data.faces) return sceneTexture(data.surface, data.width, data.height);
-  const texture = new CubeTexture(data.faces.map(face => new DataTexture(face, data.size, data.size)));
-  texture.generateMipmaps = true;
-  texture.minFilter = LinearMipmapLinearFilter;
-  texture.needsUpdate = true;
-  return texture;
+type GlobeTextures = { surface: DataTexture | CubeTexture; liquid?: CubeTexture };
+
+function globeTexture(data: ReturnType<typeof createGlobeTexture>): GlobeTextures {
+  if (!data.faces) return { surface: sceneTexture(data.surface, data.width, data.height) };
+  const makeCube = (faces: Uint8Array[], liquid = false) => {
+    const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size, liquid ? RedFormat : undefined)));
+    if (liquid) texture.format = RedFormat;
+    texture.generateMipmaps = true;
+    texture.minFilter = LinearMipmapLinearFilter;
+    texture.magFilter = LinearFilter;
+    texture.needsUpdate = true;
+    return texture;
+  };
+  return { surface: makeCube(data.faces), liquid: data.liquidFaces ? makeCube(data.liquidFaces, true) : undefined };
+}
+
+function disposeGlobe({ surface, liquid }: GlobeTextures) {
+  surface.dispose();
+  liquid?.dispose();
 }
 
 function spectralCoefficient(depth: number, height: number, exponent: number) {
@@ -96,6 +109,9 @@ function opticalUniforms() {
     viewColumnReady: { value: false },
     terrain: { value: null as DataTexture | null },
     surfaceTerrain: { value: null as CubeTexture | null },
+    liquidMask: { value: null as CubeTexture | null },
+    hasLiquid: { value: false },
+    liquidOptics: { value: new Vector2(liquidF0(defaultLiquidOptics.refractiveIndex), defaultLiquidOptics.roughness) },
     terrainHorizonA: { value: null as CubeTexture | null },
     terrainHorizonB: { value: null as CubeTexture | null },
     terrainHorizonReady: { value: false },
@@ -178,10 +194,12 @@ function createPlanetMesh(
     atmosphereMaterial.dispose();
   }
 
-  function setTexture(texture: DataTexture | CubeTexture) {
+  function setTexture({ surface: texture, liquid }: GlobeTextures) {
     if (optics.surfaceTerrain.value !== texture) releaseHorizon();
     optics.terrain.value = texture instanceof DataTexture ? texture : null;
     optics.surfaceTerrain.value = texture instanceof CubeTexture ? texture : null;
+    optics.liquidMask.value = liquid ?? null;
+    optics.hasLiquid.value = Boolean(liquid);
   }
 
   return {
@@ -192,7 +210,7 @@ function createPlanetMesh(
       surface.geometry = atmosphere.geometry = next;
     },
     setTexture,
-    update(planet: ScenePlanet, texture: DataTexture | CubeTexture, layers: readonly AtmosphereLayer[]) {
+    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
@@ -205,6 +223,8 @@ function createPlanetMesh(
       spin = planet.spin;
       optics.bodyRadius.value = planet.radius;
       setTexture(texture);
+      const liquid = planet.appearance.liquidOptics ?? defaultLiquidOptics;
+      optics.liquidOptics.value.set(liquidF0(Math.max(1, liquid.refractiveIndex)), Math.max(.02, liquid.roughness));
       const gasGiant = planet.appearance.terrain === 'gas';
       const seed = planet.appearance.seed;
       wind = (.012 + .012 * hash(0, 0, 0, seed)) * (hash(1, 0, 0, seed) < .5 ? -1 : 1);
@@ -396,7 +416,7 @@ export function createSystemLayer(
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
   const textures = new Map<string, {
     appearance: ScenePlanet['appearance'];
-    surface: DataTexture | CubeTexture;
+    globe: GlobeTextures;
   }>();
   const detailedTextures = new Set<string>();
   const bodyTextures = new Map<string, string>();
@@ -409,12 +429,12 @@ export function createSystemLayer(
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
 
-  function replaceTexture(key: string, surface: DataTexture | CubeTexture) {
+  function replaceTexture(key: string, globe: GlobeTextures) {
     const entry = textures.get(key)!;
-    entry.surface.dispose();
-    entry.surface = surface;
+    disposeGlobe(entry.globe);
+    entry.globe = globe;
     for (const [id, textureKey] of bodyTextures) {
-      if (textureKey === key) bodies.get(id)?.setTexture(surface);
+      if (textureKey === key) bodies.get(id)?.setTexture(globe);
     }
   }
 
@@ -543,7 +563,7 @@ export function createSystemLayer(
     prioritizePlanetTexture,
     releaseGraphics() {
       for (const body of bodies.values()) body.releaseGraphics();
-      for (const { surface } of textures.values()) surface.dispose();
+      for (const { globe } of textures.values()) disposeGlobe(globe);
       for (const { line } of orbits.values()) line.geometry.dispose();
       orbitMaterial.dispose();
       selectedOrbitMaterial.dispose();
@@ -590,8 +610,8 @@ export function createSystemLayer(
         inUse.add(key);
         let entry = textures.get(key);
         if (!entry) {
-          const surface = globeTexture(createGlobeTexture(appearance, initialTextureWidth));
-          entry = { appearance, surface };
+          const globe = globeTexture(createGlobeTexture(appearance, initialTextureWidth));
+          entry = { appearance, globe };
           textures.set(key, entry);
         }
         let body = bodies.get(planet.id);
@@ -600,16 +620,16 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, entry.surface, layers);
+        body.update(planet, entry.globe, layers);
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
         body.dispose();
         bodies.delete(id);
       }
-      for (const [key, { surface }] of textures) {
+      for (const [key, { globe }] of textures) {
         if (inUse.has(key)) continue;
-        surface.dispose();
+        disposeGlobe(globe);
         textures.delete(key);
         detailedTextures.delete(key);
       }
@@ -726,9 +746,7 @@ export function createSystemLayer(
     dispose() {
       stopTextureUpgrade();
       for (const body of bodies.values()) body.dispose();
-      for (const { surface } of textures.values()) {
-        surface.dispose();
-      }
+      for (const { globe } of textures.values()) disposeGlobe(globe);
       geometry.dispose();
       smallGeometry.dispose();
       clearOrbits();

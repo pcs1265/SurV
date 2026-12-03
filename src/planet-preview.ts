@@ -1,6 +1,7 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, auroraMorphology, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
+import { defaultLiquidOptics, liquidF0, previewLiquidReflection } from './liquid-reflection';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
@@ -67,7 +68,10 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const image = context.createImageData(size, size);
   const textureWidth = size * 2, textureHeight = size;
   const layerTextureWidth = size, layerTextureHeight = size / 2;
-  const texture = createTexture(appearance, textureWidth, textureHeight);
+  const liquidMask = appearance.terrain === 'ocean' ? new Uint8Array(textureWidth * textureHeight) : undefined;
+  const texture = createTexture(appearance, textureWidth, textureHeight, liquidMask);
+  const liquidOptics = appearance.liquidOptics ?? defaultLiquidOptics;
+  const f0 = liquidF0(Math.max(1, liquidOptics.refractiveIndex));
   const gasGiant = appearance.terrain === 'gas';
   const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
@@ -117,8 +121,15 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const direct = gasGiant
           ? Math.max(0, solarElevation(normalX, normalY, z))
           : terrainLighting(texture, textureWidth, textureHeight, normalX, normalY, z, sample(3));
-        const shade = .028 + direct * .9;
-        for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
+        const liquid = liquidMask ? textureSample(liquidMask, textureWidth, textureHeight, 1, normalX, normalY, z)(0) : 0;
+        let diffuse = direct, specular = 0;
+        if (liquid > 0 && direct > 0) {
+          const reflection = previewLiquidReflection([normalX, normalY, z], sun, f0, Math.max(.02, liquidOptics.roughness));
+          diffuse = direct * mix(1, reflection.diffuse, liquid);
+          specular = .9 * liquid * reflection.specular * Math.min(1, direct / Math.max(1e-6, solarElevation(normalX, normalY, z)));
+        }
+        const shade = .028 + diffuse * .9;
+        for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular) * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
       for (const { layer, radius, halfSlice, mask, bands } of shells) {

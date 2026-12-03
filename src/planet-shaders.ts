@@ -1,4 +1,5 @@
 import { terrainRelief } from './terrain';
+import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
@@ -443,6 +444,10 @@ export const surfaceShader = /* glsl */ `
   ${optics}
   varying vec3 localPoint;
   uniform samplerCube surfaceTerrain;
+  uniform samplerCube liquidMask;
+  uniform bool hasLiquid;
+  uniform vec2 liquidOptics;
+  ${liquidReflectionShader}
   ${terrainHorizonLookup}
 
   const float terrainHeightScale = ${terrainRelief.heightScale};
@@ -504,6 +509,8 @@ export const surfaceShader = /* glsl */ `
     vec3 normal = surfaceNormal(point, texel.a);
     vec3 illumination = vec3(0.008);
     vec3 radialNormal = normalize(point);
+    float liquid = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).r : 0.0;
+    vec3 reflected = vec3(0.0);
     float visibilityRadiusSquared = max(1.0, dot(radialNormal, radialNormal));
     float visibilityRadius = sqrt(visibilityRadiusSquared);
     float horizonDip = sqrt(1.0 - 1.0 / visibilityRadiusSquared);
@@ -512,16 +519,26 @@ export const surfaceShader = /* glsl */ `
     for (int source = 0; source < solarCount; source++) {
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
-      if (direct <= 0.0 || visibility <= 0.0) continue;
+      float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
+      if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
       vec3 transmitted = atmosphereRadius > 1.0
         ? sunTransmission(radiusSquared, radius, dot(point, sunDirection[source])) : vec3(1.0);
       #if ATMOSPHERE_LAYERS > 0
         transmitted *= exp(-cloudColumn(point, sunDirection[source]));
       #endif
-      illumination += direct * visibility * sunlight[source] * transmitted;
+      vec3 incident = visibility * sunlight[source] * transmitted;
+      if (liquid > 0.0 && liquidDirect > 0.0) {
+        vec2 reflection = liquidReflection(radialNormal, ray.towardCamera, sunDirection[source],
+          liquidOptics.x, liquidOptics.y, solarAngularRadius[source]);
+        reflected += liquid * reflection.x * incident;
+        direct = mix(direct, liquidDirect * reflection.y, liquid);
+      } else {
+        direct *= 1.0 - liquid;
+      }
+      illumination += direct * incident;
     }
-    vec3 surface = albedo * illumination;
+    vec3 surface = albedo * illumination + reflected;
     if (atmosphereRadius > 1.0) {
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
