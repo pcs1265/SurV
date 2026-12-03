@@ -106,6 +106,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `마지막 제출 경과 — ${milliseconds(age)}`,
       `마지막 완료 감지 경과 — ${milliseconds(sample && completion?.completedAt !== undefined
         ? Math.max(0, sample.now - completion.completedAt) : undefined)}`,
+      `GPU 대기로 보류한 제출 요청 — ${completion?.deferred ?? '—'}`,
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,

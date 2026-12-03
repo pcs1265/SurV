@@ -241,6 +241,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function renderFrame(time: number, frameRequestedAt: number) {
     if (!destination || !sharedShadersReady) return;
     const enteringGalaxy = destination === 'galaxy';
+    if (!enteringGalaxy && !completion.canSubmitObservation(time)) {
+      // Keep the newest camera input pending until the GPU can accept a frame.
+      invalidate();
+      return;
+    }
     let slowPlayback = false;
     if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
@@ -314,7 +319,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
-    if (profile) completion.submit();
+    if (profile || !enteringGalaxy) completion.submit(profile);
     if (progress === end && presented !== destination) {
       presented = destination;
       events.onFrame(destination);
@@ -435,7 +440,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setGraphicsSettings(next: GraphicsSettings) {
       if (settings === next) return;
       settings = next;
-      completion.reset(contextLost);
+      completion.resetMetrics();
       quality.reset(contextLost);
       performanceFrame = undefined;
       invalidate();
@@ -451,7 +456,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
-      completion.reset(contextLost);
+      completion.resetMetrics();
       performanceFrame = undefined;
       if (next && settings.performanceOverlay) quality.reset(contextLost);
       if (!next) {
