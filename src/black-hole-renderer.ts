@@ -75,7 +75,8 @@ export function createBlackHoleRenderer(
       vec4 diskColor(vec3 radial, float radius, vec3 ray) {
         float azimuth = atan(dot(radial, cross(diskNormal, diskAxis)), dot(radial, diskAxis));
         float logR = log(radius);
-        float swirl = azimuth - diskPhase * pow(4.0 / radius, 1.5) + 2.7 * logR;
+        float orbitalRate = 4.0 / radius;
+        float swirl = azimuth - diskPhase * orbitalRate * sqrt(orbitalRate) + 2.7 * logR;
         // Periodic azimuthal coordinates avoid a seam and stretch turbulence along the flow.
         vec2 circle = vec2(cos(swirl), sin(swirl));
         float flow = diskNoise(vec2(18.0 * logR, 0.0) + circle * 2.2);
@@ -86,7 +87,7 @@ export function createBlackHoleRenderer(
         float shift = sqrt((1.0 - 1.0 / radius) * (1.0 - speed * speed))
           / (1.0 + speed * dot(orbitDirection, ray));
         float heat = pow(innerRadius / radius, 1.35);
-        float glow = pow(shift, 3.0) * turbulence * (0.15 + 3.7 * heat);
+        float glow = shift * shift * shift * turbulence * (0.15 + 3.7 * heat);
         vec3 tint = mix(vec3(1.0, 0.15, 0.025), vec3(1.0, 0.86, 0.64), clamp(heat * shift, 0.0, 1.0));
         return vec4(glow * tint, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
           * smoothstep(innerRadius, innerRadius + 0.24, radius));
@@ -184,9 +185,9 @@ export function createBlackHoleRenderer(
         }
         // Preserve the original integrator near the photon ring, inside the
         // emitting disk, on outward rays and near tangential observers.
+        float stepSquared = stepSize * stepSize;
         for (int step = 0; step < 328; step++) {
           // Fourth-order Runge–Kutta–Nyström keeps the turning point continuous.
-          float stepSquared = stepSize * stepSize;
           float startForce = radialAcceleration(u);
           float middleForce = radialAcceleration(u + 0.5 * stepSize * velocity + 0.125 * stepSquared * startForce);
           float endForce = radialAcceleration(u + stepSize * velocity + 0.5 * stepSquared * middleForce);
