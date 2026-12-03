@@ -205,6 +205,7 @@ const optics = /* glsl */ `
     }
 
     float cloudColumn(vec3 ground, vec3 directionToSun) {
+      if (weatherDetail <= 0.0) return 0.0;
       float column = 0.0;
       float towardSun = dot(ground, directionToSun);
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {

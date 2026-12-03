@@ -34,7 +34,8 @@ export function createBlackHoleSky(
     depthBuffer: false, wrapS: RepeatWrapping, ...(halfFloat ? { type: HalfFloatType } : {}),
   });
   const viewportSize = new Vector2();
-  const maxSkyWidth = Math.min(4096, renderer.capabilities.maxTextureSize);
+  const maxSkyWidth = Math.min(window.matchMedia('(pointer: coarse)').matches ? 2048 : 3072,
+    renderer.capabilities.maxTextureSize);
   const projectionToView = new Matrix4();
   const viewToSky = new Matrix3();
   const perspective = { value: true };
@@ -67,17 +68,21 @@ export function createBlackHoleSky(
   return {
     texture: texture.texture,
     viewToSky,
-    update(camera: Camera, position: Vec3) {
+    update(camera: Camera, position: Vec3, constrained: boolean) {
       // Match the normal view's angular pixel size near its center. Quantize the
       // capture size so a small resize doesn't force a fresh all-sky render.
       const focal = galaxyFocalLength(renderer.getSize(viewportSize).y, navigationFov);
-      const width = Math.min(maxSkyWidth, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
+      const limit = constrained ? Math.min(maxSkyWidth, 1536) : maxSkyWidth;
+      const width = Math.min(limit, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
       if (bakedAt !== position || texture.width !== width) {
         texture.setSize(width, width / 2);
         const previousTarget = renderer.getRenderTarget();
         renderer.setRenderTarget(texture);
-        drawPanorama(position);
-        renderer.setRenderTarget(previousTarget);
+        try {
+          drawPanorama(position);
+        } finally {
+          renderer.setRenderTarget(previousTarget);
+        }
         bakedAt = position;
       }
       background.visible = true;
@@ -85,7 +90,6 @@ export function createBlackHoleSky(
       projectionToView.copy(camera.projectionMatrixInverse);
       viewToSky.setFromMatrix4(camera.matrixWorld);
     },
-    invalidate() { bakedAt = undefined; },
     dispose() {
       background.removeFromParent();
       backgroundMaterial.dispose();

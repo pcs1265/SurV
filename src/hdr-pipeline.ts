@@ -108,6 +108,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
     renderer.render(scene, camera);
   }
 
+  function releaseTargets() {
+    for (const target of [capture, highlights, horizontal, glow]) target.dispose();
+  }
+
   return {
     radianceScale,
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
@@ -166,8 +170,9 @@ export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
       renderPass(blur, glow);
       renderPass(composite, null);
     },
+    releaseTargets,
     dispose() {
-      for (const target of [capture, highlights, horizontal, glow]) target.dispose();
+      releaseTargets();
       geometry.dispose();
       extract.dispose();
       blur.dispose();

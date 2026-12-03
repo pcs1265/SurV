@@ -16,6 +16,8 @@ import {
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, zoom: 1 };
 const centered: MapPoint = { x: 0, y: 0 };
 const millisecondsPerHour = 60 * 60 * 1000;
+const realtimePlaybackInterval = 1000 / 8;
+const acceleratedPlaybackInterval = 1000 / 30;
 const markerHandoffRadius = 1.25;
 export type ZoomLimit = 'minimum' | 'maximum' | null;
 
@@ -161,6 +163,7 @@ export function mountViewport(
   let travelling = false;
   let contextLost = false;
   let previousTime: number | undefined;
+  let playbackTimer: number | undefined;
   let previousFrame: number | undefined;
   let elapsedHours = 0;
   let locationHours = NaN;
@@ -210,11 +213,17 @@ export function mountViewport(
     overviewDistance = orbitMapDistance(systemRadius, stageWidth, stageHeight, focalLength);
   }
 
+  function requestUpdate(slowPlayback: boolean) {
+    window.clearTimeout(playbackTimer);
+    if (active && currentView && !contextLost && !document.hidden) renderer.requestSystemUpdate(draw, slowPlayback);
+  }
+
   function invalidate() {
-    if (active && currentView && !contextLost && !document.hidden) renderer.requestSystemUpdate(draw);
+    requestUpdate(false);
   }
 
   function suspend() {
+    window.clearTimeout(playbackTimer);
     renderer.cancelSystemUpdate(draw);
     previousTime = undefined;
     previousFrame = undefined;
@@ -369,7 +378,8 @@ export function mountViewport(
     if (!currentView) return;
     if (playing && previousTime !== undefined) {
       const rate = travelling || nextView ? 1 : timeScale;
-      elapsedHours += Math.min(100, timestamp - previousTime) * rate / millisecondsPerHour;
+      const elapsed = timestamp - previousTime;
+      elapsedHours += (rate === 1 ? elapsed : Math.min(250, elapsed)) * rate / millisecondsPerHour;
     }
     previousTime = playing ? timestamp : undefined;
     const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);
@@ -428,8 +438,17 @@ export function mountViewport(
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
-    if (playing || nextView || cameraMoving()) invalidate();
-    else previousFrame = undefined;
+    if (nextView || cameraMoving()) invalidate();
+    else {
+      previousFrame = undefined;
+      if (playing) {
+        // At real-time orbital and rotation speeds, the image barely changes between frames.
+        const slowPlayback = timeScale === 1;
+        const interval = slowPlayback ? realtimePlaybackInterval : acceleratedPlaybackInterval;
+        const delay = Math.max(0, interval - 8 - (performance.now() - timestamp));
+        playbackTimer = window.setTimeout(() => requestUpdate(slowPlayback), delay);
+      }
+    }
   }
 
   function updateBlackHolePose(position: Vec3) {

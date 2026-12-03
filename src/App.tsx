@@ -279,7 +279,11 @@ export function App() {
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [gpuIssue, setGpuIssue] = useState<'unsupported' | 'recovering' | 'failed'>();
+  const [rendererAttempt, setRendererAttempt] = useState(0);
+  const [contextLossStatus, setContextLossStatus] = useState('');
+  const recovering = gpuIssue === 'recovering';
+  const unavailable = gpuIssue === 'unsupported' || gpuIssue === 'failed';
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
   const galaxyControls = useRef<GalaxyMapControls>(null);
@@ -292,7 +296,7 @@ export function App() {
   const nextObservation = requestedView(requestedRoute);
   const openingGalaxy = requestedRoute.page === 'galaxy';
   const waitingForObservation = Boolean(nextObservation && presentedScene !== nextObservation.system
-    && !unavailable && !requestedView(displayedRoute));
+    && !gpuIssue && !requestedView(displayedRoute));
   const waitingForGalaxy = openingGalaxy && presentedScene !== null && presentedScene !== 'galaxy'
     && Boolean(requestedView(displayedRoute));
   const route = waitingForObservation || waitingForGalaxy ? displayedRoute : requestedRoute;
@@ -317,9 +321,9 @@ export function App() {
     : (localCamera.playing ? '시간 일시정지' : '시간 재생');
 
   const handleRendererError = useCallback((error: unknown) => {
-    console.warn('Space renderer is unavailable', error);
+    console.warn('Space renderer failed', error);
     setPresentedScene(null);
-    setUnavailable(true);
+    setGpuIssue('failed');
   }, []);
 
   useEffect(() => {
@@ -327,32 +331,34 @@ export function App() {
     const listeners = new AbortController();
     let renderer: SpaceRenderer | undefined;
     const { signal } = listeners;
-    target.addEventListener('webglcontextlost', event => {
-      event.preventDefault();
-      setPresentedScene(null);
-      setUnavailable(true);
-    }, { signal });
-    target.addEventListener('webglcontextrestored', () => {
-      setUnavailable(false);
-    }, { signal });
-
-    void import('./space-renderer').then(({ createSpaceRenderer }) => {
+    void import('./space-renderer').then(({ createSpaceRenderer, WebGLUnavailableError }) => {
       if (signal.aborted) return;
-      renderer = createSpaceRenderer(target, {
-        onFlight: setTravelling,
-        onFlightMarker: marker => {
-          const element = flightMarker.current;
-          if (!element) return;
-          element.hidden = !marker;
-          if (!marker) return;
-          element.style.transform = `translate(${marker.x}px, ${marker.y}px) translate(-50%, -50%)`;
-          element.style.opacity = String(marker.opacity);
-          element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
-        },
-        onFrame: setPresentedScene,
-        onError: handleRendererError,
-      });
-      setRenderer(renderer);
+      try {
+        renderer = createSpaceRenderer(target, {
+          onFlight: setTravelling,
+          onFlightMarker: marker => {
+            const element = flightMarker.current;
+            if (!element) return;
+            element.hidden = !marker;
+            if (!marker) return;
+            element.style.transform = `translate(${marker.x}px, ${marker.y}px) translate(-50%, -50%)`;
+            element.style.opacity = String(marker.opacity);
+            element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
+          },
+          onFrame: setPresentedScene,
+          onContextLost: status => {
+            setContextLossStatus(status);
+            setPresentedScene(null);
+            setGpuIssue('recovering');
+          },
+          onContextRestored: () => setGpuIssue(current => current === 'recovering' ? undefined : current),
+          onError: handleRendererError,
+        });
+        setRenderer(renderer);
+      } catch (error) {
+        if (error instanceof WebGLUnavailableError) setGpuIssue('unsupported');
+        else throw error;
+      }
     }).catch(error => {
       if (!signal.aborted) handleRendererError(error);
     });
@@ -361,7 +367,7 @@ export function App() {
       listeners.abort();
       renderer?.dispose();
     };
-  }, [handleRendererError]);
+  }, [handleRendererError, rendererAttempt]);
 
   useEffect(() => {
     renderer?.setDestination(destination);
@@ -405,7 +411,7 @@ export function App() {
 
   useEffect(() => {
     if (unavailable) {
-      document.title = 'WebGL 2 필요 · 성간 항로';
+      document.title = `${gpuIssue === 'unsupported' ? 'WebGL 2 필요' : '그래픽 오류'} · 성간 항로`;
       return;
     }
     const sectionSelector = inGalaxy || viewing ? '.explorer' : '.app-scroll';
@@ -422,11 +428,11 @@ export function App() {
     focusPage.current = false;
     if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
     heading?.focus({ preventScroll: true });
-  }, [route, inGalaxy, unavailable, viewing]);
+  }, [route, inGalaxy, unavailable, gpuIssue, viewing]);
 
   return (
     <>
-      <header className="topbar" hidden={unavailable}>
+      <header className="topbar" hidden={unavailable} inert={recovering}>
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
@@ -470,9 +476,9 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main" hidden={unavailable}>
+      <main ref={main} className="app-main" hidden={unavailable} inert={recovering}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
-          <canvas id="space-canvas" ref={canvas} data-ready={available} />
+          <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
         <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
@@ -573,14 +579,24 @@ export function App() {
           </div>
         )}
       </main>
-      {unavailable && (
-        <main className="webgl-error">
-          <div role="alert">
-            <h1>WebGL 2를 사용할 수 없습니다</h1>
-            <p>성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.</p>
+      {gpuIssue && (
+        <div className={recovering ? 'webgl-recovery' : 'webgl-error'}>
+          <div className={recovering ? 'webgl-error' : undefined} role={recovering ? 'status' : 'alert'}>
+            <h1>{gpuIssue === 'unsupported' ? 'WebGL 2를 사용할 수 없습니다'
+              : recovering ? '그래픽 연결이 끊겼습니다' : '관측 화면을 그리지 못했습니다'}</h1>
+            <p>{gpuIssue === 'unsupported'
+              ? '성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.'
+              : recovering ? '연결이 복구되면 관측을 이어갑니다.'
+                : '다시 시도하면 현재 페이지에서 그래픽 연결을 새로 시작합니다.'}</p>
+            {recovering && contextLossStatus && <p>{contextLossStatus}</p>}
+            <button type="button" className="details-link" onClick={() => {
+              setPresentedScene(null);
+              setRenderer(undefined);
+              setGpuIssue(undefined);
+              setRendererAttempt(attempt => attempt + 1);
+            }}>다시 시도</button>
           </div>
-          <button type="button" className="details-link" onClick={() => window.location.reload()}>다시 시도</button>
-        </main>
+        </div>
       )}
     </>
   );
