@@ -1,9 +1,10 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix3, Matrix4, Mesh,
-  OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, Scene, ShaderMaterial, SrcAlphaFactor,
+  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix3, Matrix4, Mesh,
+  OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
+import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
@@ -32,9 +33,15 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   formationTexture.minFilter = LinearFilter;
   formationTexture.magFilter = LinearFilter;
   formationTexture.needsUpdate = true;
+  const armTexture = new DataTexture(spiralDensityMap(), armMapSize, armMapSize, RGFormat);
+  armTexture.minFilter = LinearFilter;
+  armTexture.magFilter = LinearFilter;
+  armTexture.needsUpdate = true;
   const medium = {
     formationRegions: { value: formationTexture },
     formationSpan: { value: new Vector3(...grid.span) },
+    spiralArms: { value: armTexture },
+    inverseArmSpan: { value: .5 / armMapRadius },
   };
   const reference = { value: new Vector3(...solarReference) };
   const positions: number[] = [];
@@ -285,6 +292,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     invalidate() { cachedView = undefined; },
     dispose() {
       formationTexture.dispose();
+      armTexture.dispose();
       volumeTarget.dispose();
       skyMaterial.dispose();
       pointsGeometry.dispose();

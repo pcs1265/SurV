@@ -2,6 +2,8 @@
 export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
   uniform vec3 formationSpan;
+  uniform sampler2D spiralArms;
+  uniform float inverseArmSpan;
 
   const vec3 galaxyExtent = vec3(76000.0, 14500.0, 76000.0);
   const vec3 dustExtinction = vec3(1.45, 2.2, 3.25);
@@ -51,17 +53,8 @@ export const galacticMedium = /* glsl */ `
     vec2 oldStars = vec2(disk * exp(-altitude / 1850.0), exp(-0.5 * dot(bulge, bulge)));
     // These thin components are negligible several scale heights above the disk.
     if (disk == 0.0 || altitude > 11000.0) return vec4(oldStars, 0.0, 0.0);
-    float angle = atan(point.z, point.x + 0.001);
-    float winding = angle - 1.65 * log(1.0 + radius / 3600.0);
-    float phase = 4.0 * winding + 0.72 * sin(3.0 * angle + radius / 7600.0);
-    float armFade = smoothstep(2300.0, 9400.0, radius);
-    // Two brighter arms and weaker branches break the symmetry of the four spiral ridges.
-    float primary = 0.5 + 0.5 * cos(2.0 * winding + 0.4);
-    float crest = 0.5 + 0.5 * cos(phase);
-    float armStrength = mix(0.47, 1.28, primary) * (0.86 + 0.14 * cos(angle - radius / 8100.0));
-    float arm = mix(0.38, armStrength * crest * crest * mix(crest, 1.0, primary), armFade);
-    float dustCrest = 0.5 + 0.5 * cos(phase - 0.75);
-    float dustLane = mix(0.45, armStrength * dustCrest * dustCrest, armFade);
+    vec2 arms = texture2D(spiralArms, point.xz * inverseArmSpan + 0.5).rg;
+    float innerDisk = 1.0 - smoothstep(1100.0, 7300.0, radius);
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
     if (all(greaterThanEqual(uv, vec3(0.0))) && all(lessThanEqual(uv, vec3(1.0)))) {
@@ -72,9 +65,9 @@ export const galacticMedium = /* glsl */ `
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
     float clump = smoothstep(0.18, 0.82, 0.8 * cloud + 0.2 * fine);
-    float young = disk * (0.065 + arm * 2.1 + tracer * 1.6)
+    float young = disk * (0.065 + innerDisk * 0.56 + arms.r * 2.5 + tracer * 1.6)
       * exp(-altitude / 620.0) * (0.55 + clump * 1.45);
-    float dust = disk * (0.11 + dustLane + tracer * 0.48)
+    float dust = disk * (0.11 + innerDisk * 0.45 + arms.g * 1.2 + tracer * 0.48)
       * exp(-abs(point.y + 230.0 * (cloud - 0.5)) / 385.0) * (0.18 + 7.2 * clump * clump);
     return vec4(oldStars, young, dust);
   }
