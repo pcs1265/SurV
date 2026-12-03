@@ -19,6 +19,7 @@ import { surfaceAssetKey, type createStartupAssets } from './startup-assets';
 import { hash, TAU } from './spherical-noise';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
+import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker, createSolarTransmissionTarget } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 
@@ -389,7 +390,7 @@ function createPlanetMesh(
 
 export function createSystemLayer(
   renderer: WebGLRenderer, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
-  invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>,
+  invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const scene = new Scene();
   const orbitGroup = new Group();
@@ -551,7 +552,7 @@ export function createSystemLayer(
 
   function getBlackHoleSky() {
     if (!blackHoleSky) {
-      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama);
+      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama, lensedStars);
       blackHole = createBlackHoleRenderer(renderer, scene, blackHoleSky, radianceScale);
     }
     return blackHoleSky;

@@ -10,6 +10,7 @@ import { galacticMedium } from './galaxy-medium';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
+import { createLensedStarCatalog, encodeStarRadiance } from './lensed-star-catalog';
 
 const pi = '3.141592653589793';
 export const systemGalaxyVolumeBrightness = .5;
@@ -196,10 +197,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     observerTransmissionReady.value = true;
   }
 
+  const catalogBake = { value: false };
+  const catalogSize = { value: new Vector2(1024, Math.max(1, Math.ceil(positions.length / (3 * 1024)))) };
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
       ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference,
-      referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize,
+      referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize, catalogBake, catalogSize,
     },
     depthTest: false,
     depthWrite: false,
@@ -223,7 +226,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat3 galaxyToView;
       uniform float pixelRatio;
       uniform vec2 pointClipMargin;
-      uniform bool panorama;
+      uniform bool catalogBake;
+      uniform vec2 catalogSize;
       varying vec3 pointStyle;
       uniform vec3 reference;
       varying vec3 transmission;
@@ -234,7 +238,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         bool isBackground = style.z < 0.5;
         // Rebase before rotating to preserve sub-light-year detail near a system.
         vec3 offset = isBackground ? position : (position - origin) + (positionLow - originLow);
-        if (!panorama) {
+        if (!catalogBake) {
           gl_Position = projectionMatrix * vec4(galaxyToView * offset, isBackground ? 0.0 : 1.0);
           // An infinitely distant direction has no finite depth to clip against.
           if (isBackground) gl_Position.z = 0.0;
@@ -247,9 +251,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         }
         float distance = length(offset);
         vec3 direction = offset / max(distance, 0.000001);
-        if (panorama) {
-          gl_Position = vec4(atan(direction.z, direction.x) / ${pi},
-            2.0 * asin(clamp(direction.y, -1.0, 1.0)) / ${pi}, 0.0, 1.0);
+        if (catalogBake) {
+          int width = int(catalogSize.x);
+          ivec2 cell = ivec2(gl_VertexID % width, gl_VertexID / width);
+          gl_Position = vec4(2.0 * (vec2(cell) + 0.5) / catalogSize - 1.0, 0.0, 1.0);
         }
         // Background light travels through the full galactic volume along this ray.
         if (observerTransmissionReady) {
@@ -277,12 +282,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           float distanceScale = 30000.0 / sqrt(distance * distance + 10000.0 * 10000.0);
           fluxScale = distanceScale * distanceScale;
         }
-        gl_PointSize = max(1.0, size * pixelRatio);
+        gl_PointSize = catalogBake ? 1.0 : max(1.0, size * pixelRatio);
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float radianceScale;
-      uniform bool panorama;
+      uniform bool catalogBake;
+      ${encodeStarRadiance}
       varying vec3 pointStyle;
       varying vec3 transmission;
       varying float fluxScale;
@@ -306,13 +312,37 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           float area = pow(1.2 + 0.82 * log2(1.0 + pointStyle.x), 2.0);
           light = 1.10 * pointStyle.x / area;
         }
-        gl_FragColor = vec4(transmission * color * light * fluxScale * (panorama ? 1.0 : radianceScale), falloff);
+        vec3 radiance = transmission * color * light * fluxScale;
+        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * radianceScale, falloff);
       }
     `,
   });
   const dots = new Points(pointsGeometry, pointsMaterial);
   dots.frustumCulled = false;
   scene.add(dots);
+
+  const catalogScene = new Scene();
+  const catalogMaterial = new ShaderMaterial({
+    uniforms: { ...pointsMaterial.uniforms, catalogBake: { value: true } },
+    vertexShader: pointsMaterial.vertexShader, fragmentShader: pointsMaterial.fragmentShader,
+    depthTest: false, depthWrite: false, toneMapped: false,
+  });
+  const catalogPoints = new Points(pointsGeometry, catalogMaterial);
+  catalogPoints.frustumCulled = false;
+  catalogScene.add(catalogPoints);
+  const lensedStars = createLensedStarCatalog(renderer, positions, styles, solarReference, (position, output) => {
+    bakeReferenceTransmission();
+    placeObserver(...position);
+    const previous = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace();
+    const level = renderer.getActiveMipmapLevel();
+    try {
+      renderer.setRenderTarget(output);
+      renderer.render(catalogScene, referenceCamera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
+  });
 
   const volumeGeometry = new PlaneGeometry(2, 2);
   const mapView = { value: false };
@@ -402,11 +432,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   }
 
   return {
+    lensedStars,
     prepareResources: bakeReferenceTransmission,
     prepareShaders() {
       return Promise.all([
         renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),
         renderer.compileAsync(referenceScene, referenceCamera),
+        renderer.compileAsync(catalogScene, referenceCamera),
         ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
@@ -454,7 +486,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       placeObserver(...position);
       const output = renderer.getRenderTarget();
       renderVolume(output?.width ?? 2048, output?.height ?? 1024);
-      renderer.render(scene, camera);
+      // Only diffuse radiance belongs in the spherical background texture.
+      dots.visible = false;
+      try { renderer.render(scene, camera); }
+      finally { dots.visible = true; }
     },
     dispose() {
       cachedView = undefined;
@@ -473,6 +508,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       skyMaterial.dispose();
       pointsGeometry.dispose();
       pointsMaterial.dispose();
+      catalogMaterial.dispose();
+      lensedStars.dispose();
       volumeGeometry.dispose();
       volumeMaterial.dispose();
     },

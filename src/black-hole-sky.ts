@@ -5,6 +5,7 @@ import {
 import { galaxyFocalLength } from './galaxy-camera';
 import { navigationFov } from './map-motion';
 import type { Vec3 } from './space-scene';
+import { sampleLensedStars, type createLensedStarCatalog } from './lensed-star-catalog';
 
 const screenVertex = /* glsl */ `
   varying vec2 screenPoint;
@@ -16,17 +17,20 @@ const screenVertex = /* glsl */ `
 
 export const sampleBlackHoleSky = /* glsl */ `
   uniform sampler2D skyMap;
+  ${sampleLensedStars}
   const float pi = 3.14159265359;
 
   vec3 skyLight(vec3 direction) {
     float longitude = atan(direction.z, direction.x);
     float latitude = asin(clamp(direction.y, -1.0, 1.0));
-    return texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb;
+    return texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb
+      + lensedStarLight(direction);
   }
 `;
 
 export function createBlackHoleSky(
   renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
+  lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -40,7 +44,7 @@ export function createBlackHoleSky(
   const viewToSky = new Matrix3();
   const perspective = { value: true };
   const backgroundMaterial = new ShaderMaterial({
-    uniforms: { skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
+    uniforms: { ...lensedStars.uniforms, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
     vertexShader: screenVertex,
     fragmentShader: /* glsl */ `
       ${sampleBlackHoleSky}
@@ -67,6 +71,7 @@ export function createBlackHoleSky(
 
   return {
     texture: texture.texture,
+    starUniforms: lensedStars.uniforms,
     viewToSky,
     prepareShaders(camera: Camera) {
       const visible = background.visible;
@@ -78,6 +83,7 @@ export function createBlackHoleSky(
       // Match the normal view's angular pixel size near its center. Quantize the
       // capture size so a small resize doesn't force a fresh all-sky render.
       const focal = galaxyFocalLength(renderer.getSize(viewportSize).y, navigationFov);
+      lensedStars.prepare(position, focal, renderer.getPixelRatio());
       const limit = constrained ? Math.min(maxSkyWidth, 1536) : maxSkyWidth;
       const width = Math.min(limit, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
       if (bakedAt !== position || texture.width !== width) {

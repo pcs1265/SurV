@@ -111,7 +111,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
   const startupAssets = createStartupAssets();
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate, startupAssets);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate, startupAssets, galaxyLayer.lensedStars);
   const quality = createFrameQuality(gl, coarsePointer);
   const completion = createFrameCompletion(gl);
   if (recoveryPending) {

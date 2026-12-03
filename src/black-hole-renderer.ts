@@ -22,6 +22,7 @@ export function createBlackHoleRenderer(
     orbitTable: { value: null as Texture | null },
     orbitTableReady: { value: false },
     orbitTableLinear: { value: false },
+    ...sky.starUniforms,
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
     radianceScale,
