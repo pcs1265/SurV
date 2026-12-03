@@ -132,9 +132,7 @@ const optics = /* glsl */ `
         vec3 parcel = direction;
         parcel.xz = mat2(cloudRotation.x, cloudRotation.y, -cloudRotation.y, cloudRotation.x) * parcel.xz;
         parcel += float(layer) * 2.74;
-        float eddy = cloudNoise(parcel * 81.0);
-        float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
-        float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
+        float detail = 0.68 * (cloudNoise(parcel * 81.0) - 0.5);
         weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
@@ -259,7 +257,7 @@ const optics = /* glsl */ `
   void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
     float raySampleScale, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(18.0 * (front - back) / totalLength) * raySampleScale;
+    float viewSteps = ceil(14.0 * (front - back) / totalLength) * raySampleScale;
     #if ATMOSPHERE_LAYERS > 0
       bool inLayer = false;
       bool activeLayers[ATMOSPHERE_LAYERS];
@@ -273,7 +271,7 @@ const optics = /* glsl */ `
           if (cloud || mayCrossAurora(ray, front, back, parameters)) {
             activeLayers[layer] = true;
             inLayer = true;
-            float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
+            float samples = cloud ? 4.0 : clamp(ceil(12.0 * (front - back) / parameters.w), 12.0, 48.0);
             // Thin auroral curtains need denser sampling than gas or clouds.
             viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.48), viewSteps);
           }
