@@ -1,12 +1,12 @@
-import { DataTexture, FloatType, NearestFilter, RGBAFormat, Vector2, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three';
+import { DataTexture, FloatType, NearestFilter, RGFormat, RGBAFormat, Vector2, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three';
 import type { Vec3 } from './space-scene';
 
 const grid = 256, atlasWidth = 1024;
 const cellCount = 6 * grid * grid;
 const minMajor = 1 / Math.sqrt(3);
 
-function floatAtlas(data: Float32Array, height: number) {
-  const texture = new DataTexture(data, atlasWidth, height, RGBAFormat, FloatType);
+function floatAtlas(data: Float32Array, height: number, format: typeof RGFormat | typeof RGBAFormat = RGBAFormat) {
+  const texture = new DataTexture(data, atlasWidth, height, format, FloatType);
   texture.minFilter = texture.magFilter = NearestFilter;
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
@@ -42,14 +42,14 @@ export function buildStarCells(stars: Float32Array, count: number, focal: number
   let total = 0;
   for (const list of cells) total += list?.length ?? 0;
   if (total >= 16777216) throw new Error('Star cell atlas exceeds exact float index range');
-  const ranges = new Float32Array(atlasWidth * Math.ceil(cellCount / atlasWidth) * 4);
+  const ranges = new Float32Array(atlasWidth * Math.ceil(cellCount / atlasWidth) * 2);
   const indices = new Float32Array(atlasWidth * Math.max(1, Math.ceil(total / (atlasWidth * 4))) * 4);
   let cursor = 0;
   for (let id = 0; id < cellCount; id++) {
     const list = cells[id];
     if (!list) continue;
-    ranges[id * 4] = cursor;
-    ranges[id * 4 + 1] = list.length;
+    ranges[id * 2] = cursor;
+    ranges[id * 2 + 1] = list.length;
     indices.set(list, cursor);
     cursor += list.length;
   }
@@ -121,7 +121,7 @@ export function createLensedStarCatalog(renderer: WebGLRenderer, positions: numb
         const { ranges, indices } = buildStarCells(directions!, count, indexedFocal, indexedMinSize);
         uniforms.lensedStarCells.value?.dispose();
         uniforms.lensedStarIndices.value?.dispose();
-        uniforms.lensedStarCells.value = floatAtlas(ranges, ranges.length / (atlasWidth * 4));
+        uniforms.lensedStarCells.value = floatAtlas(ranges, ranges.length / (atlasWidth * 2), RGFormat);
         uniforms.lensedStarIndices.value = floatAtlas(indices, indices.length / (atlasWidth * 4));
         renderer.initTexture(uniforms.lensedStarCells.value);
         renderer.initTexture(uniforms.lensedStarIndices.value);
@@ -176,15 +176,25 @@ export const sampleLensedStars = /* glsl */ `
     vec2 range = texelFetch(lensedStarCells, starAtlasCell(starCell(direction)), 0).rg;
     int start = int(range.x), end = start + int(range.y);
     vec3 light = vec3(0.0);
-    for (int cursor = start; cursor < end; cursor++) {
-      vec4 indices = texelFetch(lensedStarIndices, starAtlasCell(cursor / 4), 0);
-      ivec2 cell = starAtlasCell(int(indices[cursor % 4]));
-      vec4 star = texelFetch(lensedStarDirections, cell, 0);
-      float radius = 2.0 * lensedStarFocal * length(direction - star.xyz) / max(star.w, lensedStarMinSize);
-      if (radius >= 1.0) continue;
-      vec4 encoded = texelFetch(lensedStarColors, cell, 0);
-      vec3 color = encoded.rgb * exp2(round(encoded.a * 255.0) - 128.0);
-      light += color * (1.0 - smoothstep(0.18, 1.0, radius));
+    // One packed index fetch per four candidates, with exact support
+    // rejection before the square root and radiance lookup.
+    float diameterScale = 0.5 / lensedStarFocal;
+    for (int block = start / 4; block < (end + 3) / 4; block++) {
+      vec4 indices = texelFetch(lensedStarIndices, starAtlasCell(block), 0);
+      for (int lane = 0; lane < 4; lane++) {
+        int cursor = block * 4 + lane;
+        if (cursor < start || cursor >= end) continue;
+        ivec2 cell = starAtlasCell(int(indices[lane]));
+        vec4 star = texelFetch(lensedStarDirections, cell, 0);
+        vec3 delta = direction - star.xyz;
+        float distanceSquared = dot(delta, delta);
+        float support = diameterScale * max(star.w, lensedStarMinSize);
+        if (distanceSquared >= support * support) continue;
+        float radius = sqrt(distanceSquared) / support;
+        vec4 encoded = texelFetch(lensedStarColors, cell, 0);
+        vec3 color = encoded.rgb * exp2(round(encoded.a * 255.0) - 128.0);
+        light += color * (1.0 - smoothstep(0.18, 1.0, radius));
+      }
     }
     return light;
   }
