@@ -228,7 +228,7 @@ export function createEmissiveStar(
     emission,
     releaseGraphics,
     mesh: disk,
-    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
+    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
       position.set(...light.position);
@@ -259,7 +259,7 @@ export function createEmissiveStar(
       }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 0.24 * exposure * light.irradiance / (light.radius * light.radius);
+      const radiance = 0.24 * light.irradiance / (light.radius * light.radius);
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;
