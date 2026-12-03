@@ -28,6 +28,10 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 
 After verifying each completed site change, deploy it to the existing Sites project declared in `.openai/hosting.json` and confirm that the deployment succeeds. Follow any explicit request for local-only work.
 
+GitHub `pcs1265/SurV` and the Sites project have separate `main` branches. For a GitHub-based deployment, pull GitHub `main`, then use the Sites skill to obtain a temporary credential for the project's source repository. Pass credentials through stdin. Fetch the Sites branch and preserve its history when syncing the GitHub tree. If the branches have diverged, make a merge commit for Sites with both branch tips as parents and verify that its tree matches GitHub `main`.
+
+Build and package that source, push it to the Sites source branch, and verify the remote HEAD. Save a Sites version using that verified commit SHA and its matching archive, then deploy the saved version and wait for success. A GitHub push alone does not update the Sites source branch.
+
 ## Coding Style and Naming
 
 Use TypeScript and keep data and rendering independent of React. Use PascalCase for React components and kebab-case for other multiword source modules. Follow neighboring files for indentation and strings. If you introduce a formatter or linter, check in its configuration and record its command.
