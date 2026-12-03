@@ -1,7 +1,6 @@
 import type { PlanetAppearance } from './space-scene';
 import type { CelestialRotation } from './celestial-rotation';
 import { atmosphereOptics, type PlanetAtmosphere } from './atmosphere';
-import { condensateClouds } from './cloud-climate';
 import { earthGravityParameter, standardGravity, stellarLuminosity, type Orbit } from './stellar-system';
 
 export interface Planet {
@@ -39,6 +38,7 @@ export const planets: Planet[] = [
         absorptionScaleHeight: .038,
         airglow: { altitude: .044, width: .016, emission: [.001, .008, .017] },
         layers: [
+          { kind: 'cloud', altitude: .009, thickness: .014, color: [.79, .87, .95], coverage: .56, opacity: .78 },
           { kind: 'aurora', altitude: 90 / 6130, thickness: 335 / 6130, latitude: 69,
             color: [.24, 1, .26], upperColor: [1, .035, .024], intensity: .27 },
         ],
@@ -73,13 +73,15 @@ export const planets: Planet[] = [
     appearance: { terrain: 'gas', seed: 77 },
     atmosphere: {
       pressureBar: .62,
-      composition: [{ gas: 'hydrogen', percent: 86.88 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }, { gas: 'ammonia', percent: .12 }],
+      composition: [{ gas: 'hydrogen', percent: 87 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }],
       optics: {
         height: .16,
         molecularScaleHeight: .041,
         aerosols: { scaleHeight: .019, opticalDepth550: .095, angstromExponent: .2, singleScatteringAlbedo: [.94, .95, .96], asymmetry: [.57, .59, .61] },
         absorptionScaleHeight: .033,
         layers: [
+          { kind: 'cloud', altitude: .012, thickness: .008, color: [.81, .66, .95], coverage: .52, opacity: .48 },
+          { kind: 'cloud', altitude: .026, thickness: .012, color: [.88, .9, 1], coverage: .36, opacity: .29 },
           // Galileo saw visible hydrogen emission as red. The published blue image is tinted.
           { kind: 'aurora', spectrum: 'hydrogen', altitude: .026, thickness: .023, latitude: 72,
             color: [1, .17, .12], intensity: .13 },
@@ -115,10 +117,7 @@ export function surfaceGravity(planet: Planet) {
 }
 
 export function planetAppearance(planet: Planet): PlanetAppearance {
-  const optics = atmosphereOptics(planet.atmosphere, surfaceGravity(planet));
-  const layers = optics.layers ?? [];
-  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain);
-  return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
+  return { ...planet.appearance, atmosphere: atmosphereOptics(planet.atmosphere, surfaceGravity(planet)) };
 }
 
 export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLuminosity) {

@@ -1,6 +1,6 @@
 import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
-import { hash, mix, TAU } from './spherical-noise';
+import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 import { auroraBandOffsets, auroraBandStrengths, auroraLatitudeRange } from './aurora-profile';
 
 export const layerTextureWidth = 768;
@@ -18,13 +18,13 @@ export function createAtmosphereTexture(
   const mask = new Uint8Array(width * height * layers.length * layerTextureChannels);
   const longitude = Array.from({ length: width }, (_, column) => {
     const angle = column * TAU / width;
-    return { cos: Math.cos(angle), sin: Math.sin(angle) };
+    return { angle, cos: Math.cos(angle), sin: Math.sin(angle) };
   });
   for (const [index, layer] of layers.entries()) {
     const layerSeed = seed + (index + 1) * 31337;
     const hydrogen = layer.kind === 'aurora' && layer.spectrum === 'hydrogen';
     const arcs = layer.kind === 'aurora' ? initialAuroraState(layerSeed, hydrogen) : undefined;
-    const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
+    const clouds = layer.kind === 'cloud' && planet.terrain === 'ocean' ? initialCloudState(layer, layerSeed, planet) : undefined;
     const tilt = .12 + .12 * hash(11, 0, 0, seed);
     const azimuth = TAU * hash(12, 0, 0, seed);
     const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
@@ -36,7 +36,7 @@ export function createAtmosphereTexture(
       const y = Math.sin(latitude);
       const horizontal = Math.cos(latitude);
       for (let column = 0; column < width; column++) {
-        const { cos, sin } = longitude[column];
+        const { angle, cos, sin } = longitude[column];
         const x = horizontal * cos;
         const z = horizontal * sin;
         const pixel = ((index * height + row) * width + column) * layerTextureChannels;
@@ -49,7 +49,11 @@ export function createAtmosphereTexture(
           const above = mix(clouds.data[(top * clouds.width + left) * 4], clouds.data[(top * clouds.width + right) * 4], u);
           const below = mix(clouds.data[(bottom * clouds.width + left) * 4], clouds.data[(bottom * clouds.width + right) * 4], u);
           density = mix(above, below, weatherRow - top) / 255;
-        } else if (layer.kind === 'aurora') {
+        } else if (layer.kind === 'cloud') {
+          const warp = noise(x * 4, y * 4, z * 4, layerSeed - 1) - .5;
+          const weather = fractalNoise(x + warp * .28, y * 1.8, z - warp * .3, layerSeed, 6);
+          density = (weather - (.7 - layer.coverage * .37)) * 5;
+        } else {
           // Convert the surface map's longitude and south-positive latitude to magnetic coordinates.
           const mx = ca * z - sa * x;
           const rotatedZ = sa * z + ca * x;

@@ -70,6 +70,7 @@ const rocky: Planet = {
     ...planets[1].atmosphere, pressureBar: .016,
     optics: { height: .024, molecularScaleHeight: .007,
       aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 },
+      layers: [{ kind: 'cloud', altitude: .006, thickness: .008, color: [.58, .38, .25], coverage: .34, opacity: .38 }],
     },
   },
   description: '검은 용암 지각 사이로 주황색 화산 지대가 이어집니다.',

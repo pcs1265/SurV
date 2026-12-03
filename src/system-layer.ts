@@ -102,12 +102,6 @@ function createPlanetMesh(
     vertexShader,
     fragmentShader: surfaceShader,
   });
-  const gasDeckMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0, OPAQUE_GAS_DECK: 1 },
-    uniforms: optics,
-    vertexShader,
-    fragmentShader: atmosphereShader,
-  });
   const atmosphereMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0 },
     uniforms: optics,
@@ -170,7 +164,7 @@ function createPlanetMesh(
       optics.weatherDetail.value = 0;
       optics.weatherRows.value = layers.map(() => 0);
       optics.gasGiant.value = gasGiant;
-      surface.material = gasGiant ? gasDeckMaterial : surfaceMaterial;
+      surface.visible = !gasGiant;
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
@@ -191,7 +185,7 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
-      for (const material of [surface.material, atmosphereMaterial]) {
+      for (const material of [surfaceMaterial, atmosphereMaterial]) {
         if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
         material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
@@ -199,7 +193,6 @@ function createPlanetMesh(
       }
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
-      surface.scale.setScalar(gasGiant ? optics.atmosphereRadius.value : 1);
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
@@ -251,7 +244,6 @@ function createPlanetMesh(
       optics.weatherMap.value?.dispose();
       solarTable?.dispose();
       surfaceMaterial.dispose();
-      gasDeckMaterial.dispose();
       atmosphereMaterial.dispose();
       group.removeFromParent();
     },

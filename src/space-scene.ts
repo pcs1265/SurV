@@ -8,7 +8,7 @@ export const cloudDeckScaleHeight = .012;
 
 // Layer altitude is measured in planet radii and color is linear RGB.
 export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
-  { kind: 'cloud'; thickness?: number; coverage: number; opacity: number; circulation?: 'fronts' | 'jets' | 'sheets' }
+  { kind: 'cloud'; thickness?: number; coverage: number; opacity: number }
   | { kind: 'aurora'; latitude: number; intensity: number; thickness?: number; upperColor?: Vec3; spectrum?: 'hydrogen' }
 );
 

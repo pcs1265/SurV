@@ -25,56 +25,9 @@ interface LayerSimulation {
   write: (data: Uint8Array, offset: number, blend: number) => void;
 }
 
-function stratifiedClouds(
-  layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, width: number, height: number,
-): LayerSimulation {
-  const zonal = layer.circulation === 'jets';
-  const density = new Float32Array(width * height);
-  const drift = new Float32Array(height);
-  const phase = hash(0, 1, 0, seed) * TAU;
-  for (let row = 0; row < height; row++) {
-    const latitude = (row / (height - 1) - .5) * Math.PI;
-    const ring = Math.cos(latitude);
-    const y = Math.sin(latitude);
-    const jetPhase = latitude * (18 + 8 * hash(1, 0, 0, seed)) + phase;
-    drift[row] = (zonal ? 1.45 * Math.sin(jetPhase) : .36 + .27 * Math.cos(latitude * 5)) * ring;
-    for (let column = 0; column < width; column++) {
-      const longitude = column / width * TAU;
-      const x = Math.cos(longitude) * ring, z = Math.sin(longitude) * ring;
-      const eddy = noise(x * 4, y * 9, z * 4, seed);
-      const filament = noise(x * 7, y * 38, z * 7, seed + 1);
-      const band = .5 + .5 * Math.cos(jetPhase + (eddy - .5) * 2.4 * ring);
-      const field = zonal ? .68 * band + .32 * filament : .48 * eddy + .52 * filament;
-      const threshold = (zonal ? .59 : .72) - layer.coverage * .38;
-      density[row * width + column] = clamp((field - threshold) / (zonal ? .52 : .32));
-    }
-  }
-  let tick = 1;
-  return {
-    step(nextTick) { tick = nextTick; },
-    write(data, offset, blend) {
-      for (let row = 0; row < height; row++) {
-        const shift = ((tick - 1 + blend) * drift[row] % width + width) % width;
-        const start = Math.floor(shift);
-        for (let column = 0; column < width; column++) {
-          const left = (column + start) % width;
-          const right = (left + 1) % width;
-          const index = offset + (row * width + column) * 4;
-          const amount = mix(density[row * width + left], density[row * width + right], shift - start);
-          data[index] = Math.round(amount * 255);
-          data[index + 1] = Math.round((zonal ? .2 + .25 * amount : .1 + .3 * amount) * 255);
-        }
-      }
-    },
-  };
-}
-
 function cloudSimulation(
   layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance, width: number, height: number,
 ): LayerSimulation {
-  if (layer.circulation === 'jets' || layer.circulation === 'sheets') {
-    return stratifiedClouds(layer, seed, width, height);
-  }
   // Keep the wind's angular velocity and convergence at the same physical scale on either grid.
   const longitudeScale = width / cloudWidth;
   const latitudeScale = (height - 1) / (cloudHeight - 1);
