@@ -75,7 +75,7 @@ export const galacticMedium = /* glsl */ `
     // Broad ramps feather the edge of each filament and go neutral at the filtered mean.
     float dense = smoothstep(0.21, 0.79, strands) - 0.5;
     float fringe = smoothstep(0.24, 0.76, wisps) - 0.5;
-    return 1.15 * dense + 0.43 * fringe;
+    return 0.58 * dense + 0.24 * fringe;
   }
 
   float resolvedDustContrast(vec3 observer, vec3 ray, vec2 span, float pixelAngle) {

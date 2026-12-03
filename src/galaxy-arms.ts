@@ -61,6 +61,32 @@ export function spiralDensity(radius: number, angle: number) {
   return [Math.min(1, young), Math.min(1, dust)] as const;
 }
 
+function averageClouds(source: Uint8Array, target: Uint8Array, lineStride: number, sampleStride: number) {
+  const radius = 7;
+  const last = armMapSize - 1;
+  const count = 2 * radius + 1;
+  const step = 4 * sampleStride;
+  for (let line = 0; line < armMapSize; line++) {
+    const start = 4 * line * lineStride + 1;
+    let dust = radius * source[start];
+    let light = radius * source[start + 1];
+    for (let i = 0; i <= radius; i++) {
+      const index = start + i * step;
+      dust += source[index];
+      light += source[index + 1];
+    }
+    for (let i = 0; i < armMapSize; i++) {
+      const index = start + i * step;
+      target[index] = Math.round(dust / count);
+      target[index + 1] = Math.round(light / count);
+      const entering = start + Math.min(last, i + radius + 1) * step;
+      const leaving = start + Math.max(0, i - radius) * step;
+      dust += source[entering] - source[leaving];
+      light += source[entering + 1] - source[leaving + 1];
+    }
+  }
+}
+
 export function spiralDensityMap() {
   const data = new Uint8Array(armMapSize * armMapSize * 4);
   const cellSize = (2 * armMapRadius) / armMapSize;
@@ -94,6 +120,13 @@ export function spiralDensityMap() {
       data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
       data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
     }
+  }
+
+  // Two separable averages give the clouds a soft taper with the same GPU texture and sampling cost.
+  const scratch = new Uint8Array(data.length);
+  for (let pass = 0; pass < 2; pass++) {
+    averageClouds(data, scratch, armMapSize, 1);
+    averageClouds(scratch, data, 1, armMapSize);
   }
   return data;
 }
