@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { GraphicsPanel, PerformanceOverlay } from './GraphicsPanel';
+import { readGraphicsSettings, saveGraphicsSettings } from './graphics-settings';
 import { PlanetViewport, type ViewportActions, type ViewportStatus } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
+import { describeError, ErrorScreen } from './ErrorScreen';
 import type { ObservationView } from './viewport-controls';
 import { planetPhysicalMetrics, type Planet } from './planets';
 import { distanceFromOrion, orionSystem, systems, type StarSystem } from './galaxy';
@@ -278,12 +281,12 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
+  const [graphicsSettings, setGraphicsSettings] = useState(readGraphicsSettings);
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [gpuIssue, setGpuIssue] = useState<'unsupported' | 'recovering' | 'failed'>();
+  const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
   const [rendererAttempt, setRendererAttempt] = useState(0);
-  const [contextLossStatus, setContextLossStatus] = useState('');
-  const recovering = gpuIssue === 'recovering';
-  const unavailable = gpuIssue === 'unsupported' || gpuIssue === 'failed';
+  const recovering = gpuIssue?.kind === 'recovering';
+  const unavailable = Boolean(gpuIssue) && !recovering;
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
   const galaxyControls = useRef<GalaxyMapControls>(null);
@@ -323,7 +326,7 @@ export function App() {
   const handleRendererError = useCallback((error: unknown) => {
     console.warn('Space renderer failed', error);
     setPresentedScene(null);
-    setGpuIssue('failed');
+    setGpuIssue({ kind: 'failed', detail: describeError(error) });
   }, []);
 
   useEffect(() => {
@@ -346,18 +349,27 @@ export function App() {
             element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
           },
           onFrame: setPresentedScene,
-          onContextLost: status => {
-            setContextLossStatus(status);
+          onContextLost: ({ status, destination, buffer, textures, geometries, compatibilityMode }) => {
             setPresentedScene(null);
-            setGpuIssue('recovering');
+            setGpuIssue({ kind: 'recovering', detail: [
+              'webglcontextlost',
+              `브라우저 메시지 — ${status || '제공되지 않음'}`,
+              `렌더링 대상 — ${destination === 'galaxy' ? '은하 지도' : destination ?? '미지정'}`,
+              `렌더링 해상도 — ${buffer.join(' × ')} px`,
+              `텍스처 ${textures}개 · 지오메트리 ${geometries}개`,
+              `그래픽 설정 — ${compatibilityMode ? '호환 모드' : '기본 모드'}`,
+            ].join('\n') });
           },
-          onContextRestored: () => setGpuIssue(current => current === 'recovering' ? undefined : current),
+          onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
           onError: handleRendererError,
         });
         setRenderer(renderer);
       } catch (error) {
-        if (error instanceof WebGLUnavailableError) setGpuIssue('unsupported');
-        else throw error;
+        if (!(error instanceof WebGLUnavailableError)) throw error;
+        setGpuIssue({ kind: 'creation-failed', detail: [
+          'WebGL 2 초기화 실패',
+          `브라우저 메시지 — ${error.status || '제공되지 않음'}`,
+        ].join('\n') });
       }
     }).catch(error => {
       if (!signal.aborted) handleRendererError(error);
@@ -368,6 +380,11 @@ export function App() {
       renderer?.dispose();
     };
   }, [handleRendererError, rendererAttempt]);
+
+  useEffect(() => {
+    renderer?.setGraphicsSettings(graphicsSettings);
+    saveGraphicsSettings(graphicsSettings);
+  }, [renderer, graphicsSettings]);
 
   useEffect(() => {
     renderer?.setDestination(destination);
@@ -410,10 +427,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (unavailable) {
-      document.title = `${gpuIssue === 'unsupported' ? 'WebGL 2 필요' : '그래픽 오류'} · 성간 항로`;
-      return;
-    }
+    if (unavailable) return;
     const sectionSelector = inGalaxy || viewing ? '.explorer' : '.app-scroll';
     const heading = main.current?.querySelector<HTMLElement>(`${sectionSelector} [data-page-heading]`);
     if (heading) {
@@ -428,7 +442,7 @@ export function App() {
     focusPage.current = false;
     if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
     heading?.focus({ preventScroll: true });
-  }, [route, inGalaxy, unavailable, gpuIssue, viewing]);
+  }, [route, inGalaxy, unavailable, viewing]);
 
   return (
     <>
@@ -492,6 +506,10 @@ export function App() {
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
           onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
+          settingsPanel={<GraphicsPanel settings={graphicsSettings} onChange={setGraphicsSettings} />}
+          overlay={graphicsSettings.performanceOverlay && <PerformanceOverlay
+            renderer={renderer} settings={graphicsSettings} scene={title}
+            target={route.page === 'observe' ? route.planet.name : route.page === 'observe-central' ? central.name : system.name} />}
           help={inGalaxy || route.page === 'map' ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
           timeControl={viewing && <div className="controls camera-controls">
             <button type="button" aria-label={timeLabel} title={timeLabel} disabled={busy || !localCamera.timeEnabled}
@@ -580,23 +598,19 @@ export function App() {
         )}
       </main>
       {gpuIssue && (
-        <div className={recovering ? 'webgl-recovery' : 'webgl-error'}>
-          <div className={recovering ? 'webgl-error' : undefined} role={recovering ? 'status' : 'alert'}>
-            <h1>{gpuIssue === 'unsupported' ? 'WebGL 2를 사용할 수 없습니다'
-              : recovering ? '그래픽 연결이 끊겼습니다' : '관측 화면을 그리지 못했습니다'}</h1>
-            <p>{gpuIssue === 'unsupported'
-              ? '성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.'
-              : recovering ? '연결이 복구되면 관측을 이어갑니다.'
-                : '다시 시도하면 현재 페이지에서 그래픽 연결을 새로 시작합니다.'}</p>
-            {recovering && contextLossStatus && <p>{contextLossStatus}</p>}
-            <button type="button" className="details-link" onClick={() => {
-              setPresentedScene(null);
-              setRenderer(undefined);
-              setGpuIssue(undefined);
-              setRendererAttempt(attempt => attempt + 1);
-            }}>다시 시도</button>
-          </div>
-        </div>
+        <ErrorScreen
+          title={gpuIssue.kind === 'creation-failed' ? '그래픽 연결을 시작하지 못했습니다'
+            : recovering ? '그래픽 연결이 끊겼습니다' : '관측 화면을 그리지 못했습니다'}
+          message={gpuIssue.kind === 'creation-failed'
+            ? '브라우저에서 WebGL 2 연결을 만들지 못했습니다. 다시 시도해도 계속 실패하면 브라우저를 완전히 종료한 뒤 다시 열어 주세요.'
+            : recovering ? '연결이 복구되면 관측을 이어갑니다.'
+              : '다시 시도하면 현재 페이지에서 그래픽 연결을 새로 시작합니다.'}
+          detail={gpuIssue.detail} recovering={recovering} onRetry={() => {
+            setPresentedScene(null);
+            setRenderer(undefined);
+            setGpuIssue(undefined);
+            setRendererAttempt(attempt => attempt + 1);
+          }} />
       )}
     </>
   );

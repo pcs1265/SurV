@@ -30,12 +30,13 @@ const menus = [
   { id: 'target', label: '대상', icon: 'target-icon' },
   { id: 'directory', label: '검색', icon: 'search-icon' },
   { id: 'camera', label: '시점', icon: 'reset-icon' },
+  { id: 'settings', label: '메뉴', icon: 'menu-icon' },
 ] as const;
 
 type ExplorerMenu = typeof menus[number]['id'];
 
 export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, onSelect,
-  camera, onZoom, onReset, scale, help, timeControl, extra, children }: {
+  camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, children }: {
   active: boolean;
   pending: boolean;
   busy: boolean;
@@ -53,6 +54,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   help: ReactNode;
   timeControl?: ReactNode;
   extra?: ReactNode;
+  settingsPanel: ReactNode;
+  overlay?: ReactNode;
   children: ReactNode;
 }) {
   const [menu, setMenu] = useState<ExplorerMenu | null>('target');
@@ -104,6 +107,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <div className="stage explorer-stage">
         {children}
       </div>
+      {active && overlay}
       <div className="explorer-footer">
         <nav className="explorer-bar" aria-label="탐색 메뉴">
           {menus.map(({ id, label, icon }) => (
@@ -145,6 +149,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         </div>
         <p className="explorer-help" id="explorer-help">{help}</p>
         {extra}
+      </section>
+      <section className="explorer-menu-panel explorer-settings hud-panel" id="explorer-settings"
+        aria-labelledby="graphics-settings-title" hidden={!open('settings')}>
+        {settingsPanel}
       </section>
       <section className="explorer-menu-panel explorer-directory hud-panel" id="explorer-directory" aria-label="관측 대상 목록"
         hidden={!open('directory')} inert={busy}>

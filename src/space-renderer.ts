@@ -1,22 +1,67 @@
 import { Color, Vector3, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameQuality } from './frame-quality';
+import { createFrameCompletion } from './frame-completion';
 import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import type { StarSystem } from './galaxy';
 import { clamp } from './planets';
+import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
 const scaleFlightDuration = 1800;
+const frameHistoryWindow = 2000;
+const frameHistoryLimit = 240;
+const frameHistoryIdleGap = 1000;
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
+
+interface RenderPerformance {
+  frameTime: number;
+  interval?: number;
+  cpuScene: number;
+  cpuPost: number;
+  dispatchDelay: number;
+  sceneDrawCalls: number;
+  postDrawCalls: number;
+  triangles: number;
+  points: number;
+  textures: number;
+  geometries: number;
+  width: number;
+  height: number;
+  pixelRatio: number;
+  nativeWidth: number;
+  nativeHeight: number;
+  renderScale: number;
+  appliedScale: number;
+  samples: number;
+  atmosphereDetail?: number;
+  flying: boolean;
+  realtimePlayback: boolean;
+  cameraDistance?: number;
+}
+
+type ContextLossDiagnostics = {
+  status: string;
+  destination?: string;
+  buffer: [number, number];
+  textures: number;
+  geometries: number;
+  compatibilityMode: boolean;
+};
 const galaxyOverviewBrightness = 1.5;
 const frameCheckInterval = 120;
+const recoveryPendingKey = 'space-renderer-recovery-pending';
 
-export class WebGLUnavailableError extends Error {}
+export class WebGLUnavailableError extends Error {
+  constructor(readonly status: string) {
+    super('Could not create a WebGL 2 context');
+  }
+}
 
 interface FlightMarker {
   x: number;
@@ -29,14 +74,29 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onFlight: (flying: boolean) => void;
   onFlightMarker: (marker?: FlightMarker) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
-  onContextLost: (status: string) => void;
+  onContextLost: (diagnostics: ContextLossDiagnostics) => void;
   onContextRestored: () => void;
   onError: (error: unknown) => void;
 }) {
   const contextOptions = { alpha: false, antialias: false, premultipliedAlpha: false };
-  const context = canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null;
-  if (!context) throw new WebGLUnavailableError('Could not create a WebGL 2 context');
+  let status = '';
+  const onCreationError = (event: Event) => { status = (event as WebGLContextEvent).statusMessage; };
+  canvas.addEventListener('webglcontextcreationerror', onCreationError);
+  let context: WebGL2RenderingContext | null;
+  try {
+    context = canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null;
+  } finally {
+    canvas.removeEventListener('webglcontextcreationerror', onCreationError);
+  }
+  if (!context) throw new WebGLUnavailableError(status);
   const gl = context;
+  const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+  let recoveryPending = false;
+  try {
+    recoveryPending = sessionStorage.getItem(recoveryPendingKey) === '1';
+    if (recoveryPending) sessionStorage.removeItem(recoveryPendingKey);
+  } catch { /* Storage may be unavailable in embedded browsers. */ }
+  const compatibilityMode = coarsePointer || recoveryPending;
   const renderer = new WebGLRenderer({ canvas, context: gl, ...contextOptions });
   renderer.autoClear = false;
   let shaderFailed = false;
@@ -45,13 +105,17 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     console.error('WebGL shader failed', context.getProgramInfoLog(program),
       context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment));
   };
-  const hdr = createHdrPipeline(renderer);
+  const hdr = createHdrPipeline(renderer, { compatibilityMode });
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
   const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
-  const quality = createFrameQuality(gl);
-  const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
-  const maxBufferSize = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+  const quality = createFrameQuality(gl, coarsePointer);
+  const completion = createFrameCompletion(gl);
+  if (recoveryPending) {
+    quality.reset(false, true);
+    systemLayer.reduceResourceUse();
+  }
+  let bufferLimits = readBufferLimits();
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -67,7 +131,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let failed = false;
   let presented: SpaceDestination = null;
   let framesUntilCheck = 0;
-  let constrained = false;
+  let constrained = recoveryPending;
   let parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
   let contextRevision = 0;
   let systemRevision = 0;
@@ -77,6 +141,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let requestedAt = 0;
   let updateSystem: { draw: FrameRequestCallback; slowPlayback: boolean } | undefined;
   let width = 0, height = 0, density = 0;
+  let nativeDensity = 1;
+  let settings = defaultGraphicsSettings;
+  let performanceFrame: RenderPerformance | undefined;
+  const frameHistory: { time: number; interval: number }[] = [];
+  let gpuRenderer: string | undefined;
 
   function invalidate() {
     if (destination && !failed && !contextLost && !document.hidden && !frame) {
@@ -101,12 +170,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     systemLayer.resize(width, height);
   }
 
-  function resizeBuffer(detail: number) {
-    const expensiveView = flying || (Boolean(sceneSystem?.blackHole) && progress === 1);
-    const budget = constrained || expensiveView ? 900_000 : 1_400_000;
-    const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5,
-      detail * Math.sqrt(budget / (width * height)),
-      Math.min(maxWidth, maxBufferSize) / width, Math.min(maxHeight, maxBufferSize) / height);
+  function readBufferLimits() {
+    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+    const maxSize = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    return { width: Math.min(maxWidth, maxSize), height: Math.min(maxHeight, maxSize) };
+  }
+
+  function resizeBuffer() {
+    nativeDensity = window.devicePixelRatio || 1;
+    const requestedDensity = nativeDensity * (settings.renderScale / 100);
+    const nextDensity = Math.min(requestedDensity, bufferLimits.width / width, bufferLimits.height / height);
     const bufferWidth = Math.max(1, Math.floor(width * nextDensity));
     const bufferHeight = Math.max(1, Math.floor(height * nextDensity));
     if (density === nextDensity && canvas.width === bufferWidth && canvas.height === bufferHeight) return;
@@ -119,7 +192,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
   function reduceResourceUse() {
     constrained = true;
+    recoveryPending = true;
+    try {
+      sessionStorage.setItem(recoveryPendingKey, '1');
+    } catch { /* Continue with reduced settings for this renderer. */ }
     quality.reset(contextLost, true);
+    completion.reset(contextLost);
     systemLayer.reduceResourceUse();
     if (!contextLost) hdr.releaseTargets();
     framesUntilCheck = 0;
@@ -134,6 +212,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function reportRenderError(error: unknown) {
     if (gl.isContextLost()) return;
     failed = true;
+    completion.reset();
     cancelAnimationFrame(frame);
     frame = 0;
     setFlying(false);
@@ -179,7 +258,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
   function renderFrame(time: number, frameRequestedAt: number) {
     if (!destination || !sharedShadersReady) return;
+    const profile = settings.performanceOverlay;
+    const dispatchDelay = profile ? Math.max(0, performance.now() - frameRequestedAt) : 0;
     const enteringGalaxy = destination === 'galaxy';
+    if (!enteringGalaxy && !completion.canSubmitObservation(time)) {
+      // Keep the newest camera input pending until the GPU can accept a frame.
+      invalidate();
+      return;
+    }
     let slowPlayback = false;
     if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
@@ -210,12 +296,53 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     progress = nextProgress;
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
-    const timing = quality.begin(time, frameRequestedAt, slowPlayback);
+    const timing = quality.begin(time, frameRequestedAt, slowPlayback, profile);
+    const selectedDetail = settings.atmosphere === 'auto' ? timing.detail : atmosphereDetails[settings.atmosphere];
+    const detail = flying ? Math.min(selectedDetail, .48) : selectedDetail;
+    const { info } = renderer;
+    if (profile) {
+      info.autoReset = false;
+      info.reset();
+    }
+    const started = profile ? performance.now() : 0;
     try {
-      resizeBuffer(timing.detail);
-      drawScene(flying ? Math.min(timing.detail, .48) : timing.detail, overview, sample);
-      hdr.present();
+      resizeBuffer();
+      drawScene(detail, overview, sample);
+      const postStarted = profile ? performance.now() : 0;
+      const sceneDrawCalls = profile ? info.render.calls : 0;
+      if (profile) timing.beginPost();
+      hdr.present(settings.bloom);
+      if (profile) {
+        const postEnded = performance.now();
+        const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
+        const interval = performanceFrame && time - performanceFrame.frameTime;
+        if (!performanceFrame || performanceFrame.realtimePlayback !== slowPlayback
+          || frameRequestedAt - performanceFrame.frameTime >= frameHistoryIdleGap) {
+          frameHistory.length = 0;
+        } else if (interval !== undefined && interval > 0) {
+          frameHistory.push({ time, interval });
+          if (frameHistory.length > frameHistoryLimit) frameHistory.shift();
+        }
+        performanceFrame = {
+          frameTime: time, interval,
+          cpuScene: postStarted - started, cpuPost: postEnded - postStarted, dispatchDelay,
+          sceneDrawCalls, postDrawCalls: info.render.calls - sceneDrawCalls,
+          triangles: info.render.triangles, points: info.render.points,
+          textures: info.memory.textures, geometries: info.memory.geometries,
+          width: canvas.width, height: canvas.height, pixelRatio: density, samples: hdr.samples,
+          nativeWidth: Math.max(1, Math.floor(width * nativeDensity)),
+          nativeHeight: Math.max(1, Math.floor(height * nativeDensity)),
+          renderScale: settings.renderScale,
+          appliedScale: Math.round(density / nativeDensity * 100),
+          atmosphereDetail: progress === 0 ? undefined : sceneSystem?.blackHole ? detail : Math.max(.55, detail),
+          flying, realtimePlayback: slowPlayback,
+          cameraDistance: camera ? Math.hypot(
+            camera.position[0] - camera.target[0], camera.position[1] - camera.target[1], camera.position[2] - camera.target[2],
+          ) : undefined,
+        };
+      }
     } finally {
+      if (profile) info.autoReset = true;
       timing.end();
     }
 
@@ -233,9 +360,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
+    if (profile || !enteringGalaxy) completion.submit(profile);
     if (progress === end && presented !== destination) {
       presented = destination;
       events.onFrame(destination);
+    }
+    if (progress === end && recoveryPending) {
+      recoveryPending = false;
+      try {
+        sessionStorage.removeItem(recoveryPendingKey);
+      } catch { /* Rendering can continue when storage is unavailable. */ }
     }
     if (progress !== end) invalidate();
   }
@@ -268,9 +402,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       };
       if (sample.drawSystem) {
         systemLayer.draw(sample.view, hours, system.position, emission => {
-          begin(emission, !flying && !system.blackHole && detail >= .82);
+          const multisample = settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82);
+          begin(emission, !flying && !system.blackHole && multisample);
           if (!system.blackHole) drawSky();
-        }, detail);
+        }, detail, settings.cloudDetail);
       } else {
         begin(undefined, false);
         drawSky();
@@ -284,7 +419,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
     if (document.hidden) {
-      quality.reset(contextLost, constrained);
+      completion.reset(contextLost);
+      performanceFrame = undefined;
+      quality.reset(contextLost);
       cancelAnimationFrame(frame);
       frame = 0;
     } else invalidate();
@@ -293,14 +430,17 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     event.preventDefault();
     const { statusMessage } = event as WebGLContextEvent;
     contextLost = true;
+    performanceFrame = undefined;
     contextRevision++;
-    console.warn('WebGL context lost', {
+    const diagnostics: ContextLossDiagnostics = {
       status: statusMessage,
       destination: typeof destination === 'string' ? destination : destination?.id,
       buffer: [canvas.width, canvas.height],
       textures: renderer.info.memory.textures,
       geometries: renderer.info.memory.geometries,
-    });
+      compatibilityMode: compatibilityMode || constrained,
+    };
+    console.warn('WebGL context lost', diagnostics);
     reduceResourceUse();
     // Dispose while the context is lost so Three.js detaches the disposal listeners
     // that hold its old WebGL handles. The CPU data can be uploaded after restoration.
@@ -312,11 +452,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     progress = undefined;
     previousTime = undefined;
     setFlying(false);
-    events.onContextLost(statusMessage);
+    events.onContextLost(diagnostics);
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    bufferLimits = readBufferLimits();
     quality.reset(false, constrained);
+    gpuRenderer = undefined;
     parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
     sharedShadersReady = systemShadersReady = !parallelShaders;
     failed = false;
@@ -336,11 +478,39 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   prepareSharedShaders();
 
   return {
+    setGraphicsSettings(next: GraphicsSettings) {
+      if (settings === next) return;
+      settings = next;
+      completion.resetMetrics();
+      quality.reset(contextLost);
+      performanceFrame = undefined;
+      invalidate();
+    },
+    getPerformanceSnapshot() {
+      if (!performanceFrame || contextLost || failed) return undefined;
+      if (gpuRenderer === undefined) {
+        const info = gl.getExtension('WEBGL_debug_renderer_info');
+        gpuRenderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) as string;
+      }
+      const cutoff = performanceFrame.frameTime - frameHistoryWindow;
+      const intervals = frameHistory.filter(frame => frame.time > cutoff)
+        .map(frame => frame.interval).sort((a, b) => a - b);
+      const cadence = intervals.length >= 5 ? {
+        count: intervals.length,
+        average: intervals.reduce((sum, interval) => sum + interval, 0) / intervals.length,
+        p95: intervals[Math.ceil(intervals.length * .95) - 1],
+        peak: intervals[intervals.length - 1],
+      } : undefined;
+      return { ...performanceFrame, cadence, gpu: quality.getGpuTiming(), completion: completion.snapshot(), renderer: gpuRenderer };
+    },
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
+      completion.resetMetrics();
+      performanceFrame = undefined;
+      if (next && settings.performanceOverlay) quality.reset(contextLost);
       if (!next) {
-        quality.reset(contextLost, constrained);
+        quality.reset(contextLost);
         hdr.releaseTargets();
         presented = null;
         progress = undefined;
@@ -381,7 +551,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       cancelAnimationFrame(frame);
       observer.disconnect();
       listeners.abort();
-      quality.reset(contextLost, constrained);
+      completion.reset(contextLost);
+      quality.reset(contextLost);
       systemLayer.dispose();
       galaxyLayer.dispose();
       hdr.dispose();

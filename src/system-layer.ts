@@ -73,7 +73,8 @@ function opticalUniforms() {
     emission: { value: new Vector3() },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
-    weatherDetail: { value: 0 },
+    weatherReady: { value: false },
+    cloudDetail: { value: true },
     weatherMap: { value: null as DataTexture | null },
     weatherGrid: { value: new Vector3() },
     weatherRows: { value: [] as number[] },
@@ -84,9 +85,9 @@ function opticalUniforms() {
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
+    cloudRotation: { value: new Vector2(1, 0) },
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
-    useSolarTransmissionTable: { value: false },
     terrain: { value: null as DataTexture | null },
     surfaceTerrain: { value: null as CubeTexture | null },
     gasGiant: { value: false },
@@ -99,7 +100,7 @@ function createPlanetMesh(
 ) {
   const optics = { ...opticalUniforms(), radianceScale };
   const surfaceMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
     uniforms: optics,
     vertexShader,
     fragmentShader: surfaceShader,
@@ -110,7 +111,7 @@ function createPlanetMesh(
     fragmentShader: gasDeckShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
     uniforms: optics,
     vertexShader,
     fragmentShader: atmosphereShader,
@@ -175,7 +176,7 @@ function createPlanetMesh(
       optics.weatherMap.value?.dispose();
       weather?.dispose();
       optics.weatherMap.value = null;
-      optics.weatherDetail.value = 0;
+      optics.weatherReady.value = false;
       optics.weatherRows.value = layers.map(() => 0);
       weather = layers.length ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
         if (optics.weatherMap.value) {
@@ -185,6 +186,7 @@ function createPlanetMesh(
           optics.weatherMap.value = sceneTexture(atlas.data, atlas.width, atlas.height);
           optics.weatherGrid.value.set(atlas.width, atlas.cloudRows, atlas.height);
           optics.weatherRows.value = atlas.layerRows;
+          optics.weatherReady.value = true;
         }
       }) : undefined;
       optics.gasGiant.value = gasGiant;
@@ -210,10 +212,16 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
+      const gasGiantDefine = Number(gasGiant);
+      const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
-        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
-        material.defines.ATMOSPHERE_LAYERS = layers.length;
-        material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
+        const { defines } = material;
+        if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
+          && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine) continue;
+        defines.ATMOSPHERE_LAYERS = layers.length;
+        defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
+        defines.PLANET_GAS_GIANT = gasGiantDefine;
+        defines.USE_SOLAR_TRANSMISSION_TABLE = solarTableDefine;
         material.needsUpdate = true;
       }
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
@@ -221,7 +229,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, exposure: number, quality: number, screenRadius: number,
+      elapsedHours: number, exposure: number, quality: number, screenRadius: number, cloudDetail: boolean,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
@@ -236,25 +244,26 @@ function createPlanetMesh(
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
-      const useTable = optics.atmosphereRadius.value > 1;
-      if (useTable && !solarTableReady) {
+      optics.cloudDetail.value = cloudDetail;
+      if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
         solarTable ??= createSolarTransmissionTarget(renderer);
         solarBaker.bake(solarTable, optics);
         optics.solarTransmissionTable.value = solarTable.texture;
         solarTableReady = true;
       }
-      optics.useSolarTransmissionTable.value = useTable;
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
-      // Subpixel weather never needs an atlas. Fade in the detail as the planet grows.
-      const weatherDetail = Math.min(1, Math.max(0, (screenRadius - 6) / 10));
-      if (weatherDetail > 0) weather?.advance(elapsedHours);
-      optics.weatherDetail.value = optics.weatherMap.value ? weatherDetail : 0;
+      const cloudAngle = optics.atmosphereMotion.value.x * TAU;
+      optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
+      // Skip simulation updates for subpixel planets. An existing atlas keeps
+      // rendering at full strength as the planet moves farther from the camera.
+      if (screenRadius >= 1) weather?.advance(elapsedHours);
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
-      optics.viewToBody.value.setFromMatrix4(transform);
+      // Shader ray lengths are already expressed in planet radii.
+      optics.viewToBody.value.setFromMatrix4(transform).multiplyScalar(group.scale.x);
     },
     dispose() {
       weather?.dispose();
@@ -569,7 +578,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1,
+      quality = 1, cloudDetail = true,
     ) {
       const camera = prepareCamera(view);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
@@ -617,7 +626,7 @@ export function createSystemLayer(
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius, cloudDetail);
           }
         }
       }

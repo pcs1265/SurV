@@ -6,7 +6,11 @@ export const opaqueDeckRadius = .95;
 
 export const solarOptics = /* glsl */ `
   uniform float atmosphereRadius;
-  uniform bool gasGiant;
+  #ifdef PLANET_GAS_GIANT
+    const bool gasGiant = PLANET_GAS_GIANT == 1;
+  #else
+    uniform bool gasGiant;
+  #endif
   uniform vec3 scaleHeights;
   uniform vec3 molecularCoefficient;
   uniform vec3 aerosolExtinction;
