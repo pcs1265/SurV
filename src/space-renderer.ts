@@ -13,6 +13,7 @@ import { createSystemLayer } from './system-layer';
 const scaleFlightDuration = 1800;
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
+const galaxyOverviewBrightness = 1.5;
 
 interface FlightMarker {
   x: number;
@@ -206,7 +207,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(detail: number, overview?: GalaxyFrame, flight?: ReturnType<typeof sampleScaleFlight>) {
     if (progress === 0 && overview) {
       begin(undefined, false);
-      galaxyLayer.draw(overview, density);
+      galaxyLayer.draw(overview, density, galaxyOverviewBrightness, detail);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
       const system = sceneSystem;
@@ -223,7 +224,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       // Finish dimming before the black hole switches to its baked sky.
       const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, (progress ?? 1) * 2));
-      const skyBrightness = 1 + (systemGalaxyVolumeBrightness - 1) * skyFade;
+      const skyBrightness = galaxyOverviewBrightness
+        + (systemGalaxyVolumeBrightness - galaxyOverviewBrightness) * skyFade;
       const drawSky = () => {
         const sky = systemGalaxyFrame(sample.view, system.position, width, height);
         galaxyLayer.draw(sky, density, skyBrightness);

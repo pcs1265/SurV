@@ -1,6 +1,6 @@
 import {
   BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix3, Matrix4, Mesh,
-  OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGFormat, Scene, ShaderMaterial, SrcAlphaFactor,
+  OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
@@ -33,7 +33,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   formationTexture.minFilter = LinearFilter;
   formationTexture.magFilter = LinearFilter;
   formationTexture.needsUpdate = true;
-  const armTexture = new DataTexture(spiralDensityMap(), armMapSize, armMapSize, RGFormat);
+  const armTexture = new DataTexture(spiralDensityMap(), armMapSize, armMapSize, RGBAFormat);
   armTexture.minFilter = LinearFilter;
   armTexture.magFilter = LinearFilter;
   armTexture.needsUpdate = true;
@@ -227,12 +227,14 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  let cachedView: { frame: GalaxyFrame; density: number; brightness: number } | undefined;
+  let cachedView: { frame: GalaxyFrame; density: number; brightness: number; detail: number } | undefined;
 
-  function renderVolume(width: number, height: number) {
-    // Only the smoothly varying volume is reduced. Projected stars stay at output resolution.
+  function renderVolume(width: number, height: number, overviewDetail?: number) {
     const previous = renderer.getRenderTarget();
-    const scale = Math.min(.52, Math.sqrt(125000 / (width * height)));
+    // Use finer samples from outside the disk so dust lanes and star-forming clouds stay distinct.
+    const scale = overviewDetail === undefined
+      ? Math.min(.52, Math.sqrt(125000 / (width * height)))
+      : Math.min(.90, Math.sqrt(385000 / (width * height))) * overviewDetail;
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
@@ -249,10 +251,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     prepareShaders() {
       return Promise.all([renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera)]);
     },
-    draw(frame: GalaxyFrame, density: number, brightness = 1) {
+    draw(frame: GalaxyFrame, density: number, brightness = 1, detail?: number) {
+      const volumeDetail = detail ?? 0;
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
-      const sameView = last && last.density === density && last.brightness === brightness
+      const sameView = last && last.density === density && last.brightness === brightness && last.detail === volumeDetail
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -274,8 +277,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        renderVolume(frame.width * density, frame.height * density);
-        cachedView = { frame, density, brightness };
+        renderVolume(frame.width * density, frame.height * density, detail);
+        cachedView = { frame, density, brightness, detail: volumeDetail };
       }
       renderer.render(scene, camera);
     },

@@ -45,15 +45,15 @@ export const galacticMedium = /* glsl */ `
   // R is the stellar disk, G is the bulge, B is young populations, A is dust.
   vec4 galaxyDensity(vec3 point, vec3 footprint) {
     float radius = length(point.xz);
-    float edge = 1.0 - smoothstep(44000.0, 63000.0, radius);
-    float disk = exp(-radius / 24300.0) * edge;
+    float edge = 1.0 - smoothstep(45500.0, 63000.0, radius);
+    float disk = exp(-radius / 28600.0) * edge;
     float altitude = abs(point.y);
     vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
     vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
     vec2 oldStars = vec2(disk * exp(-altitude / 1850.0), exp(-0.5 * dot(bulge, bulge)));
     // These thin components are negligible several scale heights above the disk.
     if (disk == 0.0 || altitude > 11000.0) return vec4(oldStars, 0.0, 0.0);
-    vec2 arms = texture2D(spiralArms, point.xz * inverseArmSpan + 0.5).rg;
+    vec4 arms = texture2D(spiralArms, point.xz * inverseArmSpan + 0.5);
     float innerDisk = 1.0 - smoothstep(1100.0, 7300.0, radius);
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
@@ -65,9 +65,11 @@ export const galacticMedium = /* glsl */ `
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
     float clump = smoothstep(0.18, 0.82, 0.8 * cloud + 0.2 * fine);
-    float young = disk * (0.065 + innerDisk * 0.56 + arms.r * 2.5 + tracer * 1.6)
+    oldStars.r *= 0.80 + 0.44 * arms.a;
+    float young = disk * (0.11 + innerDisk * 0.56 + arms.r * 2.55 + tracer * 1.6)
       * exp(-altitude / 620.0) * (0.55 + clump * 1.45);
-    float dust = disk * (0.11 + innerDisk * 0.45 + arms.g * 1.2 + tracer * 0.48)
+    young += disk * arms.b * 7.6 * exp(-altitude / 460.0);
+    float dust = disk * (0.11 + innerDisk * 0.45 + arms.g * 6.0 + tracer * 0.48)
       * exp(-abs(point.y + 230.0 * (cloud - 0.5)) / 385.0) * (0.18 + 7.2 * clump * clump);
     return vec4(oldStars, young, dust);
   }
@@ -126,7 +128,7 @@ export const galacticMedium = /* glsl */ `
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
         meanThrough = mix(vec3(1.0), meanThrough, step(vec3(0.00010), opticalDepth));
-        vec3 emission = density.r * vec3(0.105, 0.126, 0.19)
+        vec3 emission = density.r * vec3(0.33, 0.34, 0.42)
           + density.g * vec3(1.34, 0.84, 0.48)
           + density.b * vec3(0.61, 0.92, 1.72);
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);

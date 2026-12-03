@@ -3,6 +3,7 @@ import { luminosityOf, solarRadiusAu, star, type Orbit, type Star } from './stel
 import type { Vec3 } from './space-scene';
 import { blackHole, type BlackHole } from './black-hole';
 import { binaryStabilityLimits } from './binary-stability';
+import { armPosition } from './galaxy-arms';
 
 export type StarSystem = {
   id: string;
@@ -27,11 +28,6 @@ export function seededRandom(seed: number) {
     mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
     return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296;
   };
-}
-
-export function spiralPosition(radius: number, arm: number, drift: number, height: number): Vec3 {
-  const angle = arm * Math.PI / 2 + Math.log1p(radius / 3600) * 1.65 + drift;
-  return [Math.cos(angle) * radius, height, Math.sin(angle) * radius];
 }
 
 const names = [
@@ -164,7 +160,7 @@ function generateSystemBase(index: number, version: number) {
   const random = seededRandom(seed);
   const name = `${names[(index - 1) % names.length]} ${Math.ceil(index / names.length)}`;
   const code = `S${String(index).padStart(3, '0')}`;
-  const origin = spiralPosition(5800 + random() * 39500, index % 4, (random() - .5) * .55, (random() - .5) * 1300);
+  const origin = armPosition(index % 4, random(), (random() - .5) * 1.8, (random() - .5) * 1300);
   const spectral = starClasses[Math.floor(random() * starClasses.length)];
   const centralStar: Star = {
     ...star, name: `${name} A`, type: spectral.type,
@@ -275,14 +271,14 @@ function generateExpandedSystem(index: number): StarSystem {
 }
 
 export const orionSystem: StarSystem = {
-  id: 'orion', name: '오리온', code: 'ORI', position: spiralPosition(26300, 1, -.06, 55),
+  id: 'orion', name: '오리온', code: 'ORI', position: armPosition(1, .45, -.3, 55),
   star, luminosity: luminosityOf(star), planets, architecture: '혼성 행성계',
 };
 
 export const systems: readonly StarSystem[] = [
   orionSystem,
   {
-    id: 'noctis', name: blackHole.name, code: 'BH-001', position: spiralPosition(17600, 3, .23, -280),
+    id: 'noctis', name: blackHole.name, code: 'BH-001', position: armPosition(2, .15, .55, -280),
     blackHole, luminosity: 0, planets: [], architecture: '블랙홀',
   },
   ...Array.from({ length: 63 }, (_, index) => generateSystem(index + 1)),
