@@ -12,14 +12,19 @@
     .boot-message:not([hidden]) { display: grid; place-content: center; min-height: 100dvh; padding: 24px; text-align: center; font: 16px/1.5 system-ui, sans-serif; box-sizing: border-box; }
     .boot-message h1 { margin: 0; }
     .boot-message a { color: #cafa89; }
+    .boot-message pre { max-height: 35dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
   </style>
 </head>
 <body>
   <div id="root">
-    <main class="boot-message" id="boot-error" hidden>
-      <h1>성간 항로</h1>
-      <p>화면을 불러오지 못했습니다.</p>
-      <a id="boot-retry" href="./">다시 열기</a>
+    <main class="boot-message" id="boot-error" role="alert" hidden>
+      <h1>화면을 불러오지 못했습니다</h1>
+      <p>다시 시도하면 현재 페이지를 새로 불러옵니다.</p>
+      <details id="boot-details" hidden>
+        <summary>오류 세부 정보</summary>
+        <pre></pre>
+      </details>
+      <a id="boot-retry" href="./">다시 시도</a>
     </main>
     <noscript><p class="boot-message">브라우저에서 JavaScript를 켜면 성간 항로를 열 수 있습니다.</p></noscript>
   </div>
@@ -29,9 +34,15 @@
     document.getElementById('boot-retry').href = retry.href;
     window.addEventListener('error', event => {
       const fallback = document.getElementById('boot-error');
-      if (fallback && (event.target instanceof HTMLScriptElement || event instanceof ErrorEvent)) {
-        fallback.hidden = false;
-      }
+      if (!fallback || !fallback.hidden) return;
+      const detail = event instanceof ErrorEvent ? event.error?.stack || event.message
+        : event.target instanceof HTMLScriptElement && event.target.type === 'module'
+          ? event.target.src : '';
+      if (!detail) return;
+      const details = document.getElementById('boot-details');
+      details.querySelector('pre').textContent = detail;
+      details.hidden = false;
+      fallback.hidden = false;
     }, true);
   </script>
   <script type="module" src="/src/main.tsx"></script>

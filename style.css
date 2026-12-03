@@ -112,18 +112,27 @@ h1, h2, h3, p { margin: 0; }
 
 .app-main { position: relative; grid-area: main; min-width: 0; min-height: 0; background: var(--surface); }
 .topbar[hidden], .app-main[hidden] { display: none; }
-.webgl-error {
-  grid-area: 1 / 1 / -1 / -1; align-self: center; justify-self: center;
-  display: grid; justify-items: center; gap: 20px; max-width: 32rem;
-  padding: 24px; text-align: center;
+.error-page {
+  grid-area: 1 / 1 / -1 / -1; display: grid; place-items: safe center; overflow: auto;
 }
-.webgl-recovery {
-  position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+.error-overlay {
+  position: fixed; inset: 0; z-index: 20; display: grid; place-items: safe center; overflow: auto;
   background: rgb(8 11 23 / .78);
 }
-.webgl-error .details-link { margin-top: 20px; }
-.webgl-error h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
-.webgl-error p { margin-top: 10px; color: var(--muted); }
+.error-screen {
+  display: grid; justify-items: center; gap: 20px; width: min(100%, 36rem);
+  padding: 24px; text-align: center;
+}
+.error-screen h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+.error-screen p { margin-top: 10px; color: var(--muted); }
+.error-details { width: 100%; min-width: 0; }
+.error-details summary { cursor: pointer; }
+.error-details pre {
+  max-height: 35dvh; overflow: auto; padding: 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  color: var(--muted); text-align: start; font: .8125rem/1.5 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .app-scroll { position: relative; background: var(--surface); height: 100%; overflow: auto; overscroll-behavior: contain; }
 .explorer {
   --explorer-menu-width: 460px;
