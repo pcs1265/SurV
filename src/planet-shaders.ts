@@ -221,7 +221,7 @@ const optics = /* glsl */ `
   #endif
 
   void traceGas(ViewRay ray, float front, float back, float totalLength, inout AtmosphereSample result) {
-    if (front <= back) return;
+    if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
     float viewSteps = ceil(18.0 * (front - back) / totalLength);
     bool inLayer = false;
     #if ATMOSPHERE_LAYERS > 0
@@ -325,7 +325,11 @@ const optics = /* glsl */ `
         result.light += transmission * exp(-airglowHeight * airglowHeight) * emission * stepSize;
       }
       result.transmission *= exp(-gasExtinction - deckDepth - cloudDepth);
-      if (max(result.transmission.r, max(result.transmission.g, result.transmission.b)) < 0.0001) break;
+      // A small residual can still show a bright HDR star through an opaque column.
+      if (all(lessThan(result.transmission, vec3(1e-8)))) {
+        result.transmission = vec3(0.0);
+        break;
+      }
     }
   }
 
