@@ -1,4 +1,5 @@
 import { terrainRelief } from './terrain';
+import { cloudNoiseLookup } from './cloud-noise';
 import { opaqueDeckRadius, solarOptics } from './solar-transmission';
 import { auroraCurtainCount, auroraWidth } from './atmosphere-simulation';
 import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
@@ -113,13 +114,7 @@ const optics = /* glsl */ `
   #if ATMOSPHERE_LAYERS > 0
     const float auroraLatitudeCutoff = 16.0;
 
-    float cloudNoise(vec3 p) {
-      vec3 cell = floor(p);
-      vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
-      vec4 corners = dot(cell, vec3(1.0, 57.0, 113.0)) + vec4(0.0, 1.0, 57.0, 58.0);
-      vec4 values = mix(fract(sin(corners) * 4375.53), fract(sin(corners + 113.0) * 4375.53), t.z);
-      return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
-    }
+    ${cloudNoiseLookup}
 
     vec2 cloudWeather(vec3 direction, int layer) {
       vec2 uv = terrainUv(direction);
