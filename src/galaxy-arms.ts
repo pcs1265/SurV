@@ -11,7 +11,7 @@ const arms = [
   { angle: 3.14, winding: 2.01, bend: .42, width: .14, strength: .35, start: 26400, end: 49500, gap: 18000 },
 ];
 
-export const armMapSize = 768;
+export const armMapSize = 1024;
 export const armMapRadius = 70000;
 
 function smoothFalloff(value: number) {

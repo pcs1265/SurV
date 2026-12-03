@@ -207,7 +207,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(detail: number, overview?: GalaxyFrame, flight?: ReturnType<typeof sampleScaleFlight>) {
     if (progress === 0 && overview) {
       begin(undefined, false);
-      galaxyLayer.draw(overview, density, galaxyOverviewBrightness, detail);
+      galaxyLayer.draw(overview, density, galaxyOverviewBrightness, true);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
       const system = sceneSystem;
