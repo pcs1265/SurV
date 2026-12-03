@@ -3,11 +3,10 @@ const frameBudget = 1000 / 30;
 const initialLevel = 2;
 const idleGap = 250;
 
-export function createFrameQuality(gl: WebGL2RenderingContext) {
+export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStartup = false) {
   let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   let query: { handle: WebGLQuery; level: number; pendingFrames: number } | undefined;
-  let level = initialLevel;
-  let minimumLevel = 0;
+  let level = initialLevel + Number(conservativeStartup);
   let slow = 0, fast = 0;
   let previousTime: number | undefined;
   let previousWork = 0;
@@ -25,9 +24,10 @@ export function createFrameQuality(gl: WebGL2RenderingContext) {
       }
       const work = Math.max(gpuTime, previousWork);
       const dispatchDelay = time - requestedAt;
-      const inMotion = !slowPlayback && interval > 0 && interval < idleGap;
+      const consecutive = interval > 0 && interval < idleGap;
+      const inMotion = consecutive && !slowPlayback;
       const gpuDelay = query && ++query.pendingFrames >= 3;
-      if (inMotion || work > frameBudget || dispatchDelay > frameBudget || gpuDelay) {
+      if (consecutive || work > frameBudget * .9 || dispatchDelay > frameBudget || gpuDelay) {
         const frameTime = Math.max(work, dispatchDelay, inMotion ? interval : 0);
         if (frameTime > frameBudget * 1.35 || work > frameBudget * .9 || gpuDelay) {
           fast = 0;
@@ -35,12 +35,15 @@ export function createFrameQuality(gl: WebGL2RenderingContext) {
             level = Math.min(detailLevels.length - 1, level + (frameTime > frameBudget * 2 ? 2 : 1));
             slow = 0;
           }
-        } else {
+        } else if (frameTime < frameBudget * .8) {
           slow = 0;
-          if (++fast >= 90 && level > minimumLevel) {
+          // Real-time playback intentionally leaves a gap between frames.
+          if (++fast >= (slowPlayback ? 16 : 90) && level > 0) {
             level--;
             fast = 0;
           }
+        } else {
+          slow = fast = 0;
         }
       } else {
         slow = fast = 0;
@@ -60,17 +63,14 @@ export function createFrameQuality(gl: WebGL2RenderingContext) {
         },
       };
     },
-    reset(contextLost = false, constrained = false) {
+    reset(contextLost = false, reduceDetail = false) {
       if (query && !contextLost) gl.deleteQuery(query.handle);
       query = undefined;
       previousTime = undefined;
       previousWork = 0;
       slow = fast = 0;
-      if (constrained) {
-        minimumLevel = initialLevel;
-        level = detailLevels.length - 1;
-      }
-      timer = contextLost || constrained ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2');
+      if (reduceDetail) level = detailLevels.length - 1;
+      timer = contextLost ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2');
     },
   };
 }
