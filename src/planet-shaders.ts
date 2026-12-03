@@ -374,8 +374,11 @@ export const surfaceShader = /* glsl */ `
     vec3 u = cross(dy, normal);
     vec3 v = cross(normal, dx);
     float determinant = dot(dx, u);
+    // Evaluate derivatives before neighboring fragments can take different branches.
+    float elevationDx = dFdx(elevation);
+    float elevationDy = dFdy(elevation);
     if (abs(determinant) < 1e-9) return normal;
-    vec3 slope = (dFdx(elevation) * u + dFdy(elevation) * v) / determinant;
+    vec3 slope = (elevationDx * u + elevationDy * v) / determinant;
     return normalize(normal - slope * terrainHeightScale);
   }
 
