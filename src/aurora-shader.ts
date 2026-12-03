@@ -23,10 +23,10 @@ export const auroraShader = /* glsl */ `
       return smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
     }
 
-    float auroraGaussianInterval(vec2 bounds, vec2 lateral, vec2 altitude, float peak, float width) {
+    float auroraGaussianInterval(vec2 bounds, vec2 lateral, vec2 altitude, vec2 vertical) {
       if (bounds.y <= bounds.x) return 0.0;
-      vec2 offset = vec2(lateral.x, (altitude.x - peak) / width);
-      vec2 slope = vec2(lateral.y, altitude.y / width);
+      vec2 offset = vec2(lateral.x, vertical.x);
+      vec2 slope = vec2(lateral.y, vertical.y);
       float curvature = dot(slope, slope);
       float center = curvature > 1e-6 ? -dot(offset, slope) / curvature : 0.5 * (bounds.x + bounds.y);
       float nearest = clamp(center, bounds.x, bounds.y);
@@ -46,21 +46,31 @@ export const auroraShader = /* glsl */ `
       return 0.886226925 * area * exp(-dot(residual, residual)) * fade / root;
     }
 
-    float auroraBandColumn(vec2 lateral, vec2 altitude, vec3 profile) {
-      // The widths above and below the emission peak differ. Split at that
-      // peak; each half has a closed-form integral in terms of erf.
+    struct AuroraBandGeometry {
+      vec2 first;
+      vec2 second;
+      float split;
+    };
+
+    // Every curtain has different lateral parameters but the same vertical
+    // emission profile for a given species and ray step. Prepare it once.
+    AuroraBandGeometry auroraBandGeometry(vec2 altitude, vec3 profile) {
+      vec2 vertical = vec2(altitude.x - profile.x, altitude.y);
       if (abs(altitude.y) < 1e-5) {
-        return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x,
-          altitude.x < profile.x ? profile.y : profile.z);
+        return AuroraBandGeometry(vertical / (altitude.x < profile.x ? profile.y : profile.z), vec2(0.0), .5);
       }
       float split = (profile.x - altitude.x) / altitude.y;
       float firstWidth = altitude.y > 0.0 ? profile.y : profile.z;
       float secondWidth = altitude.y > 0.0 ? profile.z : profile.y;
-      // Most segments stay on one side of the altitude peak.
-      if (split <= -.5) return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x, secondWidth);
-      if (split >= .5) return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x, firstWidth);
-      return auroraGaussianInterval(vec2(-.5, split), lateral, altitude, profile.x, firstWidth)
-        + auroraGaussianInterval(vec2(split, .5), lateral, altitude, profile.x, secondWidth);
+      if (split <= -.5) return AuroraBandGeometry(vertical / secondWidth, vec2(0.0), .5);
+      if (split >= .5) return AuroraBandGeometry(vertical / firstWidth, vec2(0.0), .5);
+      return AuroraBandGeometry(vertical / firstWidth, vertical / secondWidth, split);
+    }
+
+    float auroraBandColumn(vec2 lateral, vec2 altitude, AuroraBandGeometry band) {
+      if (band.split >= .5) return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, band.first);
+      return auroraGaussianInterval(vec2(-.5, band.split), lateral, altitude, band.first)
+        + auroraGaussianInterval(vec2(band.split, .5), lateral, altitude, band.second);
     }
 
     float auroraLongitudeSamples(vec2 a, vec2 b) {
@@ -104,6 +114,14 @@ export const auroraShader = /* glsl */ `
       vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
       float height = (radius - parameters.x) / parameters.w;
       vec2 altitude = vec2(height, radialStep / parameters.w);
+      AuroraBandGeometry primaryBand = auroraBandGeometry(altitude,
+        hydrogen ? vec3(${auroraBands.hydrogen.join(', ')}) : vec3(${auroraBands.oxygenGreen.join(', ')}));
+      AuroraBandGeometry redBand = primaryBand;
+      AuroraBandGeometry nitrogenBand = primaryBand;
+      if (!hydrogen) {
+        redBand = auroraBandGeometry(altitude, vec3(${auroraBands.oxygenRed.join(', ')}));
+        nitrogenBand = auroraBandGeometry(altitude, vec3(${auroraBands.nitrogen.join(', ')}));
+      }
       vec3 offsets = hydrogen ? vec3(${glsl3(giant.offsets)}) : vec3(${glsl3(earth.offsets)});
       vec3 strengths = hydrogen ? vec3(${giant.strengths.map(x => x.toFixed(2)).join(', ')}) : vec3(${earth.strengths.map(x => x.toFixed(2)).join(', ')});
       float diffuseWidth = hydrogen ? ${giant.diffuseWidth.toFixed(2)} : ${earth.diffuseWidth.toFixed(2)};
@@ -122,6 +140,9 @@ export const auroraShader = /* glsl */ `
         if (strength <= .001 && diffuse <= .001
           && (hydrogen || diffuse + .09 * strength <= .001)) continue;
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
+        // The two normalized atlas centers can differ by at most one.
+        // Reject a curtain only when even that maximum slope cannot reach it.
+        if (abs(offset) > 3.0 * diffuseWidth + 0.5 * (abs(latitudeStep) + ${(2 * auroraLatitudeRange).toFixed(1)}) + 1e-5) continue;
         // Use a symmetric secant of the moving curtain, rather than a
         // one-sided derivative, over the wider integration segment.
         float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
@@ -132,16 +153,16 @@ export const auroraShader = /* glsl */ `
           + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
         vec2 lateral = vec2(offset, arcStep);
         if (hydrogen) {
-          if (strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
-          if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
+          if (strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
+          if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
         } else {
           if (strength > .001) {
-            column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
-            if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.nitrogen.join(', ')}));
+            column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
+            if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, nitrogenBand);
           }
           // Upper oxygen emission is a broad veil, not a second sharp rim.
-          if (diffuse > .001) column.x += .45 * diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
-          if (diffuse + .09 * strength > .001) column.y += (diffuse + .09 * strength) * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.oxygenRed.join(', ')}));
+          if (diffuse > .001) column.x += .45 * diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
+          if (diffuse + .09 * strength > .001) column.y += (diffuse + .09 * strength) * auroraBandColumn(lateral / diffuseWidth, altitude, redBand);
         }
       }
       // A broad, patchy polar component, especially important for giant
@@ -151,11 +172,7 @@ export const auroraShader = /* glsl */ `
       float capStrength = hydrogen ? ${giant.capStrength.toFixed(3)} : ${earth.capStrength.toFixed(3)};
       float capEnergy = capStrength * mix(.18, clamp(capActivity, 0.0, 1.0), smoothstep(.002, .025, horizontal));
       vec2 cap = vec2(latitudeOffset - capOffset, latitudeStep) / capWidth;
-      if (hydrogen) {
-        column.x += capEnergy * auroraBandColumn(cap, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
-      } else {
-        column.x += capEnergy * auroraBandColumn(cap, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
-      }
+      column.x += capEnergy * auroraBandColumn(cap, altitude, primaryBand);
       float scale = parameters.z / parameters.w;
       if (hydrogen) {
         return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * column.x);

@@ -558,9 +558,10 @@ export const surfaceShader = /* glsl */ `
       float index = float(step);
       float distance = ${terrainRelief.shadowStart} + ${terrainRelief.shadowStepScale} * index * index;
       vec3 samplePoint = origin + light * distance;
-      float rayHeight = length(samplePoint) - 1.0;
+      float sampleRadius = length(samplePoint);
+      float rayHeight = sampleRadius - 1.0;
       if (rayHeight > terrainHeightScale) break;
-      float blocker = textureGrad(surfaceTerrain, surfaceTextureDirection(normalize(samplePoint)), dx, dy).a * terrainHeightScale;
+      float blocker = textureGrad(surfaceTerrain, surfaceTextureDirection(samplePoint / max(1e-8, sampleRadius)), dx, dy).a * terrainHeightScale;
       float penumbra = ${terrainRelief.shadowBias} + distance * solarAngularRadius[source];
       visibility = min(visibility, smoothstep(-penumbra, penumbra, rayHeight - blocker + ${terrainRelief.shadowBias}));
       if (visibility <= 0.0) break;

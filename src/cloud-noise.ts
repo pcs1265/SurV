@@ -1,10 +1,15 @@
-import { Mesh, NearestFilter, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, type Texture, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Mesh, LinearFilter, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, type Texture, WebGLRenderer, WebGLRenderTarget } from 'three';
 
-// One table entry stores four XY corners of the original scalar lattice hash.
-// A second entry, 113 keys later, supplies the next Z plane.
-const width = 1024, height = 512;
+// Store four XY corners per texel as before, but make key + 113 the
+// next row. The duplicated boundary row allows hardware Z interpolation
+// even at tile boundaries, without replicating the whole lattice.
+const keyCount = 1024 * 512;
+const stride = 113;
+const tileRows = 928;
+const tiles = Math.ceil(keyCount / (stride * tileRows));
+const width = stride * tiles, height = tileRows + 1;
 const firstKey = -65536;
-const lastKey = firstKey + width * height - 1;
+const lastKey = firstKey + keyCount - 1;
 
 const latticeHash = /* glsl */ `
   vec4 cloudCornerHash(float key) {
@@ -14,13 +19,20 @@ const latticeHash = /* glsl */ `
 
 export const cloudNoiseLookup = /* glsl */ `
   ${latticeHash}
-  uniform sampler2D cloudNoiseMap;
+  uniform highp sampler2D cloudNoiseMap;
   uniform bool cloudNoiseReady;
+  const vec2 cloudNoiseSize = vec2(${width.toFixed(1)}, ${height.toFixed(1)});
+
+  vec2 cloudNoiseCell(float key) {
+    int index = int(key) - (${firstKey});
+    int row = index / ${stride};
+    int tile = row / ${tileRows};
+    return vec2(float(tile * ${stride} + index % ${stride}), float(row % ${tileRows}));
+  }
+
   vec4 cloudCorners(float key) {
     if (cloudNoiseReady && key >= ${firstKey.toFixed(1)} && key <= ${lastKey.toFixed(1)}) {
-      float index = key - (${firstKey.toFixed(1)});
-      vec2 cell = vec2(mod(index, ${width.toFixed(1)}), floor(index / ${width.toFixed(1)}));
-      return textureLod(cloudNoiseMap, (cell + 0.5) / vec2(${width.toFixed(1)}, ${height.toFixed(1)}), 0.0);
+      return textureLod(cloudNoiseMap, (cloudNoiseCell(key) + 0.5) / cloudNoiseSize, 0.0);
     }
     // Keep the original hash for unusually high layer indices or before baking.
     return cloudCornerHash(key);
@@ -30,7 +42,14 @@ export const cloudNoiseLookup = /* glsl */ `
     vec3 cell = floor(p);
     vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
     float key = dot(cell, vec3(1.0, 57.0, 113.0));
-    vec4 values = mix(cloudCorners(key), cloudCorners(key + 113.0), t.z);
+    vec4 values;
+    if (cloudNoiseReady && key >= ${firstKey.toFixed(1)} && key <= ${(lastKey-stride).toFixed(1)}) {
+      // One linearly filtered read blends exactly the same two Z planes.
+      vec2 uv = (cloudNoiseCell(key) + vec2(0.5, 0.5 + t.z)) / cloudNoiseSize;
+      values = textureLod(cloudNoiseMap, uv, 0.0);
+    } else {
+      values = mix(cloudCorners(key), cloudCorners(key + ${stride.toFixed(1)}), t.z);
+    }
     return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
   }
 `;
@@ -50,8 +69,9 @@ export function createCloudNoiseTable(renderer: WebGLRenderer) {
     fragmentShader: /* glsl */ `
       ${latticeHash}
       void main() {
-        vec2 cell = floor(gl_FragCoord.xy);
-        float key = ${firstKey.toFixed(1)} + cell.x + ${width.toFixed(1)} * cell.y;
+        ivec2 cell = ivec2(gl_FragCoord.xy);
+        int tile = cell.x / ${stride};
+        float key = float(${firstKey} + (tile * ${tileRows} + cell.y) * ${stride} + cell.x % ${stride});
         gl_FragColor = cloudCornerHash(key);
       }
     `,
@@ -65,8 +85,8 @@ export function createCloudNoiseTable(renderer: WebGLRenderer) {
     bake() {
       if (ready.value || renderer.capabilities.maxTextureSize < width) return;
       target ??= new WebGLRenderTarget(width, height, {
-        depthBuffer: false, stencilBuffer: false, minFilter: NearestFilter,
-        magFilter: NearestFilter, generateMipmaps: false,
+        depthBuffer: false, stencilBuffer: false, minFilter: LinearFilter,
+        magFilter: LinearFilter, generateMipmaps: false,
       });
       const previous = renderer.getRenderTarget();
       const face = renderer.getActiveCubeFace();
