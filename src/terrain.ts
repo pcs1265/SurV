@@ -1,5 +1,6 @@
 import { clamp } from './planets';
 import type { PlanetAppearance, Vec3 } from './space-scene';
+import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
@@ -179,7 +180,17 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
   const shallow = .17 * smoothstep(-.19, -.02, elevation) + shelf * (.16 + .33 * climate);
   const cold = latitude + .33 * (climate - .5);
   const seaIce = smoothstep(.94, 1.02, cold);
-  if (liquidMask) liquidMask[offset / 4] = Math.round(255 * (1 - coast) * (1 - seaIce));
+  if (liquidMask) {
+    const coverage = (1 - coast) * (1 - seaIce);
+    // Static wind/swell climatology, baked with the coastline in spherical
+    // coordinates: large weather patches, elongated fronts and fine ripples.
+    // Roughness changes the normalized reflection lobe, not the albedo.
+    const winds = coverage > 0 ? noise(x * 12, y * 27, z * 12, seed + 607) : .5;
+    const ripples = coverage > 0 ? noise(x * 65, y * 105, z * 65, seed + 619) : .5;
+    const roughness = clamp(1 + .80 * (climate - .5) + .90 * (winds - .5)
+      + .38 * (ripples - .5) + .24 * grain, .52, 1.65);
+    encodeLiquidMaterial(liquidMask, offset / 4, coverage, roughness);
+  }
 
   const inland = smoothstep(0, .11, elevation);
   const mountains = smoothstep(.01, .09, elevation) * rangeHeight;
@@ -215,7 +226,7 @@ export function createGlobeTexture(planet: PlanetAppearance, width = textureWidt
   }
   // Match the angular resolution of the longitude map around the center of each face.
   const size = Math.round(width * 5 / 16);
-  const liquidFaces = planet.terrain === 'ocean' ? Array.from({ length: 6 }, () => new Uint8Array(size * size)) : undefined;
+  const liquidFaces = planet.terrain === 'ocean' ? Array.from({ length: 6 }, () => new Uint8Array(size * size * liquidMaterialChannels)) : undefined;
   const faces = Array.from({ length: 6 }, (_, face) => paintTerrain(planet, size, size, face, width, liquidFaces?.[face]));
   return { faces, size, liquidFaces };
 }

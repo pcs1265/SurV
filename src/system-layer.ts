@@ -1,6 +1,6 @@
 import {
   BufferGeometry, CubeTexture, DynamicDrawUsage, Float32BufferAttribute, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RedFormat, RepeatWrapping,
+  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RGFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
@@ -37,10 +37,10 @@ type GlobeTextures = { surface: DataTexture | CubeTexture; liquid?: CubeTexture 
 function globeTexture(data: ReturnType<typeof createGlobeTexture>): GlobeTextures {
   if (!data.faces) return { surface: sceneTexture(data.surface, data.width, data.height) };
   const makeCube = (faces: Uint8Array[], liquid = false) => {
-    const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size, liquid ? RedFormat : undefined)));
+    const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size, liquid ? RGFormat : undefined)));
     if (liquid) {
-      texture.format = RedFormat;
-      texture.internalFormat = 'R8';
+      texture.format = RGFormat;
+      texture.internalFormat = 'RG8';
       texture.unpackAlignment = 1;
     }
     texture.generateMipmaps = true;

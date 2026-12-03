@@ -1,7 +1,7 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, auroraMorphology, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
-import { defaultLiquidOptics, liquidF0, previewLiquidReflection } from './liquid-reflection';
+import { defaultLiquidOptics, liquidF0, previewLiquidReflection, liquidMaterialChannels, decodeLiquidRoughness } from './liquid-reflection';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
@@ -68,7 +68,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const image = context.createImageData(size, size);
   const textureWidth = size * 2, textureHeight = size;
   const layerTextureWidth = size, layerTextureHeight = size / 2;
-  const liquidMask = appearance.terrain === 'ocean' ? new Uint8Array(textureWidth * textureHeight) : undefined;
+  const liquidMask = appearance.terrain === 'ocean' ? new Uint8Array(textureWidth * textureHeight * liquidMaterialChannels) : undefined;
   const texture = createTexture(appearance, textureWidth, textureHeight, liquidMask);
   const liquidOptics = appearance.liquidOptics ?? defaultLiquidOptics;
   const f0 = liquidF0(Math.max(1, liquidOptics.refractiveIndex));
@@ -121,10 +121,12 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const direct = gasGiant
           ? Math.max(0, solarElevation(normalX, normalY, z))
           : terrainLighting(texture, textureWidth, textureHeight, normalX, normalY, z, sample(3));
-        const liquid = liquidMask ? textureSample(liquidMask, textureWidth, textureHeight, 1, normalX, normalY, z)(0) : 0;
+        const material = liquidMask ? textureSample(liquidMask, textureWidth, textureHeight, liquidMaterialChannels, normalX, normalY, z) : undefined;
+        const liquid = material?.(0) ?? 0;
         let diffuse = direct, specular = 0;
         if (liquid > 0 && direct > 0) {
-          const reflection = previewLiquidReflection([normalX, normalY, z], sun, f0, Math.max(.02, liquidOptics.roughness));
+          const roughness = Math.max(.02, liquidOptics.roughness) * decodeLiquidRoughness(liquid, material?.(1) ?? 0);
+          const reflection = previewLiquidReflection([normalX, normalY, z], sun, f0, roughness);
           diffuse = direct * mix(1, reflection.diffuse, liquid);
           specular = .9 * liquid * reflection.specular * Math.min(1, direct / Math.max(1e-6, solarElevation(normalX, normalY, z)));
         }

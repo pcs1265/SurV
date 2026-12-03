@@ -509,7 +509,14 @@ export const surfaceShader = /* glsl */ `
     vec3 normal = surfaceNormal(point, texel.a);
     vec3 illumination = vec3(0.008);
     vec3 radialNormal = normalize(point);
-    float liquid = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).r : 0.0;
+    vec2 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).rg : vec2(0.0);
+    float liquid = liquidMaterial.r;
+    float waterRoughness = liquidOptics.y;
+    vec3 waterEast = vec3(0.0);
+    if (liquid > 0.0) {
+      waterRoughness *= liquidRoughness(liquidMaterial);
+      waterEast = cross(transpose(viewToBody) * vec3(0.0, 1.0, 0.0), radialNormal);
+    }
     vec3 reflected = vec3(0.0);
     float visibilityRadiusSquared = max(1.0, dot(radialNormal, radialNormal));
     float visibilityRadius = sqrt(visibilityRadiusSquared);
@@ -567,8 +574,8 @@ export const surfaceShader = /* glsl */ `
       #endif
       vec3 incident = visibility * sunlight[source] * transmitted;
       if (liquid > 0.0 && liquidDirect > 0.0) {
-        vec2 reflection = liquidReflection(radialNormal, ray.towardCamera, sunDirection[source],
-          liquidOptics.x, liquidOptics.y, solarAngularRadius[source]);
+        vec2 reflection = liquidReflection(radialNormal, ray.towardCamera, sunDirection[source], waterEast,
+          liquidOptics.x, waterRoughness, solarAngularRadius[source]);
         reflected += liquid * reflection.x * incident;
         direct = mix(direct, liquidDirect * reflection.y, liquid);
       } else {
