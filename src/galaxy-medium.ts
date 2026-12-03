@@ -72,10 +72,10 @@ export const galacticMedium = /* glsl */ `
       vec3(radialWidth / 510.0, phaseWidth / 172.0, 0.0));
     float wisps = filteredCloud(vec3(radius / 230.0, phase * (referenceRadius / 75.0)) + vec3(17.3, 23.0, -11.6),
       vec3(radialWidth / 230.0, phaseWidth / 75.0, 0.0));
-    // Concentrate the contrast in dense threads instead of covering the arm in even grain.
-    float dense = 1.3 * smoothstep(0.52, 0.77, strands) + 0.48 * smoothstep(0.56, 0.8, wisps);
-    float gaps = 0.45 * smoothstep(0.0, 0.34, 0.5 - strands);
-    return dense - gaps;
+    // Broad ramps feather the edge of each filament and go neutral at the filtered mean.
+    float dense = smoothstep(0.21, 0.79, strands) - 0.5;
+    float fringe = smoothstep(0.24, 0.76, wisps) - 0.5;
+    return 1.15 * dense + 0.43 * fringe;
   }
 
   float resolvedDustContrast(vec3 observer, vec3 ray, vec2 span, float pixelAngle) {

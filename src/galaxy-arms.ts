@@ -53,10 +53,10 @@ export function spiralDensity(radius: number, angle: number) {
     const laneCenter = .062 * radius + 490 * Math.sin(radius / 1730 + arm.angle);
     const separation = 450 + 400 * Math.cos(radius / 1850 - arm.angle);
     const across = offset * radius - laneCenter;
-    const laneWidth = 275 + .077 * width * radius;
+    const laneWidth = 340 + .083 * width * radius;
     const mainLane = Math.exp(-.5 * (across / laneWidth) ** 2);
-    const spur = Math.exp(-.5 * ((across - separation) / (.65 * laneWidth)) ** 2);
-    dust += strength * (.65 * mainLane + (.13 + .12 * Math.sin(radius / 1280)) * spur);
+    const spur = Math.exp(-.5 * ((across - separation) / (.80 * laneWidth)) ** 2);
+    dust += strength * (.58 * mainLane + (.10 + .085 * Math.sin(radius / 1280)) * spur);
   }
   return [Math.min(1, young), Math.min(1, dust)] as const;
 }
@@ -86,9 +86,11 @@ export function spiralDensityMap() {
       const outerArm = .7 * smoothFalloff(2.4 * young);
       const index = 4 * (row * armMapSize + column);
       data[index] = Math.round(255 * young * (.73 + .27 * clouds));
-      const dustColumn = .27 + .73 * smoothFalloff((.77 * complexes + .23 * flecks - .14) / .64);
+      const dustColumn = .34 + .58 * smoothFalloff((.84 * complexes + .16 * flecks - .07) / .84);
       data[index + 1] = Math.round(255 * dust * dustColumn);
-      const clusters = smoothFalloff((complexes - .37) / .46) * smoothFalloff((.76 * knots + .24 * flecks - .58) / .30);
+      const clusterShape = .76 * knots + .24 * flecks;
+      const clusterLight = .90 * smoothFalloff((clusterShape - .51) / .44);
+      const clusters = smoothFalloff((complexes - .33) / .55) * clusterLight;
       data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
       data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
     }
