@@ -6,7 +6,7 @@ import {
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereSimulation } from './atmosphere-simulation';
-import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
+import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createGlobeTexture, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
@@ -103,9 +103,10 @@ function createPlanetMesh(
     fragmentShader: surfaceShader,
   });
   const gasDeckMaterial = new ShaderMaterial({
-    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective },
+    defines: { ATMOSPHERE_LAYERS: 0, OPAQUE_GAS_DECK: 1 },
+    uniforms: optics,
     vertexShader,
-    fragmentShader: gasDeckShader,
+    fragmentShader: atmosphereShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0 },
@@ -169,7 +170,6 @@ function createPlanetMesh(
       optics.weatherDetail.value = 0;
       optics.weatherRows.value = layers.map(() => 0);
       optics.gasGiant.value = gasGiant;
-      // The unit sphere covers the smaller cloud deck even at low tessellation.
       surface.material = gasGiant ? gasDeckMaterial : surfaceMaterial;
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
@@ -191,7 +191,7 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
-      for (const material of [surfaceMaterial, atmosphereMaterial]) {
+      for (const material of [surface.material, atmosphereMaterial]) {
         if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
         material.defines.ATMOSPHERE_LAYERS = layers.length;
         material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
@@ -199,6 +199,7 @@ function createPlanetMesh(
       }
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
+      surface.scale.setScalar(gasGiant ? optics.atmosphereRadius.value : 1);
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,

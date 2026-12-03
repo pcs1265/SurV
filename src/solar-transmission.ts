@@ -2,8 +2,6 @@ import { Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3
 import { cloudDeckScaleHeight } from './space-scene';
 
 const width = 128, height = 64;
-export const opaqueDeckRadius = .95;
-
 export const solarOptics = /* glsl */ `
   uniform float atmosphereRadius;
   uniform bool gasGiant;
@@ -12,7 +10,7 @@ export const solarOptics = /* glsl */ `
   uniform vec3 aerosolExtinction;
   uniform vec3 absorptionCoefficient;
   const float cloudDeckScaleHeight = ${cloudDeckScaleHeight};
-  const float opaqueDeckRadius = ${opaqueDeckRadius};
+  const float opaqueDeckRadius = 0.95;
   const vec2 solarTableSize = vec2(${width}.0, ${height}.0);
 
   vec3 densities(float radius) {
