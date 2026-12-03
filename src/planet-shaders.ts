@@ -136,16 +136,64 @@ const optics = /* glsl */ `
       return weather;
     }
 
-    float auroraBand(float height, vec3 profile) {
-      float offset = (height - profile.x) / (height < profile.x ? profile.y : profile.z);
-      return exp(-offset * offset);
+    // A curtain and its height profile are locally Gaussian along a ray step.
+    // Integrate their product instead of requiring a sample near every peak.
+    float auroraErf(float x) {
+      float t = 1.0 / (1.0 + 0.3275911 * abs(x));
+      float polynomial = (((((1.061405429 * t - 1.453152027) * t + 1.421413741)
+        * t - 0.284496736) * t + 0.254829592) * t);
+      return sign(x) * (1.0 - polynomial * exp(-x * x));
     }
 
-    float auroraSheet(float offset, float width, float arcStep) {
-      // Approximate the average across one ray segment while preserving column light.
-      float filteredWidth = sqrt(width * width + arcStep * arcStep / 6.0);
-      float lateral = offset / filteredWidth;
-      return exp(-lateral * lateral) * width / filteredWidth;
+    float auroraFade(float height) {
+      return smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
+    }
+
+    float auroraGaussianInterval(vec2 bounds, vec2 lateral, vec2 altitude, float peak, float width) {
+      if (bounds.y <= bounds.x) return 0.0;
+      vec2 offset = vec2(lateral.x, (altitude.x - peak) / width);
+      vec2 slope = vec2(lateral.y, altitude.y / width);
+      float curvature = dot(slope, slope);
+      float center = curvature > 1e-6 ? -dot(offset, slope) / curvature : 0.5 * (bounds.x + bounds.y);
+      float nearest = clamp(center, bounds.x, bounds.y);
+      vec2 closest = offset + slope * nearest;
+      if (dot(closest, closest) > 16.0) return 0.0;
+      // The thin fades at the layer boundaries vary slowly across most of
+      // the Gaussian's energy. Evaluate them at its strongest contribution.
+      float fade = auroraFade(altitude.x + altitude.y * nearest);
+      if (curvature < .01) {
+        vec2 middle = offset + slope * (0.5 * (bounds.x + bounds.y));
+        return (bounds.y - bounds.x) * exp(-dot(middle, middle)) * fade;
+      }
+      float root = sqrt(curvature);
+      vec2 residual = offset + slope * center;
+      vec2 limits = root * (bounds - center);
+      float area = max(0.0, auroraErf(limits.y) - auroraErf(limits.x));
+      return 0.886226925 * area * exp(-dot(residual, residual)) * fade / root;
+    }
+
+    float auroraBandColumn(vec2 lateral, vec2 altitude, vec3 profile) {
+      // The widths above and below the emission peak differ. Split at that
+      // peak; each half has a closed-form integral in terms of erf.
+      if (abs(altitude.y) < 1e-5) {
+        return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x,
+          altitude.x < profile.x ? profile.y : profile.z);
+      }
+      float split = clamp((profile.x - altitude.x) / altitude.y, -.5, .5);
+      float firstWidth = altitude.y > 0.0 ? profile.y : profile.z;
+      float secondWidth = altitude.y > 0.0 ? profile.z : profile.y;
+      return auroraGaussianInterval(vec2(-.5, split), lateral, altitude, profile.x, firstWidth)
+        + auroraGaussianInterval(vec2(split, .5), lateral, altitude, profile.x, secondWidth);
+    }
+
+    float auroraLongitudeSamples(ViewRay ray, float front, float back) {
+      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
+      vec2 a = (viewToMagnetic * (ray.closestPoint + front * ray.towardCamera)).xz;
+      vec2 b = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
+      // Longitude can change rapidly near the magnetic axis. Keep more
+      // samples there so the local linear curtain approximation stays valid.
+      float sweep = atan(abs(a.x * b.y - a.y * b.x), dot(a, b));
+      return clamp(ceil(sweep * (${auroraWidth.toFixed(1)} / 6.2831853) / 2.0), 1.0, 48.0);
     }
 
     bool mayCrossAurora(ViewRay ray, float front, float back, vec4 parameters) {
@@ -170,17 +218,17 @@ const optics = /* glsl */ `
       float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
       float footCos = sqrt(parameters.x / radius * horizontal);
       float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
-      if (abs(latitudeOffset) > auroraLatitudeCutoff) return vec3(0.0);
-      float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
-      float latitudeStep = degrees(footCos / sqrt(1.0 - footCos * footCos)) *
+      float latitudeStep = degrees(footCos / sqrt(max(1e-6, 1.0 - footCos * footCos))) *
         (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
+      if (abs(latitudeOffset) > auroraLatitudeCutoff + 0.5 * abs(latitudeStep)) return vec3(0.0);
+      float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
       float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
         (6.2831853 * horizontal * radius);
       float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
       float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
       vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
       float height = (radius - parameters.x) / parameters.w;
-      float fade = smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
+      vec2 altitude = vec2(height, dot(magnetic, magneticStep) / parameters.w);
       bool hydrogen = hydrogenAuroras[layer];
       const vec3 offsets = vec3(${auroraBandOffsets.map(offset => offset.toFixed(1)).join(', ')});
       const vec3 strengths = vec3(${auroraBandStrengths.map(strength => strength.toFixed(2)).join(', ')});
@@ -189,29 +237,31 @@ const optics = /* glsl */ `
         vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
         vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
-        if (abs(offset) > 3.2) continue;
-        float nextCenter = textureLod(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0), 0.0).r;
-        float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
+        // Use a symmetric secant of the moving curtain, rather than a
+        // one-sided derivative, over the wider integration segment.
+        vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
+        float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
+        float nextCenter = textureLod(weatherMap, sampleUv + shift, 0.0).r;
+        float arcStep = latitudeStep - (nextCenter - previousCenter) * ${(2 * auroraLatitudeRange).toFixed(1)};
+        if (abs(offset) > 3.2 + 0.5 * abs(arcStep)) continue;
         float width = (hydrogen ? .23 : .15) + .12 * arc.b;
-        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
-        column.x += prompt;
-        if (!hydrogen) {
-          float veil = auroraSheet(offset, width * 2.8, arcStep);
-          column.y += strengths[curtain] * arc.g * veil;
-          column.z += arc.a * arc.a * prompt;
+        vec2 lateral = vec2(offset, arcStep);
+        float strength = strengths[curtain] * arc.b;
+        if (hydrogen) {
+          column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
+        } else {
+          column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
+          column.y += strengths[curtain] * arc.g * auroraBandColumn(lateral / (width * 2.8), altitude, vec3(${auroraBands.oxygenRed.join(', ')}));
+          column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.nitrogen.join(', ')}));
         }
       }
-      float scale = fade * parameters.z / parameters.w;
+      float scale = parameters.z / parameters.w;
       if (hydrogen) {
-        float profile = auroraBand(height, vec3(${auroraBands.hydrogen.join(', ')}));
-        return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * profile * column.x);
+        return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * column.x);
       }
-      float green = auroraBand(height, vec3(${auroraBands.oxygenGreen.join(', ')}));
-      float red = auroraBand(height, vec3(${auroraBands.oxygenRed.join(', ')}));
-      float nitrogen = auroraBand(height, vec3(${auroraBands.nitrogen.join(', ')}));
-      return scale * (layerColors[layer] * (${auroraBandScales.oxygenGreen.toFixed(2)} * green * column.x)
-        + upperColors[layer] * (${auroraBandScales.oxygenRed.toFixed(2)} * red * column.y)
-        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * nitrogen * column.z));
+      return scale * (layerColors[layer] * (${auroraBandScales.oxygenGreen.toFixed(2)} * column.x)
+        + upperColors[layer] * (${auroraBandScales.oxygenRed.toFixed(2)} * column.y)
+        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * column.z));
     }
 
     float cloudColumn(vec3 ground, vec3 directionToSun) {
@@ -267,9 +317,15 @@ const optics = /* glsl */ `
           if (cloud || mayCrossAurora(ray, front, back, parameters)) {
             activeLayers[layer] = true;
             inLayer = true;
-            float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
-            // Thin auroral curtains need denser sampling than gas or clouds.
-            viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.48), viewSteps);
+            float samples = 5.0;
+            if (!cloud) {
+              // Integrated Gaussian bands do not need a midpoint sample
+              // at every narrow emission peak. Retain longitude resolution
+              // for winding curtains, with extra samples on grazing rays.
+              samples = max(clamp(ceil(6.0 * (front - back) / parameters.w), 6.0, 24.0),
+                auroraLongitudeSamples(ray, front, back));
+            }
+            viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.25), viewSteps);
           }
         }
       }
