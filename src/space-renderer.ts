@@ -24,7 +24,11 @@ type ContextLossDiagnostics = {
 const galaxyOverviewBrightness = 1.5;
 const frameCheckInterval = 120;
 
-export class WebGLUnavailableError extends Error {}
+export class WebGLUnavailableError extends Error {
+  constructor(readonly status: string) {
+    super('Could not create a WebGL 2 context');
+  }
+}
 
 interface FlightMarker {
   x: number;
@@ -42,8 +46,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onError: (error: unknown) => void;
 }) {
   const contextOptions = { alpha: false, antialias: false, premultipliedAlpha: false };
-  const context = canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null;
-  if (!context) throw new WebGLUnavailableError('Could not create a WebGL 2 context');
+  let status = '';
+  const onCreationError = (event: Event) => { status = (event as WebGLContextEvent).statusMessage; };
+  canvas.addEventListener('webglcontextcreationerror', onCreationError);
+  let context: WebGL2RenderingContext | null;
+  try {
+    context = canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null;
+  } finally {
+    canvas.removeEventListener('webglcontextcreationerror', onCreationError);
+  }
+  if (!context) throw new WebGLUnavailableError(status);
   const gl = context;
   const renderer = new WebGLRenderer({ canvas, context: gl, ...contextOptions });
   renderer.autoClear = false;

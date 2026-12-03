@@ -280,7 +280,7 @@ export function App() {
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [gpuIssue, setGpuIssue] = useState<{ kind: 'unsupported' | 'recovering' | 'failed'; detail: string }>();
+  const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
   const [rendererAttempt, setRendererAttempt] = useState(0);
   const recovering = gpuIssue?.kind === 'recovering';
   const unavailable = Boolean(gpuIssue) && !recovering;
@@ -362,7 +362,10 @@ export function App() {
         setRenderer(renderer);
       } catch (error) {
         if (!(error instanceof WebGLUnavailableError)) throw error;
-        setGpuIssue({ kind: 'unsupported', detail: describeError(error) });
+        setGpuIssue({ kind: 'creation-failed', detail: [
+          'WebGL 2 초기화 실패',
+          `브라우저 메시지 — ${error.status || '제공되지 않음'}`,
+        ].join('\n') });
       }
     }).catch(error => {
       if (!signal.aborted) handleRendererError(error);
@@ -583,10 +586,10 @@ export function App() {
       </main>
       {gpuIssue && (
         <ErrorScreen
-          title={gpuIssue.kind === 'unsupported' ? 'WebGL 2를 사용할 수 없습니다'
+          title={gpuIssue.kind === 'creation-failed' ? '그래픽 연결을 시작하지 못했습니다'
             : recovering ? '그래픽 연결이 끊겼습니다' : '관측 화면을 그리지 못했습니다'}
-          message={gpuIssue.kind === 'unsupported'
-            ? '성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.'
+          message={gpuIssue.kind === 'creation-failed'
+            ? '브라우저에서 WebGL 2 연결을 만들지 못했습니다. 다시 시도해도 계속 실패하면 브라우저를 완전히 종료한 뒤 다시 열어 주세요.'
             : recovering ? '연결이 복구되면 관측을 이어갑니다.'
               : '다시 시도하면 현재 페이지에서 그래픽 연결을 새로 시작합니다.'}
           detail={gpuIssue.detail} recovering={recovering} onRetry={() => {
