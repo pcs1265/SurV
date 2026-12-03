@@ -1,6 +1,6 @@
 import {
   BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
-  Matrix3, Matrix4, Mesh,
+  Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
@@ -57,17 +57,85 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     positions.push(...star.position);
     styles.push(star.size, star.tone, star.central ? 2 : 1);
   }
+  const catalogOffset = positions.length / 3;
   for (const star of catalogStars) {
     positions.push(...star.position);
     styles.push(star.magnitude, star.temperature, 3);
   }
+  const referenceIndices = new Float32Array(positions.length / 3);
+  for (let i = 0; i < catalogStars.length; i++) referenceIndices[catalogOffset + i] = i;
+
+  // The reference observer and catalog positions are immutable. Bake the
+  // normalized dust column with the same vertex-stage integration as the
+  // live shader, so texture LOD and high/low position splitting are unchanged.
+  const referenceWidth = Math.max(1, Math.min(1024, catalogStars.length, renderer.capabilities.maxTextureSize));
+  const referenceHeight = Math.max(1, Math.ceil(catalogStars.length / referenceWidth));
+  const referenceSize = { value: new Vector2(referenceWidth, referenceHeight) };
+  const referenceTarget = new WebGLRenderTarget(referenceWidth, referenceHeight, {
+    depthBuffer: false, stencilBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
+  });
+  const referenceMap = { value: referenceTarget.texture };
+  const referenceScene = new Scene();
+  const referenceCamera = new OrthographicCamera();
+  const referenceGeometry = new BufferGeometry();
+  const catalogPositions = positions.slice(catalogOffset * 3);
+  referenceGeometry.setAttribute('position', new Float32BufferAttribute(catalogPositions, 3));
+  referenceGeometry.setAttribute('positionLow', new Float32BufferAttribute(catalogPositions.map(value => value - Math.fround(value)), 3));
+  referenceGeometry.setAttribute('referenceIndex', new Float32BufferAttribute(referenceIndices.subarray(catalogOffset), 1));
+  const referenceMaterial = new ShaderMaterial({
+    uniforms: { ...medium, reference, referenceSize },
+    depthTest: false, depthWrite: false, toneMapped: false,
+    vertexShader: /* glsl */ `
+      attribute vec3 positionLow;
+      attribute float referenceIndex;
+      uniform vec3 reference;
+      uniform vec2 referenceSize;
+      varying vec2 encodedColumn;
+      ${galacticMedium}
+      void main() {
+        vec3 fromReference = (position - reference) + positionLow;
+        float distance = length(fromReference);
+        float column = distance > 0.0
+          ? dustColumnToStar(reference, fromReference / distance, distance) : 0.0;
+        encodedColumn = encodeReferenceColumn(column);
+        vec2 cell = vec2(mod(referenceIndex, referenceSize.x), floor(referenceIndex / referenceSize.x));
+        gl_Position = vec4(2.0 * (cell + 0.5) / referenceSize - 1.0, 0.0, 1.0);
+        gl_PointSize = 1.0;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 encodedColumn;
+      void main() { gl_FragColor = vec4(encodedColumn, 0.0, 1.0); }
+    `,
+  });
+  const referencePoints = new Points(referenceGeometry, referenceMaterial);
+  referencePoints.frustumCulled = false;
+  referenceScene.add(referencePoints);
+  let referenceReady = false;
+
+  function bakeReferenceTransmission() {
+    if (referenceReady) return;
+    const previous = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace();
+    const level = renderer.getActiveMipmapLevel();
+    try {
+      renderer.setRenderTarget(referenceTarget);
+      renderer.render(referenceScene, referenceCamera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
+    referenceReady = true;
+  }
+
   const pointsGeometry = new BufferGeometry();
   pointsGeometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
   pointsGeometry.setAttribute('positionLow', new Float32BufferAttribute(positions.map(value => value - Math.fround(value)), 3));
   pointsGeometry.setAttribute('style', new Float32BufferAttribute(styles, 3));
+  pointsGeometry.setAttribute('referenceIndex', new Float32BufferAttribute(referenceIndices, 1));
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
       ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference,
+      referenceMap, referenceSize,
     },
     depthTest: false,
     depthWrite: false,
@@ -80,6 +148,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     vertexShader: /* glsl */ `
       attribute vec3 style;
       attribute vec3 positionLow;
+      attribute float referenceIndex;
+      uniform sampler2D referenceMap;
+      uniform vec2 referenceSize;
       uniform vec3 origin;
       uniform vec3 originLow;
       uniform mat3 galaxyToView;
@@ -123,7 +194,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           float referenceDistance = length(fromReference);
           float relativeDistance = referenceDistance / max(distance, 0.05);
           // Catalog magnitudes already include extinction towards the reference observer.
-          vec3 measuredTransmission = attenuationToStar(reference, fromReference / referenceDistance, referenceDistance);
+          vec2 cell = vec2(mod(referenceIndex, referenceSize.x), floor(referenceIndex / referenceSize.x));
+          vec3 measuredTransmission = decodeReferenceTransmission(texture2D(referenceMap, (cell + 0.5) / referenceSize).rg);
           transmission /= max(measuredTransmission, vec3(0.04));
           float flux = exp2(-1.32877 * (style.x - 2.8)) * relativeDistance * relativeDistance;
           pointStyle.x = min(flux, 40.0);
@@ -256,9 +328,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
   return {
     prepareShaders() {
-      return Promise.all([renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera)]);
+      return Promise.all([
+        renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),
+        renderer.compileAsync(referenceScene, referenceCamera),
+      ]);
     },
     draw(frame: GalaxyFrame, density: number, brightness = 1, overview = false) {
+      bakeReferenceTransmission();
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
       const sameView = last && last.density === density && last.brightness === brightness && last.overview === overview
@@ -289,6 +365,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       renderer.render(scene, camera);
     },
     drawPanorama(position: Vec3) {
+      bakeReferenceTransmission();
       cachedView = undefined;
       panorama.value = true;
       volumeBrightness.value = systemGalaxyVolumeBrightness;
@@ -300,6 +377,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     },
     dispose() {
       cachedView = undefined;
+      referenceReady = false;
+      referenceTarget.dispose();
+      referenceGeometry.dispose();
+      referenceMaterial.dispose();
       formationTexture.dispose();
       armTexture.dispose();
       volumeTarget.dispose();

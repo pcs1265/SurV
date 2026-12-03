@@ -153,7 +153,7 @@ export const galacticMedium = /* glsl */ `
     return mix(uniformDistance, diskDistance, smoothstep(0.006, 0.065, slope));
   }
 
-  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
+  float dustColumnToStar(vec3 observer, vec3 ray, float distance) {
     const int steps = 8;
     vec2 span = galaxyInterval(observer, ray, distance);
     float dust = 0.0;
@@ -168,7 +168,25 @@ export const galacticMedium = /* glsl */ `
         start = end;
       }
     }
-    return exp(-dustExtinction * (dust * inverseReferenceLength));
+    return dust * inverseReferenceLength;
+  }
+
+  vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
+    return exp(-dustExtinction * dustColumnToStar(observer, ray, distance));
+  }
+
+  // The reference correction clamps every channel to 0.04. A normalized
+  // column of 3 already exceeds that extinction in the least absorbed band.
+  const float referenceColumnRange = 3.0;
+
+  vec2 encodeReferenceColumn(float column) {
+    float code = floor(clamp(column / referenceColumnRange, 0.0, 1.0) * 65535.0 + 0.5);
+    return vec2(floor(code / 256.0), mod(code, 256.0)) / 255.0;
+  }
+
+  vec3 decodeReferenceTransmission(vec2 encoded) {
+    float column = dot(encoded, vec2(65280.0, 255.0)) * (referenceColumnRange / 65535.0);
+    return exp(-dustExtinction * column);
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, bool mapView) {
