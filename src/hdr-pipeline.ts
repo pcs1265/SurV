@@ -85,18 +85,21 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   });
   const composite = new ShaderMaterial({
     ...materialOptions,
-    uniforms: { source: { value: capture.texture }, glow: { value: glow.texture }, radianceRange },
+    uniforms: {
+      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange,
+    },
     fragmentShader: /* glsl */ `
       ${hdrToneMapping}
       uniform sampler2D source;
       uniform sampler2D glow;
+      uniform bool bloomEnabled;
       uniform float radianceRange;
       varying vec2 screenUv;
 
       void main() {
-        vec3 light = radianceRange * (texture2D(source, screenUv).rgb
-          + 0.15 * texture2D(glow, screenUv).rgb);
-        vec3 display = toneMapRadiance(light);
+        vec3 light = texture2D(source, screenUv).rgb;
+        if (bloomEnabled) light += 0.15 * texture2D(glow, screenUv).rgb;
+        vec3 display = toneMapRadiance(radianceRange * light);
         gl_FragColor = linearToOutputTexel(vec4(display, 1.0));
       }
     `,
@@ -117,6 +120,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
 
   return {
     radianceScale,
+    get samples() { return capture.samples; },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
       const previous = renderer.getRenderTarget();
       renderer.setRenderTarget(capture);
@@ -163,14 +167,18 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
-    present() {
-      renderPass(extract, highlights);
-      blur.uniforms.source.value = highlights.texture;
-      blur.uniforms.axis.value.set(1 / highlights.width, 0);
-      renderPass(blur, horizontal);
-      blur.uniforms.source.value = horizontal.texture;
-      blur.uniforms.axis.value.set(0, 1 / horizontal.height);
-      renderPass(blur, glow);
+    present(bloomEnabled = true) {
+      composite.uniforms.bloomEnabled.value = bloomEnabled;
+      composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
+      if (bloomEnabled) {
+        renderPass(extract, highlights);
+        blur.uniforms.source.value = highlights.texture;
+        blur.uniforms.axis.value.set(1 / highlights.width, 0);
+        renderPass(blur, horizontal);
+        blur.uniforms.source.value = horizontal.texture;
+        blur.uniforms.axis.value.set(0, 1 / horizontal.height);
+        renderPass(blur, glow);
+      }
       renderPass(composite, null);
     },
     releaseTargets,

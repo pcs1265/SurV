@@ -3,25 +3,58 @@ const frameBudget = 1000 / 30;
 const initialLevel = 2;
 const idleGap = 250;
 
+interface FrameQuery {
+  scene: WebGLQuery;
+  post?: WebGLQuery;
+  level: number;
+  pendingFrames: number;
+  frameTime: number;
+}
+
 export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStartup = false) {
   let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
-  let query: { handle: WebGLQuery; level: number; pendingFrames: number } | undefined;
+  let query: FrameQuery | undefined;
+  let completed: { level: number; total: number; scene?: number; post?: number; frameTime: number } | undefined;
+  let pendingDuration = 0;
   let level = initialLevel + Number(conservativeStartup);
   let slow = 0, fast = 0;
   let previousTime: number | undefined;
   let previousWork = 0;
 
+  function releaseQuery() {
+    if (!query) return;
+    gl.deleteQuery(query.scene);
+    if (query.post) gl.deleteQuery(query.post);
+    query = undefined;
+  }
+
+  function pollQuery() {
+    if (!query || !timer || !gl.getQueryParameter(query.scene, gl.QUERY_RESULT_AVAILABLE)
+      || (query.post && !gl.getQueryParameter(query.post, gl.QUERY_RESULT_AVAILABLE))) return;
+    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
+      completed = undefined;
+    } else {
+      const duration = gl.getQueryParameter(query.scene, gl.QUERY_RESULT) / 1e6;
+      const post = query.post ? gl.getQueryParameter(query.post, gl.QUERY_RESULT) / 1e6 : undefined;
+      completed = {
+        level: query.level, total: duration + (post ?? 0), scene: post === undefined ? undefined : duration,
+        post, frameTime: query.frameTime,
+      };
+      if (query.level === level) pendingDuration = completed.total;
+    }
+    releaseQuery();
+  }
+
   return {
-    begin(time: number, requestedAt: number, slowPlayback: boolean) {
+    getGpuTiming() {
+      if (!gl.isContextLost()) pollQuery();
+      return { supported: Boolean(timer), timing: completed };
+    },
+    begin(time: number, requestedAt: number, slowPlayback: boolean, profile = false) {
       const interval = previousTime === undefined ? 0 : time - previousTime;
-      let gpuTime = 0;
-      if (query && gl.getQueryParameter(query.handle, gl.QUERY_RESULT_AVAILABLE)) {
-        if (query.level === level && timer && !gl.getParameter(timer.GPU_DISJOINT_EXT)) {
-          gpuTime = gl.getQueryParameter(query.handle, gl.QUERY_RESULT) / 1e6;
-        }
-        gl.deleteQuery(query.handle);
-        query = undefined;
-      }
+      pollQuery();
+      const gpuTime = pendingDuration;
+      pendingDuration = 0;
       const work = Math.max(gpuTime, previousWork);
       const dispatchDelay = time - requestedAt;
       const consecutive = interval > 0 && interval < idleGap;
@@ -50,22 +83,32 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       }
       previousTime = time;
       const handle = timer && !query ? gl.createQuery() : null;
-      if (handle && timer) {
-        query = { handle, level, pendingFrames: 0 };
-        gl.beginQuery(timer.TIME_ELAPSED_EXT, handle);
+      const activeQuery: FrameQuery | undefined = handle && timer ? { scene: handle, level, pendingFrames: 0, frameTime: time } : undefined;
+      if (activeQuery && timer) {
+        query = activeQuery;
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery.scene);
       }
       const started = performance.now();
       return {
         detail: detailLevels[level],
+        beginPost() {
+          if (!profile || !activeQuery || !timer || gl.isContextLost()) return;
+          const post = gl.createQuery();
+          if (!post) return;
+          activeQuery.post = post;
+          gl.endQuery(timer.TIME_ELAPSED_EXT);
+          gl.beginQuery(timer.TIME_ELAPSED_EXT, post);
+        },
         end() {
-          if (handle && timer && !gl.isContextLost()) gl.endQuery(timer.TIME_ELAPSED_EXT);
+          if (activeQuery && timer && !gl.isContextLost()) gl.endQuery(timer.TIME_ELAPSED_EXT);
           previousWork = performance.now() - started;
         },
       };
     },
     reset(contextLost = false, reduceDetail = false) {
-      if (query && !contextLost) gl.deleteQuery(query.handle);
-      query = undefined;
+      if (!contextLost) releaseQuery();
+      query = completed = undefined;
+      pendingDuration = 0;
       previousTime = undefined;
       previousWork = 0;
       slow = fast = 0;

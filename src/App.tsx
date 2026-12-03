@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { GraphicsPanel, PerformanceOverlay } from './GraphicsPanel';
+import { readGraphicsSettings, saveGraphicsSettings } from './graphics-settings';
 import { PlanetViewport, type ViewportActions, type ViewportStatus } from './PlanetViewport';
 import { FullscreenButton } from './FullscreenButton';
 import { describeError, ErrorScreen } from './ErrorScreen';
@@ -279,6 +281,7 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
+  const [graphicsSettings, setGraphicsSettings] = useState(readGraphicsSettings);
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
   const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
   const [rendererAttempt, setRendererAttempt] = useState(0);
@@ -377,6 +380,11 @@ export function App() {
       renderer?.dispose();
     };
   }, [handleRendererError, rendererAttempt]);
+
+  useEffect(() => {
+    renderer?.setGraphicsSettings(graphicsSettings);
+    saveGraphicsSettings(graphicsSettings);
+  }, [renderer, graphicsSettings]);
 
   useEffect(() => {
     renderer?.setDestination(destination);
@@ -498,6 +506,10 @@ export function App() {
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
           onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
+          settingsPanel={<GraphicsPanel settings={graphicsSettings} onChange={setGraphicsSettings} />}
+          overlay={graphicsSettings.performanceOverlay && <PerformanceOverlay
+            renderer={renderer} settings={graphicsSettings} scene={title}
+            target={route.page === 'observe' ? route.planet.name : route.page === 'observe-central' ? central.name : system.name} />}
           help={inGalaxy || route.page === 'map' ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
           timeControl={viewing && <div className="controls camera-controls">
             <button type="button" aria-label={timeLabel} title={timeLabel} disabled={busy || !localCamera.timeEnabled}

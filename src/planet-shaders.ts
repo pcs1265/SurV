@@ -58,6 +58,7 @@ const optics = /* glsl */ `
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
     uniform float weatherDetail;
+    uniform bool cloudDetail;
     // Atlas width, rows per cloud layer, and total atlas height in texels.
     uniform vec3 weatherGrid;
     uniform float weatherRows[ATMOSPHERE_LAYERS];
@@ -126,7 +127,7 @@ const optics = /* glsl */ `
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
       // The atlas has no mipmaps and is sampled inside divergent ray loops.
       vec2 weather = textureLod(weatherMap, uv, 0.0).rg;
-      if (weather.r > 0.0) {
+      if (cloudDetail && weather.r > 0.0) {
         float drift = atmosphereMotion.x * 6.2831853;
         vec3 parcel = direction;
         parcel.xz = mat2(cos(drift), sin(drift), -sin(drift), cos(drift)) * parcel.xz;

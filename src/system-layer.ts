@@ -74,6 +74,7 @@ function opticalUniforms() {
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
     weatherDetail: { value: 0 },
+    cloudDetail: { value: true },
     weatherMap: { value: null as DataTexture | null },
     weatherGrid: { value: new Vector3() },
     weatherRows: { value: [] as number[] },
@@ -226,7 +227,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, exposure: number, quality: number, screenRadius: number,
+      elapsedHours: number, exposure: number, quality: number, screenRadius: number, cloudDetail: boolean,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
@@ -241,6 +242,7 @@ function createPlanetMesh(
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
+      optics.cloudDetail.value = cloudDetail;
       if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
         solarTable ??= createSolarTransmissionTarget(renderer);
         solarBaker.bake(solarTable, optics);
@@ -573,7 +575,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1,
+      quality = 1, cloudDetail = true,
     ) {
       const camera = prepareCamera(view);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
@@ -621,7 +623,7 @@ export function createSystemLayer(
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius, cloudDetail);
           }
         }
       }
