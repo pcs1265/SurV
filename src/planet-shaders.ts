@@ -86,20 +86,15 @@ const optics = /* glsl */ `
 
   uniform float sampleQuality;
 
-  float sunVisibility(vec3 point, int source) {
+  float sunVisibility(float alongSun, float visibilityRadius, float horizonDip, int source) {
     if (gasGiant) return 1.0;
-    float r2 = max(1.0, dot(point, point));
-    float solarElevation = dot(point, sunDirection[source]) / sqrt(r2);
-    float horizonDip = sqrt(1.0 - 1.0 / r2);
+    float solarElevation = alongSun / visibilityRadius;
     return smoothstep(-solarAngularRadius[source], solarAngularRadius[source], solarElevation + horizonDip);
   }
 
-  vec3 sunTransmission(vec3 point, vec3 directionToSun) {
-    float r2 = dot(point, point);
-    float alongSun = dot(point, directionToSun);
+  vec3 sunTransmission(float r2, float radius, float alongSun) {
     if (!useSolarTransmissionTable) return integrateSolarTransmission(r2, alongSun);
     if (blockedByDeck(r2, alongSun)) return vec3(0.0);
-    float radius = sqrt(r2);
     float mu = clamp(alongSun / radius, -1.0, 1.0);
     float minimum = minimumLookupRadius();
     vec2 uv = vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp((radius - minimum) / (atmosphereRadius - minimum), 0.0, 1.0)));
@@ -239,11 +234,33 @@ const optics = /* glsl */ `
     }
   #endif
 
-  void traceGas(ViewRay ray, float front, float back, float totalLength, inout AtmosphereSample result) {
+  struct ScatteringPhase {
+    vec3 rayleigh[MAX_SOLAR_LIGHTS];
+    vec3 mie[MAX_SOLAR_LIGHTS];
+  };
+
+  ScatteringPhase scatteringPhase(ViewRay ray) {
+    // Photon travel is opposite to the direction toward the light. Phase factors
+    // include pi because radiance here is relative to a white Lambertian surface.
+    vec3 g2 = aerosolAsymmetry * aerosolAsymmetry;
+    ScatteringPhase phase;
+    for (int source = 0; source < solarCount; source++) {
+      float cosine = dot(-sunDirection[source], ray.towardCamera);
+      phase.rayleigh[source] = 0.1875 * (1.0 + cosine * cosine) * molecularCoefficient;
+      phase.mie[source] = 0.25 * (1.0 - g2) * aerosolScattering
+        / pow(1.0 + g2 - 2.0 * aerosolAsymmetry * cosine, vec3(1.5));
+    }
+    return phase;
+  }
+
+  void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
+    inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
     float viewSteps = ceil(18.0 * (front - back) / totalLength);
-    bool inLayer = false;
     #if ATMOSPHERE_LAYERS > 0
+      bool inLayer = false;
+      bool activeLayers[ATMOSPHERE_LAYERS];
+      for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
       if (weatherDetail > 0.0) {
         float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
         for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
@@ -251,6 +268,7 @@ const optics = /* glsl */ `
           if (midRadius <= parameters.x || midRadius >= parameters.x + parameters.w) continue;
           bool cloud = parameters.y < 0.0;
           if (cloud || mayCrossAurora(ray, front, back, parameters)) {
+            activeLayers[layer] = true;
             inLayer = true;
             float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
             viewSteps = max(samples, viewSteps);
@@ -264,23 +282,13 @@ const optics = /* glsl */ `
       vec3 magneticStep = bodyToMagnetic * viewToBody * ray.towardCamera * stepSize;
     #endif
 
-    // Photon travel is opposite to the direction toward the light. Phase factors
-    // include pi because radiance here is relative to a white Lambertian surface.
-    vec3 g2 = aerosolAsymmetry * aerosolAsymmetry;
-    vec3 rayleigh[MAX_SOLAR_LIGHTS];
-    vec3 mie[MAX_SOLAR_LIGHTS];
-    for (int source = 0; source < solarCount; source++) {
-      float cosine = dot(-sunDirection[source], ray.towardCamera);
-      rayleigh[source] = 0.1875 * (1.0 + cosine * cosine) * molecularCoefficient;
-      mie[source] = 0.25 * (1.0 - g2) * aerosolScattering
-        / pow(1.0 + g2 - 2.0 * aerosolAsymmetry * cosine, vec3(1.5));
-    }
     bool hasAirglow = any(greaterThan(emission, vec3(0.0)));
 
     for (int index = 0; index < int(viewSteps); index++) {
       float z = front - (float(index) + 0.5) * stepSize;
       vec3 point = ray.closestPoint + z * ray.towardCamera;
-      float radius = length(point);
+      float radiusSquared = dot(point, point);
+      float radius = sqrt(radiusSquared);
       vec3 segment = densities(radius) * stepSize;
       vec3 gasExtinction = extinction(segment);
       float deckDepth = gasGiant ? deckDensity(radius) * stepSize : 0.0;
@@ -293,6 +301,7 @@ const optics = /* glsl */ `
           vec3 normal = point / radius;
           vec3 direction = normalize(viewToBody * normal);
           for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
+            if (!activeLayers[layer]) continue;
             vec4 parameters = layerParameters[layer];
             if (radius <= parameters.x || radius >= parameters.x + parameters.w) continue;
             if (parameters.y >= 0.0) {
@@ -304,10 +313,12 @@ const optics = /* glsl */ `
               continue;
             }
             vec2 weather = cloudWeather(direction, layer);
+            if (weather.r <= 0.0) continue;
             float height = (radius - parameters.x) / parameters.w;
             // Denser columns rise higher, while the cloud base remains above the ground.
             float top = mix(0.35, 1.0, weather.g);
             float profile = smoothstep(0.0, 0.22, height) * (1.0 - smoothstep(top - 0.24, top, height));
+            if (profile <= 0.0) continue;
             float opticalDepth = -log(max(0.025, 1.0 - weather.r * parameters.z));
             float opticalStep = opticalDepth * profile * stepSize / (parameters.w * (top - 0.23));
             cloudDepth += opticalStep;
@@ -324,12 +335,15 @@ const optics = /* glsl */ `
       bool illuminated = false;
       vec3 deckIllumination = vec3(0.0);
       vec3 cloudIllumination = vec3(0.0);
+      float visibilityRadius = max(1.0, radius);
+      float horizonDip = gasGiant ? 0.0 : sqrt(1.0 - 1.0 / max(1.0, radiusSquared));
       for (int source = 0; source < solarCount; source++) {
-        float visibleSun = sunVisibility(point, source);
+        float alongSun = dot(point, sunDirection[source]);
+        float visibleSun = sunVisibility(alongSun, visibilityRadius, horizonDip, source);
         if (visibleSun <= 0.0) continue;
         illuminated = true;
-        vec3 direct = sunTransmission(point, sunDirection[source]) * visibleSun * sunlight[source];
-        result.light += transmission * direct * (rayleigh[source] * segment.x + mie[source] * segment.y);
+        vec3 direct = sunTransmission(radiusSquared, radius, alongSun) * visibleSun * sunlight[source];
+        result.light += transmission * direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
         deckIllumination += direct;
         cloudIllumination += cloudLight[source] * direct;
       }
@@ -362,6 +376,7 @@ const optics = /* glsl */ `
     float totalLength = max(0.00001, front - back);
     float cursor = front;
     AtmosphereSample result = AtmosphereSample(vec3(0.0), vec3(1.0));
+    ScatteringPhase phase = scatteringPhase(ray);
 
     #if ATMOSPHERE_LAYERS > 0
       // Visit the near side from outside in, then the far side from inside out.
@@ -372,11 +387,11 @@ const optics = /* glsl */ `
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
-        traceGas(ray, cursor, depth, totalLength, result);
+        traceGas(ray, phase, cursor, depth, totalLength, result);
         cursor = depth;
       }
     #endif
-    traceGas(ray, cursor, back, totalLength, result);
+    traceGas(ray, phase, cursor, back, totalLength, result);
     return result;
   }
 
@@ -439,12 +454,19 @@ export const surfaceShader = /* glsl */ `
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
     vec3 illumination = vec3(0.008);
+    vec3 radialNormal = normalize(point);
+    float visibilityRadiusSquared = max(1.0, dot(radialNormal, radialNormal));
+    float visibilityRadius = sqrt(visibilityRadiusSquared);
+    float horizonDip = sqrt(1.0 - 1.0 / visibilityRadiusSquared);
+    float radiusSquared = dot(point, point);
+    float radius = sqrt(radiusSquared);
     for (int source = 0; source < solarCount; source++) {
       float direct = max(0.0, dot(normal, sunDirection[source]));
-      float visibility = sunVisibility(normalize(point), source);
+      float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       if (direct <= 0.0 || visibility <= 0.0) continue;
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
-      vec3 transmitted = atmosphereRadius > 1.0 ? sunTransmission(point, sunDirection[source]) : vec3(1.0);
+      vec3 transmitted = atmosphereRadius > 1.0
+        ? sunTransmission(radiusSquared, radius, dot(point, sunDirection[source])) : vec3(1.0);
       #if ATMOSPHERE_LAYERS > 0
         transmitted *= exp(-cloudColumn(point, sunDirection[source]));
       #endif
