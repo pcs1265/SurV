@@ -78,7 +78,6 @@ function setOptics(uniforms: ReturnType<typeof opticalUniforms>, optics?: Atmosp
 function opticalUniforms() {
   return {
     bodyRadius: { value: 1 },
-    exposure: { value: 1 },
     centerInView: { value: new Vector3() },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
@@ -322,7 +321,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, exposure: number, quality: number, screenRadius: number, cloudDetail: boolean,
+      elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -336,7 +335,6 @@ function createPlanetMesh(
         direction.transformDirection(camera.matrixWorldInverse);
       }
       optics.perspective.value = perspective;
-      optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
       optics.cloudDetail.value = cloudDetail;
       const terrain = optics.surfaceTerrain.value;
@@ -780,14 +778,13 @@ export function createSystemLayer(
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const frameLights = lights.map(light => light.positionAt ? { ...light, position: light.positionAt(elapsedHours) } : light);
       const perspective = view.projection === 'perspective';
-      const exposure = view.exposure ?? 1;
       stellarEmission.set(0, 0, 0);
       let stellarCoverage = 0;
       let drawSkyStars = false;
       let needsSurfaceMap = false;
       for (const [index, star] of stars.entries()) {
         const light = blackHoleModel ? undefined : frameLights[index];
-        const bounds = star.update(light, camera, skyCamera, elapsedHours, exposure);
+        const bounds = star.update(light, camera, skyCamera, elapsedHours);
         if (!bounds) continue;
         // The procedural detail fades out below this approximate screen radius.
         if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * width * renderer.getPixelRatio() >= 40) {
@@ -814,7 +811,7 @@ export function createSystemLayer(
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
           }
         }
       }
