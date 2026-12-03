@@ -86,7 +86,6 @@ function opticalUniforms() {
     atmosphereMotion: { value: new Vector2() },
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
-    useSolarTransmissionTable: { value: false },
     terrain: { value: null as DataTexture | null },
     surfaceTerrain: { value: null as CubeTexture | null },
     gasGiant: { value: false },
@@ -99,7 +98,7 @@ function createPlanetMesh(
 ) {
   const optics = { ...opticalUniforms(), radianceScale };
   const surfaceMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
     uniforms: optics,
     vertexShader,
     fragmentShader: surfaceShader,
@@ -110,7 +109,7 @@ function createPlanetMesh(
     fragmentShader: gasDeckShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
     uniforms: optics,
     vertexShader,
     fragmentShader: atmosphereShader,
@@ -210,10 +209,16 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
+      const gasGiantDefine = Number(gasGiant);
+      const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
-        if (material.defines.ATMOSPHERE_LAYERS === layers.length && material.defines.ATMOSPHERE_BOUNDARIES === boundaries.length) continue;
-        material.defines.ATMOSPHERE_LAYERS = layers.length;
-        material.defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
+        const { defines } = material;
+        if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
+          && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine) continue;
+        defines.ATMOSPHERE_LAYERS = layers.length;
+        defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
+        defines.PLANET_GAS_GIANT = gasGiantDefine;
+        defines.USE_SOLAR_TRANSMISSION_TABLE = solarTableDefine;
         material.needsUpdate = true;
       }
       atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
@@ -236,14 +241,12 @@ function createPlanetMesh(
       optics.perspective.value = perspective;
       optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
-      const useTable = optics.atmosphereRadius.value > 1;
-      if (useTable && !solarTableReady) {
+      if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
         solarTable ??= createSolarTransmissionTarget(renderer);
         solarBaker.bake(solarTable, optics);
         optics.solarTransmissionTable.value = solarTable.texture;
         solarTableReady = true;
       }
-      optics.useSolarTransmissionTable.value = useTable;
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,

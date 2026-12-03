@@ -51,7 +51,6 @@ const optics = /* glsl */ `
   uniform vec2 emissionLayer;
   uniform sampler2D terrain;
   uniform sampler2D solarTransmissionTable;
-  uniform bool useSolarTransmissionTable;
   uniform mat3 viewToBody;
   // Longitude drift in turns and the gas deck's weather phase in radians.
   uniform vec2 atmosphereMotion;
@@ -93,12 +92,15 @@ const optics = /* glsl */ `
   }
 
   vec3 sunTransmission(float r2, float radius, float alongSun) {
-    if (!useSolarTransmissionTable) return integrateSolarTransmission(r2, alongSun);
-    if (blockedByDeck(r2, alongSun)) return vec3(0.0);
-    float mu = clamp(alongSun / radius, -1.0, 1.0);
-    float minimum = minimumLookupRadius();
-    vec2 uv = vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp((radius - minimum) / (atmosphereRadius - minimum), 0.0, 1.0)));
-    return textureLod(solarTransmissionTable, (0.5 + uv * (solarTableSize - 1.0)) / solarTableSize, 0.0).rgb;
+    #if USE_SOLAR_TRANSMISSION_TABLE == 0
+      return integrateSolarTransmission(r2, alongSun);
+    #else
+      if (blockedByDeck(r2, alongSun)) return vec3(0.0);
+      float mu = clamp(alongSun / radius, -1.0, 1.0);
+      float minimum = minimumLookupRadius();
+      vec2 uv = vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp((radius - minimum) / (atmosphereRadius - minimum), 0.0, 1.0)));
+      return textureLod(solarTransmissionTable, (0.5 + uv * (solarTableSize - 1.0)) / solarTableSize, 0.0).rgb;
+    #endif
   }
 
   struct AtmosphereSample {
@@ -498,7 +500,12 @@ export const atmosphereShader = /* glsl */ `
     ViewRay ray = viewRay();
     float radial = sqrt(ray.radialSquared);
     float edge = max(fwidth(radial), 0.0001);
-    if (!gasGiant && radial < 1.0 - 0.75 * edge) discard;
+    if (!gasGiant && radial < 1.0 - 0.75 * edge) {
+      // The surface pass already includes this atmosphere. Return without
+      // tracing the shell again, and leave the HDR blend destination intact.
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     float deckIntersection = opaqueDeckRadius * opaqueDeckRadius - ray.radialSquared;
     float back = gasGiant && deckIntersection > 0.0
