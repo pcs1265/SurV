@@ -83,8 +83,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     quality.reset(false, true);
     systemLayer.reduceResourceUse();
   }
-  const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
-  const maxBufferSize = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+  let bufferLimits = readBufferLimits();
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -134,12 +133,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     systemLayer.resize(width, height);
   }
 
-  function resizeBuffer(detail: number) {
-    const expensiveView = flying || (Boolean(sceneSystem?.blackHole) && progress === 1);
-    const budget = constrained || expensiveView ? 900_000 : 1_400_000;
-    const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5,
-      detail * Math.sqrt(budget / (width * height)),
-      Math.min(maxWidth, maxBufferSize) / width, Math.min(maxHeight, maxBufferSize) / height);
+  function readBufferLimits() {
+    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+    const maxSize = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    return { width: Math.min(maxWidth, maxSize), height: Math.min(maxHeight, maxSize) };
+  }
+
+  function resizeBuffer() {
+    const nextDensity = Math.min(window.devicePixelRatio || 1, bufferLimits.width / width, bufferLimits.height / height);
     const bufferWidth = Math.max(1, Math.floor(width * nextDensity));
     const bufferHeight = Math.max(1, Math.floor(height * nextDensity));
     if (density === nextDensity && canvas.width === bufferWidth && canvas.height === bufferHeight) return;
@@ -249,7 +250,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setFlying(progress !== end);
     const timing = quality.begin(time, frameRequestedAt, slowPlayback);
     try {
-      resizeBuffer(timing.detail);
+      resizeBuffer();
       drawScene(flying ? Math.min(timing.detail, .48) : timing.detail, overview, sample);
       hdr.present();
     } finally {
@@ -361,6 +362,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    bufferLimits = readBufferLimits();
     quality.reset(false, constrained);
     parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
     sharedShadersReady = systemShadersReady = !parallelShaders;
