@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CameraControls } from './CameraControls';
+import { buildInfo, buildLabel, buildTime } from './build-info';
 
 export interface CameraStatus {
   enabled: boolean;
@@ -103,6 +104,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <div className="scene-heading">
         <h1 id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p>{subtitle}</p>
+        <p className="scene-build-label" title={buildInfo.revision ?? 'Git 정보 없음'}>{buildLabel}</p>
       </div>
       <div className="stage explorer-stage">
         {children}
@@ -153,6 +155,13 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <section className="explorer-menu-panel explorer-settings hud-panel" id="explorer-settings"
         aria-labelledby="graphics-settings-title" hidden={!open('settings')}>
         {settingsPanel}
+        <div className="build-details" aria-label="실행 버전 정보">
+          <strong>실행 버전</strong>
+          <span>{buildLabel}</span>
+          <code>{buildInfo.revision ?? 'Git 커밋 확인 불가'}</code>
+          <span>{buildInfo.mode === 'dev' ? '개발 서버 시작' : '빌드 생성'}: {buildTime}</span>
+          <span>{buildInfo.dirty === null ? '작업 트리 상태 확인 불가' : buildInfo.dirty ? '* 커밋되지 않은 변경 포함' : '커밋된 소스'}</span>
+        </div>
       </section>
       <section className="explorer-menu-panel explorer-directory hud-panel" id="explorer-directory" aria-label="관측 대상 목록"
         hidden={!open('directory')} inert={busy}>
