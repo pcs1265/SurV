@@ -12,19 +12,22 @@ const fullscreenVertex = /* glsl */ `
   }
 `;
 
-export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
+export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true, compatibilityMode = false } = {}) {
   const gl = renderer.getContext() as WebGL2RenderingContext;
-  const halfFloat = renderer.extensions.has('EXT_color_buffer_float')
-    || renderer.extensions.has('EXT_color_buffer_half_float');
+  const halfFloat = !compatibilityMode && (renderer.extensions.has('EXT_color_buffer_float')
+    || renderer.extensions.has('EXT_color_buffer_half_float'));
   const type = halfFloat ? HalfFloatType : UnsignedByteType;
   // A linear scale keeps ordinary blending valid on devices limited to RGBA8.
   const radianceRange = { value: halfFloat ? 1 : 4 };
   const radianceScale = { value: 1 / radianceRange.value };
   const colorSpace = halfFloat ? LinearSRGBColorSpace : SRGBColorSpace;
   const format = halfFloat ? gl.RGBA16F : gl.SRGB8_ALPHA8;
-  const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array;
-  const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array;
-  const sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && (!depthBuffer || depthSamples.includes(samples))) ?? 0;
+  let sampleCount = 0;
+  if (!compatibilityMode) {
+    const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array;
+    const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array;
+    sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && (!depthBuffer || depthSamples.includes(samples))) ?? 0;
+  }
   const capture = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer, resolveDepthBuffer: false });
   const highlights = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
   const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });

@@ -20,9 +20,11 @@ type ContextLossDiagnostics = {
   buffer: [number, number];
   textures: number;
   geometries: number;
+  compatibilityMode: boolean;
 };
 const galaxyOverviewBrightness = 1.5;
 const frameCheckInterval = 120;
+const recoveryModeKey = 'space-renderer-recovery-mode';
 
 export class WebGLUnavailableError extends Error {
   constructor(readonly status: string) {
@@ -57,6 +59,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
   if (!context) throw new WebGLUnavailableError(status);
   const gl = context;
+  let compatibilityMode = window.matchMedia('(pointer: coarse)').matches;
+  try {
+    compatibilityMode ||= sessionStorage.getItem(recoveryModeKey) === '1';
+  } catch { /* Storage may be unavailable in embedded browsers. */ }
   const renderer = new WebGLRenderer({ canvas, context: gl, ...contextOptions });
   renderer.autoClear = false;
   let shaderFailed = false;
@@ -65,11 +71,15 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     console.error('WebGL shader failed', context.getProgramInfoLog(program),
       context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment));
   };
-  const hdr = createHdrPipeline(renderer);
+  const hdr = createHdrPipeline(renderer, { compatibilityMode });
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
   const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
   const quality = createFrameQuality(gl);
+  if (compatibilityMode) {
+    quality.reset(false, true);
+    systemLayer.reduceResourceUse();
+  }
   const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
   const maxBufferSize = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -87,7 +97,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let failed = false;
   let presented: SpaceDestination = null;
   let framesUntilCheck = 0;
-  let constrained = false;
+  let constrained = compatibilityMode;
   let parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
   let contextRevision = 0;
   let systemRevision = 0;
@@ -139,6 +149,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
   function reduceResourceUse() {
     constrained = true;
+    try {
+      sessionStorage.setItem(recoveryModeKey, '1');
+    } catch { /* Continue with reduced settings for this renderer. */ }
     quality.reset(contextLost, true);
     systemLayer.reduceResourceUse();
     if (!contextLost) hdr.releaseTargets();
@@ -320,6 +333,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       buffer: [canvas.width, canvas.height],
       textures: renderer.info.memory.textures,
       geometries: renderer.info.memory.geometries,
+      compatibilityMode,
     };
     console.warn('WebGL context lost', diagnostics);
     reduceResourceUse();

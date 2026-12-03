@@ -346,7 +346,7 @@ export function App() {
             element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
           },
           onFrame: setPresentedScene,
-          onContextLost: ({ status, destination, buffer, textures, geometries }) => {
+          onContextLost: ({ status, destination, buffer, textures, geometries, compatibilityMode }) => {
             setPresentedScene(null);
             setGpuIssue({ kind: 'recovering', detail: [
               'webglcontextlost',
@@ -354,6 +354,7 @@ export function App() {
               `렌더링 대상 — ${destination === 'galaxy' ? '은하 지도' : destination ?? '미지정'}`,
               `렌더링 해상도 — ${buffer.join(' × ')} px`,
               `텍스처 ${textures}개 · 지오메트리 ${geometries}개`,
+              `그래픽 설정 — ${compatibilityMode ? '호환 모드' : '기본 모드'}`,
             ].join('\n') });
           },
           onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
