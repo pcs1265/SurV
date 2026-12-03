@@ -5,6 +5,13 @@ const assets = new Set(build.assets.map(path => path === 'index.html' ? scope.hr
 const cachePrefix = `interstellar-atlas:${scope.href}:`;
 const cacheName = cachePrefix + build.version;
 
+function hasExpectedContentType(pathname, response) {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (pathname.endsWith('.js')) return /(java|ecma)script/i.test(contentType);
+  if (pathname.endsWith('.css')) return /^text\/css\b/i.test(contentType);
+  return true;
+}
+
 async function fetchBuildFile(url) {
   const isShell = url === scope.href;
   const source = new URL(isShell ? scope : url);
@@ -12,9 +19,7 @@ async function fetchBuildFile(url) {
   const response = await fetch(source, { cache: 'reload' });
   if (!response.ok) throw new Error(`Could not cache ${source.pathname}`);
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if ((source.pathname.endsWith('.js') && !/(java|ecma)script/i.test(contentType))
-    || (source.pathname.endsWith('.css') && !/^text\/css\b/i.test(contentType))) {
+  if (!hasExpectedContentType(source.pathname, response)) {
     throw new Error(`Unexpected content type for ${source.pathname}`);
   }
   if (isShell) {
@@ -52,7 +57,7 @@ self.addEventListener('activate', event => {
 
 async function loadPage(request) {
   try {
-    return await fetch(request, { cache: 'no-cache' });
+    return await fetch(request, { cache: 'reload' });
   } catch (error) {
     const cached = await caches.match(scope.href, { cacheName });
     if (cached) return cached;
@@ -60,7 +65,7 @@ async function loadPage(request) {
   }
 }
 
-async function loadAsset(request) {
+async function findCachedAsset(request) {
   const cached = await caches.match(request, { cacheName });
   if (cached) return cached;
 
@@ -71,8 +76,25 @@ async function loadAsset(request) {
       if (cachedChunk) return cachedChunk;
     }
   }
+}
 
-  return fetch(request);
+async function loadAsset(request) {
+  let response;
+  try {
+    response = await fetch(request, { cache: 'reload' });
+  } catch (error) {
+    const cached = await findCachedAsset(request);
+    if (cached) return cached;
+    throw error;
+  }
+
+  const { pathname } = new URL(request.url);
+  // Tabs from an earlier release can still need a fingerprinted file that has left the server.
+  const fingerprinted = request.url.startsWith(assetDirectory) && /-[\w-]{8}\.[^/]+$/.test(pathname);
+  if (fingerprinted && (response.status === 404 || response.status === 410 || !hasExpectedContentType(pathname, response))) {
+    return await findCachedAsset(request) ?? response;
+  }
+  return response;
 }
 
 self.addEventListener('fetch', event => {
