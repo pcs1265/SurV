@@ -1,11 +1,11 @@
-const detailLevels = [1, .84, .68, .52, .4, .28];
+const detailLevels = [1, .84, .68, .52, .4];
 const frameBudget = 1000 / 60;
 const resumeQualityAfterMs = 160;
 
-export function createFrameQuality(gl: WebGL2RenderingContext, isIdle: () => boolean) {
+export function createFrameQuality(gl: WebGL2RenderingContext, settle: (redraw: boolean) => boolean) {
   let timerExtension = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   let query: { handle: WebGLQuery; level: number; pendingFrames: number } | undefined;
-  let level = 3;
+  let level = 0;
   let slow = 0, fast = 0;
   let previousTime: number | undefined;
   let previousWork = 0;
@@ -42,10 +42,10 @@ export function createFrameQuality(gl: WebGL2RenderingContext, isIdle: () => boo
         }
       }
       previousTime = time;
-      const detail = detailLevels[level];
+      const detail = interval > 0 ? detailLevels[level] : 1;
       const handle = timerExtension && !query ? gl.createQuery() : null;
       if (handle && timerExtension) {
-        query = { handle, level, pendingFrames: 0 };
+        query = { handle, level: detail === 1 ? 0 : level, pendingFrames: 0 };
         gl.beginQuery(timerExtension.TIME_ELAPSED_EXT, handle);
       }
       const started = performance.now();
@@ -55,7 +55,7 @@ export function createFrameQuality(gl: WebGL2RenderingContext, isIdle: () => boo
           if (handle && timerExtension) gl.endQuery(timerExtension.TIME_ELAPSED_EXT);
           previousWork = performance.now() - started;
           idleTimer = window.setTimeout(() => {
-            if (!isIdle()) return;
+            if (!settle(detail < 1)) return;
             previousTime = undefined;
             slow = fast = 0;
           }, resumeQualityAfterMs);
@@ -69,7 +69,7 @@ export function createFrameQuality(gl: WebGL2RenderingContext, isIdle: () => boo
       previousTime = undefined;
       previousWork = 0;
       slow = fast = 0;
-      if (contextLost) level = detailLevels.length - 1;
+      if (contextLost) level = 0;
       timerExtension = contextLost ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2');
     },
   };
