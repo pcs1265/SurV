@@ -1,0 +1,162 @@
+import { auroraWidth, auroraCurtainCount } from './aurora-field';
+import { auroraBands, auroraBandScales, auroraLatitudeRange, auroraMorphologies, nitrogenColor } from './aurora-profile';
+
+const { terrestrial: earth, giant } = auroraMorphologies;
+const glsl3 = (values: readonly number[]) => values.map(x => x.toFixed(2)).join(', ');
+
+// Requires ViewRay and the atmospheric layer uniforms declared by the host
+// shader. The analytic ray-segment integrator remains shared by all species.
+export const auroraShader = /* glsl */ `
+    // A curtain and its height profile are locally Gaussian along a ray step.
+    // Integrate their product instead of requiring a sample near every peak.
+    float auroraErf(float x) {
+      float t = 1.0 / (1.0 + 0.3275911 * abs(x));
+      float polynomial = (((((1.061405429 * t - 1.453152027) * t + 1.421413741)
+        * t - 0.284496736) * t + 0.254829592) * t);
+      return sign(x) * (1.0 - polynomial * exp(-x * x));
+    }
+
+    float auroraFade(float height) {
+      return smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
+    }
+
+    float auroraGaussianInterval(vec2 bounds, vec2 lateral, vec2 altitude, float peak, float width) {
+      if (bounds.y <= bounds.x) return 0.0;
+      vec2 offset = vec2(lateral.x, (altitude.x - peak) / width);
+      vec2 slope = vec2(lateral.y, altitude.y / width);
+      float curvature = dot(slope, slope);
+      float center = curvature > 1e-6 ? -dot(offset, slope) / curvature : 0.5 * (bounds.x + bounds.y);
+      float nearest = clamp(center, bounds.x, bounds.y);
+      vec2 closest = offset + slope * nearest;
+      if (dot(closest, closest) > 16.0) return 0.0;
+      // The thin fades at the layer boundaries vary slowly across most of
+      // the Gaussian's energy. Evaluate them at its strongest contribution.
+      float fade = auroraFade(altitude.x + altitude.y * nearest);
+      if (curvature < .01) {
+        vec2 middle = offset + slope * (0.5 * (bounds.x + bounds.y));
+        return (bounds.y - bounds.x) * exp(-dot(middle, middle)) * fade;
+      }
+      float root = sqrt(curvature);
+      vec2 residual = offset + slope * center;
+      vec2 limits = root * (bounds - center);
+      float area = max(0.0, auroraErf(limits.y) - auroraErf(limits.x));
+      return 0.886226925 * area * exp(-dot(residual, residual)) * fade / root;
+    }
+
+    float auroraBandColumn(vec2 lateral, vec2 altitude, vec3 profile) {
+      // The widths above and below the emission peak differ. Split at that
+      // peak; each half has a closed-form integral in terms of erf.
+      if (abs(altitude.y) < 1e-5) {
+        return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x,
+          altitude.x < profile.x ? profile.y : profile.z);
+      }
+      float split = clamp((profile.x - altitude.x) / altitude.y, -.5, .5);
+      float firstWidth = altitude.y > 0.0 ? profile.y : profile.z;
+      float secondWidth = altitude.y > 0.0 ? profile.z : profile.y;
+      return auroraGaussianInterval(vec2(-.5, split), lateral, altitude, profile.x, firstWidth)
+        + auroraGaussianInterval(vec2(split, .5), lateral, altitude, profile.x, secondWidth);
+    }
+
+    float auroraLongitudeSamples(ViewRay ray, float front, float back) {
+      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
+      vec2 a = (viewToMagnetic * (ray.closestPoint + front * ray.towardCamera)).xz;
+      vec2 b = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
+      // Longitude can change rapidly near the magnetic axis. Keep more
+      // samples there so the local linear curtain approximation stays valid.
+      float sweep = atan(abs(a.x * b.y - a.y * b.x), dot(a, b));
+      return clamp(ceil(sweep * (${auroraWidth.toFixed(1)} / 6.2831853) / 2.0), 1.0, 48.0);
+    }
+
+    bool mayCrossAurora(ViewRay ray, float front, float back, vec4 parameters, bool hydrogen) {
+      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
+      vec2 start = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
+      vec2 span = (viewToMagnetic * ray.towardCamera).xz * (front - back);
+      float spanSquared = dot(span, span);
+      float t = spanSquared > 0.0 ? clamp(-dot(start, span) / spanSquared, 0.0, 1.0) : 0.0;
+      vec2 nearest = start + span * t;
+      // Bound the dipole footprint cosine using the minimum distance to the
+      // magnetic axis and the maximum radius anywhere along the segment.
+      float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
+      float minFootCosSquared = parameters.x * dot(nearest, nearest) / (maxRadius * maxRadius * maxRadius);
+      float bandEdge = cos(radians(max(0.0, parameters.y - (hydrogen ? ${giant.cutoff.toFixed(1)} : ${earth.cutoff.toFixed(1)}))));
+      return minFootCosSquared <= bandEdge * bandEdge + 1e-5;
+    }
+
+    vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
+      vec4 parameters = layerParameters[layer];
+      vec3 magnetic = bodyToMagnetic * direction;
+      // Follow the dipole field line down to its footprint on the base of the curtain.
+      bool hydrogen = hydrogenAuroras[layer];
+      float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
+      float footCos = sqrt(parameters.x / radius * horizontal);
+      float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
+      float latitudeStep = degrees(footCos / sqrt(max(1e-6, 1.0 - footCos * footCos))) *
+        (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
+      if (abs(latitudeOffset) > (hydrogen ? ${giant.cutoff.toFixed(1)} : ${earth.cutoff.toFixed(1)}) + 0.5 * abs(latitudeStep)) return vec3(0.0);
+      float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
+      float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
+        (6.2831853 * horizontal * radius);
+      float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
+      float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
+      vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
+      float height = (radius - parameters.x) / parameters.w;
+      vec2 altitude = vec2(height, dot(magnetic, magneticStep) / parameters.w);
+      vec3 offsets = hydrogen ? vec3(${glsl3(giant.offsets)}) : vec3(${glsl3(earth.offsets)});
+      vec3 strengths = hydrogen ? vec3(${giant.strengths.map(x => x.toFixed(2)).join(', ')}) : vec3(${earth.strengths.map(x => x.toFixed(2)).join(', ')});
+      float diffuseWidth = hydrogen ? ${giant.diffuseWidth.toFixed(2)} : ${earth.diffuseWidth.toFixed(2)};
+      float diffuseStrength = hydrogen ? ${giant.diffuseStrength.toFixed(2)} : ${earth.diffuseStrength.toFixed(2)};
+      vec3 column = vec3(0.0);
+      float capActivity = 0.0;
+      for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
+        vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
+        vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
+        capActivity += arc.g * strengths[curtain];
+        float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
+        // Use a symmetric secant of the moving curtain, rather than a
+        // one-sided derivative, over the wider integration segment.
+        vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
+        float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
+        float nextCenter = textureLod(weatherMap, sampleUv + shift, 0.0).r;
+        float arcStep = latitudeStep - (nextCenter - previousCenter) * ${(2 * auroraLatitudeRange).toFixed(1)};
+        if (abs(offset) > 3.0 * diffuseWidth + 0.5 * abs(arcStep)) continue;
+        float width = (hydrogen ? ${giant.width.toFixed(2)} : ${earth.width.toFixed(2)})
+          + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
+        vec2 lateral = vec2(offset, arcStep);
+        float strength = strengths[curtain] * arc.b;
+        float diffuse = strengths[curtain] * arc.g * diffuseStrength;
+        if (hydrogen) {
+          if (strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
+          if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
+        } else {
+          if (strength > .001) {
+            column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
+            if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.nitrogen.join(', ')}));
+          }
+          // Upper oxygen emission is a broad veil, not a second sharp rim.
+          if (diffuse > .001) column.x += .45 * diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
+          if (diffuse + .09 * strength > .001) column.y += (diffuse + .09 * strength) * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.oxygenRed.join(', ')}));
+        }
+      }
+      // A broad, patchy polar component, especially important for giant
+      // planets. Fade longitude dependence at the coordinate singularity.
+      float capWidth = hydrogen ? ${giant.capWidth.toFixed(2)} : ${earth.capWidth.toFixed(2)};
+      float capOffset = hydrogen ? ${giant.capOffset.toFixed(2)} : ${earth.capOffset.toFixed(2)};
+      float capStrength = hydrogen ? ${giant.capStrength.toFixed(3)} : ${earth.capStrength.toFixed(3)};
+      float capEnergy = capStrength * mix(.18, clamp(capActivity, 0.0, 1.0), smoothstep(.002, .025, horizontal));
+      vec2 cap = vec2(latitudeOffset - capOffset, latitudeStep) / capWidth;
+      if (hydrogen) {
+        column.x += capEnergy * auroraBandColumn(cap, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
+      } else {
+        column.x += capEnergy * auroraBandColumn(cap, altitude, vec3(${auroraBands.oxygenGreen.join(', ')}));
+      }
+      float scale = parameters.z / parameters.w;
+      if (hydrogen) {
+        return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * column.x);
+      }
+      return scale * (layerColors[layer] * (${auroraBandScales.oxygenGreen.toFixed(2)} * column.x)
+        + upperColors[layer] * (${auroraBandScales.oxygenRed.toFixed(2)} * column.y)
+        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * column.z));
+    }
+
+
+`;

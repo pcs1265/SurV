@@ -1,5 +1,5 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
-import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
+import { auroraBand, auroraBandScales, auroraBands, auroraMorphology, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
 import { mix, TAU } from './spherical-noise';
 import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
@@ -139,7 +139,8 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           alpha = mix(alpha, 1, opacity);
         } else {
           const slant = Math.min(1 / .3, (front - back) / (2 * halfSlice));
-          const night = layer.spectrum === 'hydrogen' ? 1 : 1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55));
+          const day = Math.min(1, Math.max(0, (sun + .25) / .55));
+          const night = mix(1, auroraMorphology(layer.spectrum === 'hydrogen').nightFloor, day * day * (3 - 2 * day));
           for (let band = 0; band < bands.length; band++) {
             const { tint, peak } = bands[band];
             const glow = sample(band) * slant * night;
