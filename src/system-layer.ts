@@ -6,7 +6,7 @@ import {
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereSimulation } from './atmosphere-simulation';
-import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
+import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createGlobeTexture, textureWidth } from './terrain';
 import { createEmissiveStar } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
@@ -102,6 +102,11 @@ function createPlanetMesh(
     vertexShader,
     fragmentShader: surfaceShader,
   });
+  const gasDeckMaterial = new ShaderMaterial({
+    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective },
+    vertexShader,
+    fragmentShader: gasDeckShader,
+  });
   const atmosphereMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0 },
     uniforms: optics,
@@ -164,7 +169,8 @@ function createPlanetMesh(
       optics.weatherDetail.value = 0;
       optics.weatherRows.value = layers.map(() => 0);
       optics.gasGiant.value = gasGiant;
-      surface.visible = !gasGiant;
+      // The unit sphere covers the smaller cloud deck even at low tessellation.
+      surface.material = gasGiant ? gasDeckMaterial : surfaceMaterial;
       setOptics(optics, planet.appearance.atmosphere);
       if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
@@ -244,6 +250,7 @@ function createPlanetMesh(
       optics.weatherMap.value?.dispose();
       solarTable?.dispose();
       surfaceMaterial.dispose();
+      gasDeckMaterial.dispose();
       atmosphereMaterial.dispose();
       group.removeFromParent();
     },

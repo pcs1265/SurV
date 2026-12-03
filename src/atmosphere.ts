@@ -10,6 +10,7 @@ export const gases = {
   hydrogen: { name: '수소', formula: 'H₂', molarMass: 2.016, rayleigh: .96 },
   helium: { name: '헬륨', formula: 'He', molarMass: 4.003, rayleigh: .071 },
   methane: { name: '메탄', formula: 'CH₄', molarMass: 16.04, rayleigh: 13, absorption: [18, 4.5, .55] },
+  ammonia: { name: '암모니아', formula: 'NH₃', molarMass: 17.03, rayleigh: 13 },
   ozone: { name: '오존', formula: 'O₃', molarMass: 48, rayleigh: 6, absorption: [500, 2400, 500] },
 } satisfies Record<string, { name: string; formula: string; molarMass: number; rayleigh: number; absorption?: Vec3 }>;
 
