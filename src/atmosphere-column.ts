@@ -1,124 +1,192 @@
-import { HalfFloatType, LinearFilter, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { DataTexture, DataUtils, HalfFloatType, LinearFilter, RGBAFormat, type Vector2, type Vector3 } from 'three';
+import { cloudDeckScaleHeight } from './space-scene';
 
-const branchWidth = 128;
-const width = branchWidth * 2;
-const height = 96;
+// Three impact branches and three depth intervals resolve the tangent, the
+// surface, and the dense deck without choosing a different integrator.
+// Both atlas planes are ordinary filterable WebGL2 RGBA16F data textures.
+const branchWidth = 192;
+const depthRows = 128;
+const width = 3 * branchWidth;
+const planeHeight = 3 * depthRows;
+const height = 2 * planeHeight;
+const innerRadius = 1 - 5 * cloudDeckScaleHeight;
+const innerSquared = innerRadius * innerRadius;
 
-// For a spherical atmosphere the optical column depends only on the
-// squared impact parameter and the distance along the ray from its tangent.
-// Separate the surface-intersecting and grazing branches to resolve the limb.
-const columnCoordinates = /* glsl */ `
-  const vec2 viewColumnSize = vec2(${width}.0, ${height}.0);
-  const float viewColumnBranch = ${branchWidth}.0;
+type ColumnProfile = {
+  atmosphereRadius: { value: number };
+  scaleHeights: { value: Vector3 };
+  emissionLayer: { value: Vector2 };
+  gasGiant: { value: boolean };
+};
 
-  vec2 viewColumnBounds(float b2) {
-    return sqrt(max(vec2(0.0), vec2(1.0, atmosphereRadius * atmosphereRadius) - b2));
+function profileKey(profile: ColumnProfile) {
+  return JSON.stringify([profile.atmosphereRadius.value, profile.scaleHeights.value.toArray(),
+    profile.emissionLayer.value.toArray(), profile.gasGiant.value]);
+}
+
+function createColumnTexture(profile: ColumnProfile) {
+  const radius = profile.atmosphereRadius.value;
+  const outerSquared = radius * radius;
+  const scales = profile.scaleHeights.value;
+  const airglow = profile.emissionLayer.value;
+  const hx = Math.max(1e-6, scales.x), hy = Math.max(1e-6, scales.y), hz = Math.max(1e-6, scales.z);
+  const hw = Math.max(1e-6, airglow.y);
+  const giant = profile.gasGiant.value;
+  const cuts = [0, innerSquared, 1, outerSquared];
+  const data = new Uint16Array(width * height * 4);
+  const cumulative = new Float64Array(5);
+  const normalized = new Float64Array(5);
+
+  // Integrate in increasing column order using two-point Gauss-Legendre
+  // quadrature on every cell. These profiles depend only on the radius.
+  function accumulate(b2: number, z: number, weight: number, out: Float64Array) {
+    const r = Math.sqrt(Math.max(0, b2 + z * z));
+    const h = Math.max(0, r - 1);
+    out[0] += weight * Math.exp(-h / hx) / hx;
+    out[1] += weight * Math.exp(-h / hy) / hy;
+    out[2] += weight * Math.exp(-h / hz) / hz;
+    if (giant) out[3] += weight * Math.exp(Math.max(-20, Math.min(5, (1 - r) / cloudDeckScaleHeight))) / cloudDeckScaleHeight;
+    const altitude = (r - 1 - airglow.x) / hw;
+    out[4] += weight * Math.exp(-altitude * altitude) / hw;
   }
 
-  float viewColumnImpact(float index) {
-    float t = mod(index, viewColumnBranch) / (viewColumnBranch - 1.0);
-    return index < viewColumnBranch
-      ? 1.0 - (1.0 - t) * (1.0 - t)
-      : 1.0 + (atmosphereRadius * atmosphereRadius - 1.0) * t * t;
+  for (let x = 0; x < width; x++) {
+    const branch = Math.floor(x / branchWidth);
+    const t = (x % branchWidth) / (branchWidth - 1);
+    const b2 = cuts[branch] + (cuts[branch + 1] - cuts[branch]) * (branch === 2 ? t * t : 1 - (1 - t) ** 2);
+    const bounds = [0, Math.sqrt(Math.max(0, innerSquared - b2)), Math.sqrt(Math.max(0, 1 - b2)),
+      Math.sqrt(Math.max(0, outerSquared - b2))];
+    const outer = bounds[3];
+    let previous = outer;
+    cumulative.fill(0);
+
+    for (let y = planeHeight - 1; y >= 0; y--) {
+      const interval = Math.floor(y / depthRows);
+      const f = (y % depthRows) / (depthRows - 1);
+      const u = interval === 2 ? f * f : f;
+      const z = bounds[interval] + (bounds[interval + 1] - bounds[interval]) * u;
+      const span = Math.max(0, previous - z);
+      if (span > 0) {
+        const midpoint = (previous + z) * .5;
+        const offset = span * .2886751345948129;
+        accumulate(b2, midpoint - offset, span * .5, cumulative);
+        accumulate(b2, midpoint + offset, span * .5, cumulative);
+      }
+      previous = z;
+
+      // Divide by the half-ray length before interpolation. At the outer
+      // tangent the normalized column has a finite density-times-length limit.
+      // This removes the interpolation singularity at a vanishing chord.
+      if (outer > 1e-10) {
+        for (let c = 0; c < 5; c++) normalized[c] = cumulative[c] / outer;
+      } else {
+        normalized.fill(0);
+        accumulate(b2, 0, 1 - (interval === 2 ? u : 0), normalized);
+      }
+
+      const a = (y * width + x) * 4;
+      const b = ((y + planeHeight) * width + x) * 4;
+      for (let c = 0; c < 4; c++) data[a + c] = DataUtils.toHalfFloat(normalized[c]);
+      // Preserve the low bits where cancellation matters most: molecular,
+      // deck and narrow emission columns. The other two remain normalized.
+      data[b] = DataUtils.toHalfFloat(normalized[0] - DataUtils.fromHalfFloat(data[a]));
+      data[b + 1] = DataUtils.toHalfFloat(normalized[3] - DataUtils.fromHalfFloat(data[a + 3]));
+      data[b + 2] = DataUtils.toHalfFloat(normalized[4]);
+      data[b + 3] = DataUtils.toHalfFloat(normalized[4] - DataUtils.fromHalfFloat(data[b + 2]));
+    }
   }
-`;
+  const texture = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
+  texture.minFilter = texture.magFilter = LinearFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+// Share radial profiles across procedural planets, independent of their
+// surface maps, illumination, camera, and optical coefficient magnitudes.
+export function createAtmosphereColumnTables() {
+  const entries = new Map<string, { texture: DataTexture; users: number }>();
+  return {
+    key: profileKey,
+    acquire(profile: ColumnProfile) {
+      const key = profileKey(profile);
+      let entry = entries.get(key);
+      if (!entry) {
+        entry = { texture: createColumnTexture(profile), users: 0 };
+        entries.set(key, entry);
+      }
+      entry.users++;
+      const acquired = entry;
+      let released = false;
+      return {
+        texture: acquired.texture,
+        release() {
+          if (released) return;
+          released = true;
+          if (entries.get(key) !== acquired) return;
+          if (--acquired.users === 0) {
+            acquired.texture.dispose();
+            entries.delete(key);
+          }
+        },
+      };
+    },
+    dispose() {
+      for (const entry of entries.values()) entry.texture.dispose();
+      entries.clear();
+    },
+  };
+}
 
 export const atmosphereColumnLookup = /* glsl */ `
   uniform highp sampler2D viewColumnMap;
-  uniform bool viewColumnReady;
-  ${columnCoordinates}
+  const vec2 viewColumnSize = vec2(${width}.0, ${height}.0);
+  const float viewColumnBranch = ${branchWidth}.0;
+  const float viewColumnRows = ${depthRows}.0;
+  const float viewColumnPlane = ${planeHeight}.0;
+  const float viewColumnInnerSquared = ${innerSquared.toFixed(10)};
 
-  // The impact coordinate and both depth bounds are invariant along a ray.
-  // Pack the normalized X, lower bound, and inverse depth span.
-  vec3 viewColumnRay(float b2) {
-    float limit = max(1e-8, atmosphereRadius * atmosphereRadius - 1.0);
-    float branch = b2 < 1.0 ? 0.0 : viewColumnBranch;
-    float t = b2 < 1.0 ? 1.0 - sqrt(max(0.0, 1.0 - b2))
-      : sqrt(clamp((b2 - 1.0) / limit, 0.0, 1.0));
-    vec2 bounds = viewColumnBounds(b2);
-    return vec3((branch + t * (viewColumnBranch - 1.0) + 0.5) / viewColumnSize.x,
-      bounds.x, 1.0 / max(1e-6, bounds.y - bounds.x));
+  struct AtmosphereColumn {
+    vec4 optical;
+    float airglow;
+  };
+
+  // x is the atlas coordinate, y/z are the internal radial boundaries,
+  // w is the physical half-chord length restored after interpolation.
+  vec4 viewColumnRay(float b2) {
+    float outer2 = atmosphereRadius * atmosphereRadius;
+    float branch, t;
+    if (b2 < viewColumnInnerSquared) {
+      branch = 0.0;
+      t = 1.0 - sqrt(clamp(1.0 - b2 / viewColumnInnerSquared, 0.0, 1.0));
+    } else if (b2 < 1.0) {
+      branch = viewColumnBranch;
+      t = 1.0 - sqrt(clamp((1.0 - b2) / (1.0 - viewColumnInnerSquared), 0.0, 1.0));
+    } else {
+      branch = 2.0 * viewColumnBranch;
+      t = sqrt(clamp((b2 - 1.0) / max(1e-8, outer2 - 1.0), 0.0, 1.0));
+    }
+    vec3 bounds = sqrt(max(vec3(0.0), vec3(viewColumnInnerSquared, 1.0, outer2) - b2));
+    return vec4((branch + t * (viewColumnBranch - 1.0) + 0.5) / viewColumnSize.x, bounds);
   }
 
-  vec4 viewColumnAt(vec3 columnRay, float z) {
-    float y = sqrt(clamp((abs(z) - columnRay.y) * columnRay.z, 0.0, 1.0));
-    vec2 uv = vec2(columnRay.x, (y * (viewColumnSize.y - 1.0) + 0.5) / viewColumnSize.y);
-    vec4 normalized = textureLod(viewColumnMap, uv, 0.0);
-    return normalized * vec4(scaleHeights, emissionLayer.y);
+  AtmosphereColumn viewColumnAt(vec4 ray, float depth) {
+    float z = abs(depth);
+    float y;
+    if (z >= ray.z) {
+      float u = clamp((z - ray.z) / max(1e-8, ray.w - ray.z), 0.0, 1.0);
+      y = 2.0 * viewColumnRows + sqrt(u) * (viewColumnRows - 1.0);
+    } else if (z >= ray.y) {
+      float u = clamp((z - ray.y) / max(1e-8, ray.z - ray.y), 0.0, 1.0);
+      y = viewColumnRows + u * (viewColumnRows - 1.0);
+    } else {
+      y = clamp(z / max(1e-8, ray.y), 0.0, 1.0) * (viewColumnRows - 1.0);
+    }
+    vec2 uv = vec2(ray.x, (y + 0.5) / viewColumnSize.y);
+    vec4 optical = textureLod(viewColumnMap, uv, 0.0);
+    vec4 extra = textureLod(viewColumnMap, uv + vec2(0.0, viewColumnPlane / viewColumnSize.y), 0.0);
+    optical.x += extra.x;
+    optical.w += extra.y;
+    return AtmosphereColumn(optical, extra.z + extra.w);
   }
 `;
-
-export function createAtmosphereColumnBaker(renderer: WebGLRenderer) {
-  const supported = (renderer.extensions.has('EXT_color_buffer_float')
-    || renderer.extensions.has('EXT_color_buffer_half_float'))
-    && renderer.capabilities.maxTextureSize >= width;
-  const uniforms = {
-    atmosphereRadius: { value: 1 },
-    scaleHeights: { value: new Vector3(1, 1, 1) },
-    emissionLayer: { value: new Vector2(0, 1) },
-  };
-  const geometry = new PlaneGeometry(2, 2);
-  const camera = new OrthographicCamera();
-  const scene = new Scene();
-  const material = new ShaderMaterial({
-    uniforms, depthTest: false, depthWrite: false, toneMapped: false,
-    vertexShader: /* glsl */ `
-      void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float atmosphereRadius;
-      uniform vec3 scaleHeights;
-      uniform vec2 emissionLayer;
-      ${columnCoordinates}
-      void main() {
-        vec2 cell = floor(gl_FragCoord.xy);
-        float b2 = viewColumnImpact(cell.x);
-        vec2 bounds = viewColumnBounds(b2);
-        float t = cell.y / (viewColumnSize.y - 1.0);
-        float z = mix(bounds.x, bounds.y, t * t);
-        vec4 column = vec4(0.0);
-        vec4 normalization = max(vec4(scaleHeights, emissionLayer.y), vec4(1e-6));
-        for (int i = 0; i < 32; i++) {
-          float a = float(i) / 32.0;
-          float b = float(i + 1) / 32.0;
-          float lo = mix(z, bounds.y, a * a);
-          float hi = mix(z, bounds.y, b * b);
-          float mid = 0.5 * (lo + hi);
-          float altitude = max(0.0, sqrt(b2 + mid * mid) - 1.0);
-          vec3 gas = exp(-altitude / normalization.xyz);
-          float airglow = (altitude - emissionLayer.x) / normalization.w;
-          column += vec4(gas, exp(-airglow * airglow)) * (hi - lo);
-        }
-        gl_FragColor = column / normalization;
-      }
-    `,
-  });
-  const quad = new Mesh(geometry, material);
-  quad.frustumCulled = false;
-  scene.add(quad);
-  return {
-    supported,
-    prepareShaders() { return supported ? renderer.compileAsync(scene, camera) : Promise.resolve(); },
-    create() {
-      return new WebGLRenderTarget(width, height, {
-        type: HalfFloatType, depthBuffer: false, stencilBuffer: false,
-        minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false,
-      });
-    },
-    bake(target: WebGLRenderTarget, optics: typeof uniforms) {
-      uniforms.atmosphereRadius.value = optics.atmosphereRadius.value;
-      uniforms.scaleHeights.value.copy(optics.scaleHeights.value);
-      uniforms.emissionLayer.value.copy(optics.emissionLayer.value);
-      const previous = renderer.getRenderTarget();
-      const face = renderer.getActiveCubeFace();
-      const level = renderer.getActiveMipmapLevel();
-      try {
-        renderer.setRenderTarget(target);
-        renderer.render(scene, camera);
-      } finally {
-        renderer.setRenderTarget(previous, face, level);
-      }
-    },
-    dispose() { geometry.dispose(); material.dispose(); },
-  };
-}

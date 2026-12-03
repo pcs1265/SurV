@@ -12,10 +12,9 @@ import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createCloudNoiseTable } from './cloud-noise';
-import { createAtmosphereDensityTexture } from './atmosphere-density';
 import { createAuroraIntegralTable } from './aurora-integral';
 import { createTerrainHorizonBaker } from './terrain-horizon';
-import { createAtmosphereColumnBaker } from './atmosphere-column';
+import { createAtmosphereColumnTables } from './atmosphere-column';
 import { hash, TAU } from './spherical-noise';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
@@ -112,9 +111,7 @@ function opticalUniforms() {
     cloudRotation: { value: new Vector2(1, 0) },
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
-    viewColumnMap: { value: null as Texture | null },
-    atmosphereDensityMap: { value: null as DataTexture | null },
-    viewColumnReady: { value: false },
+    viewColumnMap: { value: null as DataTexture | null },
     terrain: { value: null as DataTexture | null },
     surfaceTerrain: { value: null as CubeTexture | null },
     liquidMask: { value: null as CubeTexture | null },
@@ -132,7 +129,7 @@ function createPlanetMesh(
   renderer: WebGLRenderer, atmosphereUpdates: ReturnType<typeof createAtmosphereUpdates>,
   cloudNoise: ReturnType<typeof createCloudNoiseTable>,
   horizonBaker: ReturnType<typeof createTerrainHorizonBaker>, invalidate: () => void,
-  columnBaker: ReturnType<typeof createAtmosphereColumnBaker>,
+  columnTables: ReturnType<typeof createAtmosphereColumnTables>,
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
 ) {
   const optics = {
@@ -178,8 +175,8 @@ function createPlanetMesh(
   let weather: ReturnType<ReturnType<typeof createAtmosphereUpdates>['create']> | undefined;
   let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
   let solarTableReady = false;
-  let densityKey = '';
-  let viewColumn: ReturnType<typeof columnBaker.create> | undefined;
+  let columnKey = '';
+  let viewColumn: ReturnType<typeof columnTables.acquire> | undefined;
   let horizon: ReturnType<typeof horizonBaker.create> | undefined;
 
   function releaseHorizon() {
@@ -194,13 +191,10 @@ function createPlanetMesh(
     optics.weatherMap.value?.dispose();
     solarTable?.dispose();
     solarTableReady = false;
-    optics.atmosphereDensityMap.value?.dispose();
-    optics.atmosphereDensityMap.value = null;
-    densityKey = '';
-    viewColumn?.dispose();
+    viewColumn?.release();
     viewColumn = undefined;
+    columnKey = '';
     optics.viewColumnMap.value = null;
-    optics.viewColumnReady.value = false;
     surfaceMaterial.dispose();
     gasDeckMaterial.dispose();
     atmosphereMaterial.dispose();
@@ -227,7 +221,6 @@ function createPlanetMesh(
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
       solarTableReady = false;
-      optics.viewColumnReady.value = false;
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
@@ -280,12 +273,12 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
-      const nextDensityKey = JSON.stringify([optics.atmosphereRadius.value, optics.scaleHeights.value.toArray(), gasGiant, optics.emissionLayer.value.toArray()]);
-      if (nextDensityKey !== densityKey) {
-        optics.atmosphereDensityMap.value?.dispose();
-        optics.atmosphereDensityMap.value = optics.atmosphereRadius.value > 1
-          ? createAtmosphereDensityTexture(optics.scaleHeights.value, optics.atmosphereRadius.value, gasGiant, optics.emissionLayer.value) : null;
-        densityKey = nextDensityKey;
+      const nextColumnKey = columnTables.key(optics);
+      if (nextColumnKey !== columnKey) {
+        viewColumn?.release();
+        viewColumn = optics.atmosphereRadius.value > 1 ? columnTables.acquire(optics) : undefined;
+        optics.viewColumnMap.value = viewColumn?.texture ?? null;
+        columnKey = nextColumnKey;
       }
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
@@ -299,7 +292,7 @@ function createPlanetMesh(
         defines.USE_SOLAR_TRANSMISSION_TABLE = solarTableDefine;
         material.needsUpdate = true;
       }
-      atmosphere.visible = gasGiant || Boolean(planet.appearance.atmosphere);
+      atmosphere.visible = optics.atmosphereRadius.value > 1;
       atmosphere.scale.setScalar(optics.atmosphereRadius.value);
     },
     prepareView(
@@ -348,13 +341,6 @@ function createPlanetMesh(
         solarBaker.bake(solarTable, optics);
         optics.solarTransmissionTable.value = solarTable.texture;
         solarTableReady = true;
-      }
-      if (columnBaker.supported && !optics.gasGiant.value && optics.atmosphereRadius.value > 1
-        && screenRadius >= 32 && !optics.viewColumnReady.value) {
-        viewColumn ??= columnBaker.create();
-        columnBaker.bake(viewColumn, optics);
-        optics.viewColumnMap.value = viewColumn.texture;
-        optics.viewColumnReady.value = true;
       }
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
@@ -422,7 +408,7 @@ export function createSystemLayer(
   const cloudNoise = createCloudNoiseTable(renderer);
   const auroraIntegral = createAuroraIntegralTable();
   const horizonBaker = createTerrainHorizonBaker(renderer);
-  const columnBaker = createAtmosphereColumnBaker(renderer);
+  const columnTables = createAtmosphereColumnTables();
   const atmosphereUpdates = createAtmosphereUpdates(invalidate);
   const blackHoleSkyScene = new Scene();
   let blackHoleSky: ReturnType<typeof createBlackHoleSky> | undefined;
@@ -599,7 +585,7 @@ export function createSystemLayer(
       cloudNoise.releaseGraphics();
       auroraIntegral.releaseGraphics();
       horizonBaker.dispose();
-      columnBaker.dispose();
+      columnTables.dispose();
       disposeBlackHole();
     },
     reduceResourceUse() {
@@ -640,7 +626,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnBaker, auroraIntegral);
+          body = createPlanetMesh(geometry, radianceScale, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -696,7 +682,6 @@ export function createSystemLayer(
         renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene),
         solarBaker.prepareShaders(),
         horizonBaker.prepareShaders(),
-        columnBaker.prepareShaders(),
       ]);
     },
     draw(
@@ -782,7 +767,7 @@ export function createSystemLayer(
       cloudNoise.releaseGraphics();
       auroraIntegral.releaseGraphics();
       horizonBaker.dispose();
-      columnBaker.dispose();
+      columnTables.dispose();
       atmosphereUpdates.dispose();
       disposeBlackHole();
     },

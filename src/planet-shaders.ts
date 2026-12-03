@@ -3,7 +3,6 @@ import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
-import { atmosphereDensityLookup } from './atmosphere-density';
 import { opaqueDeckRadius, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { auroraMorphologies } from './aurora-profile';
@@ -42,7 +41,6 @@ const planetViewRay = /* glsl */ `
 
 const optics = /* glsl */ `
   ${solarOptics}
-  ${atmosphereDensityLookup}
   ${planetViewRay}
   const int MAX_SOLAR_LIGHTS = 2;
   uniform int solarCount;
@@ -191,7 +189,7 @@ const optics = /* glsl */ `
     vec2 sunSlope;
     vec3 bodyClosest;
     vec3 bodySlope;
-    vec3 columnRay;
+    vec4 columnRay;
     #if ATMOSPHERE_LAYERS > 0
       vec3 magneticClosest;
       vec3 magneticSlope;
@@ -208,7 +206,7 @@ const optics = /* glsl */ `
     // These bases are shared by every atmospheric shell interval of this ray.
     phase.bodyClosest = viewToBody * ray.closestPoint;
     phase.bodySlope = viewToBody * ray.towardCamera;
-    phase.columnRay = viewColumnReady ? viewColumnRay(ray.radialSquared) : vec3(0.0);
+    phase.columnRay = viewColumnRay(ray.radialSquared);
     #if ATMOSPHERE_LAYERS > 0
       phase.magneticClosest = viewToMagnetic * ray.closestPoint;
       phase.magneticSlope = viewToMagnetic * ray.towardCamera;
@@ -225,90 +223,11 @@ const optics = /* glsl */ `
     return phase;
   }
 
-  // Integrate a clear half-ray using cached columns and three illumination
-  // samples. Unlike midpoint density sampling, the integrated extinction
-  // and species columns remain valid even in a thick or very thin layer.
-  void traceClearHalf(ViewRay ray, ScatteringPhase phase, float front, float back,
-    inout AtmosphereSample result) {
-    float low = min(abs(front), abs(back));
-    float high = max(abs(front), abs(back));
-    bool nearSide = front > 0.0;
-    float start = front;
-    float startRadius = sqrt(ray.radialSquared + start * start);
-    vec3 columnRay = phase.columnRay;
-    vec4 previous = viewColumnAt(columnRay, start);
-    for (int index = 0; index < 3; index++) {
-      float fraction = float(index + 1) / 3.0;
-      float t = nearSide ? 1.0 - fraction : fraction;
-      float end = index == 2 ? back : (nearSide ? 1.0 : -1.0) * mix(low, high, t * t);
-      vec4 next = viewColumnAt(columnRay, end);
-      vec4 column = max(vec4(0.0), nearSide ? next - previous : previous - next);
-      previous = next;
-      float endRadius = sqrt(ray.radialSquared + end * end);
-      vec3 opticalDepth = extinction(column.xyz);
-      vec3 through = exp(-opticalDepth);
-      // Exact mean transmittance for a constant source per optical depth.
-      vec3 meanThrough = mix(1.0 - .5 * opticalDepth,
-        (1.0 - through) / max(opticalDepth, vec3(1e-6)), step(vec3(.001), opticalDepth));
-      vec3 weight = result.transmission * meanThrough;
-      float densityBias = (startRadius - endRadius) / max(1e-6, min(scaleHeights.x, scaleHeights.y));
-      float thick = max(opticalDepth.x, max(opticalDepth.y, opticalDepth.z));
-      float sampleFraction = clamp(.5 + .32 * densityBias / (2.0 + abs(densityBias))
-        - .3 * thick / (1.0 + thick), .12, .88);
-      float z = mix(start, end, sampleFraction);
-      float r2 = ray.radialSquared + z * z;
-      float r = sqrt(r2);
-      float visibilityRadius = max(1.0, r);
-      float dip = sqrt(1.0 - 1.0 / max(1.0, r2));
-      float solarRow = solarTableRow(r);
-      float inverseRadius = 1.0 / max(1e-8, r);
-      for (int source = 0; source < solarCount; source++) {
-        float alongSun = phase.sunBase[source] + z * phase.sunSlope[source];
-        float visible = sunVisibility(alongSun, visibilityRadius, dip, source);
-        if (visible <= 0.0) continue;
-        vec3 direct = sunTransmission(r2, inverseRadius, alongSun, solarRow) * visible * sunlight[source];
-        result.light += weight * direct
-          * (phase.rayleigh[source] * column.x + phase.mie[source] * column.y);
-      }
-      result.light += weight * emission * column.w;
-      result.transmission *= through;
-      start = end;
-      startRadius = endRadius;
-      if (all(lessThan(result.transmission, vec3(1e-8)))) {
-        result.transmission = vec3(0.0);
-        break;
-      }
-    }
-  }
-
-  bool canTraceClear(ViewRay ray, ScatteringPhase phase, float front, float back, float steps) {
-    if (!viewColumnReady || gasGiant) return false;
-    if (ray.radialSquared < 1.0 && (back < 0.0 || back * back + ray.radialSquared < .9999)) return false;
-    // A complete grazing ray needs two half-rays. Short intervals already
-    // cost less with the original midpoint integrator.
-    bool crossesTangent = front > 0.0 && back < 0.0;
-    if (steps < (crossesTangent ? 8.0 : 5.0)) return false;
-    // Near the day/night boundary a coarse illumination sample may miss
-    // the narrow penumbra. Keep the original integrator for that interval.
-    float middle = 0.5 * (front + back);
-    float frontDip = sqrt(max(0.0, ray.radialSquared + front * front - 1.0));
-    float backDip = sqrt(max(0.0, ray.radialSquared + back * back - 1.0));
-    float middleDip = sqrt(max(0.0, ray.radialSquared + middle * middle - 1.0));
-    vec2 solarFront = phase.sunBase + front * phase.sunSlope;
-    vec2 solarBack = phase.sunBase + back * phase.sunSlope;
-    vec2 solarMiddle = phase.sunBase + middle * phase.sunSlope;
-    for (int source = 0; source < solarCount; source++) {
-      float ea = solarFront[source] + frontDip;
-      float eb = solarBack[source] + backDip;
-      float em = solarMiddle[source] + middleDip;
-      float margin = 2.0 * atmosphereRadius * solarAngularRadius[source] + .02;
-      if (min(ea, min(eb, em)) < margin && max(ea, max(eb, em)) > -margin) return false;
-    }
-    return true;
-  }
-
-  void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
-    float raySampleScale, inout AtmosphereSample result) {
+  // All media share the same column-difference and homogeneous-step
+  // transport equation. The source sampling budget resolves spatial detail,
+  // not a choice between an optimized and a legacy integrator.
+  void traceMedium(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
+    float raySampleScale, inout AtmosphereColumn previous, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
     float viewSteps = ceil(18.0 * (front - back) / totalLength) * raySampleScale;
     #if ATMOSPHERE_LAYERS > 0
@@ -348,19 +267,6 @@ const optics = /* glsl */ `
       }
     #endif
     viewSteps = max(1.0, ceil(viewSteps * sampleQuality));
-    #if ATMOSPHERE_LAYERS > 0
-      if (!inLayer && canTraceClear(ray, phase, front, back, viewSteps)) {
-    #else
-      if (canTraceClear(ray, phase, front, back, viewSteps)) {
-    #endif
-      if (front > 0.0 && back < 0.0) {
-        traceClearHalf(ray, phase, front, 0.0, result);
-        if (any(greaterThan(result.transmission, vec3(0.0)))) traceClearHalf(ray, phase, 0.0, back, result);
-      } else {
-        traceClearHalf(ray, phase, front, back, result);
-      }
-      return;
-    }
     float stepSize = (front - back) / viewSteps;
     // Body coordinates are affine along the ray. Reuse the two transformed
     // vectors for all volume samples rather than multiplying a matrix per step.
@@ -370,21 +276,21 @@ const optics = /* glsl */ `
       vec3 magneticStep = magneticSlope * stepSize;
     #endif
 
-    bool hasAirglow = any(greaterThan(emission, vec3(0.0)));
-    vec3 stepEmission = emission * stepSize;
-    // Reuse the existing texture alpha on terrestrial worlds. Narrow custom
-    // emission peaks retain their analytic Gaussian to avoid undersampling.
-    bool lookupAirglow = !gasGiant && emissionLayer.y >= 32.0 *
-      max(atmosphereRadius - 1.0, 1.0 - densityLowerRadius) / (densityWidth - 1.0);
+    float orientation = front > 0.0 ? 1.0 : -1.0;
+    float halfChord = phase.columnRay.w;
 
     for (int index = 0; index < int(viewSteps); index++) {
       float z = front - (float(index) + 0.5) * stepSize;
       float radiusSquared = ray.radialSquared + z * z;
       float radius = sqrt(radiusSquared);
-      vec4 density = sampleAtmosphereDensity(radius);
-      vec3 segment = density.rgb * stepSize;
+      float end = index + 1 == int(viewSteps) ? back : front - float(index + 1) * stepSize;
+      AtmosphereColumn next = viewColumnAt(phase.columnRay, end);
+      vec4 integrated = max(vec4(0.0), orientation * (next.optical - previous.optical)) * halfChord;
+      float airglowColumn = max(0.0, orientation * (next.airglow - previous.airglow)) * halfChord * emissionLayer.y;
+      previous = next;
+      vec3 segment = integrated.rgb * scaleHeights;
       vec3 gasExtinction = extinction(segment);
-      float deckDepth = gasGiant ? density.a * (stepSize / cloudDeckScaleHeight) : 0.0;
+      float deckDepth = integrated.a;
       float cloudDepth = 0.0;
       vec3 cloudLight[MAX_SOLAR_LIGHTS];
       for (int source = 0; source < MAX_SOLAR_LIGHTS; source++) cloudLight[source] = vec3(0.0);
@@ -428,15 +334,13 @@ const optics = /* glsl */ `
           }
         }
       #endif
-      // Separate gas and deck attenuation once, then reuse the factors for
-      // deck radiance, cloud radiance and the final ray transmittance.
-      vec3 gasHalfTransmission = exp(-gasExtinction * 0.5);
-      float deckHalfTransmission = gasGiant ? exp(-0.5 * deckDepth) : 1.0;
-      vec3 clearHalfTransmission = gasHalfTransmission * deckHalfTransmission;
-      float cloudHalfTransmission = cloudDepth > 0.0 ? exp(-0.5 * cloudDepth) : 1.0;
-      vec3 halfTransmission = clearHalfTransmission * cloudHalfTransmission;
-      vec3 transmission = result.transmission * halfTransmission;
-      result.light += transmission * auroraLight;
+      // Exact transport for a constant source per optical depth within this
+      // interval. Gas, cloud, deck and both emissions use the same weight.
+      vec3 opticalDepth = gasExtinction + vec3(deckDepth + cloudDepth);
+      vec3 through = exp(-opticalDepth);
+      vec3 meanThrough = mix(1.0 - opticalDepth * (0.5 - opticalDepth / 6.0),
+        (1.0 - through) / max(opticalDepth, vec3(1e-6)), step(vec3(.001), opticalDepth));
+      vec3 intervalLight = auroraLight + emission * airglowColumn;
       bool illuminated = false;
       vec3 deckIllumination = vec3(0.0);
       vec3 cloudIllumination = vec3(0.0);
@@ -449,30 +353,18 @@ const optics = /* glsl */ `
         if (visibleSun <= 0.0) continue;
         illuminated = true;
         vec3 direct = sunTransmission(radiusSquared, inverseRadius, alongSun, solarRow) * visibleSun * sunlight[source];
-        result.light += transmission * direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
+        intervalLight += direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
         deckIllumination += direct;
         cloudIllumination += cloudLight[source] * direct;
       }
       if (illuminated && deckDepth > 0.0002) {
         vec2 uv = cloudUv(normalize(bodyClosest + z * bodySlope), atmosphereMotion.x, atmosphereMotion.y);
         vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
-        float coverage = 1.0 - deckHalfTransmission * deckHalfTransmission;
-        result.light += result.transmission * gasHalfTransmission * coverage * color * (0.012 + deckIllumination);
+        intervalLight += deckDepth * color * (0.012 + deckIllumination);
       }
-      if (cloudDepth > 0.0001) {
-        float cloudCoverage = 1.0 - cloudHalfTransmission * cloudHalfTransmission;
-        result.light += result.transmission * clearHalfTransmission
-          * (0.006 * cloudLight[0] + cloudIllumination) * cloudCoverage / cloudDepth;
-      }
-      if (hasAirglow) {
-        float airglow = density.a;
-        if (!lookupAirglow || radius < densityLowerRadius || radius > atmosphereRadius) {
-          float airglowHeight = (radius - 1.0 - emissionLayer.x) / emissionLayer.y;
-          airglow = exp(-airglowHeight * airglowHeight);
-        }
-        result.light += transmission * airglow * stepEmission;
-      }
-      result.transmission = transmission * halfTransmission;
+      if (cloudDepth > 0.0001) intervalLight += 0.006 * cloudLight[0] + cloudIllumination;
+      result.light += result.transmission * meanThrough * intervalLight;
+      result.transmission *= through;
       // A small residual can still show a bright HDR star through an opaque column.
       if (all(lessThan(result.transmission, vec3(1e-8)))) {
         result.transmission = vec3(0.0);
@@ -483,14 +375,14 @@ const optics = /* glsl */ `
 
 
   void traceAtmosphereSegment(ViewRay ray, ScatteringPhase phase, float front, float back, float sampleLength,
-    float raySampleScale, inout AtmosphereSample result) {
-    // Rays immediately outside the opaque deck still need the same near-side
-    // samples as rays that hit it. Integrate their far side separately.
-    if (gasGiant && front > 0.0 && back < 0.0) {
-      traceGas(ray, phase, front, 0.0, sampleLength, raySampleScale, result);
+    float raySampleScale, inout AtmosphereColumn previous, inout AtmosphereSample result) {
+    // The radial column is symmetric about its tangent. Every atmosphere
+    // traverses the same two monotone halves, including grazing solid worlds.
+    if (front > 0.0 && back < 0.0) {
+      traceMedium(ray, phase, front, 0.0, sampleLength, raySampleScale, previous, result);
       front = 0.0;
     }
-    traceGas(ray, phase, front, back, sampleLength, raySampleScale, result);
+    traceMedium(ray, phase, front, back, sampleLength, raySampleScale, previous, result);
   }
 
   AtmosphereSample traceAtmosphere(ViewRay ray, float back) {
@@ -504,6 +396,7 @@ const optics = /* glsl */ `
     float cursor = front;
     AtmosphereSample result = AtmosphereSample(vec3(0.0), vec3(1.0));
     ScatteringPhase phase = scatteringPhase(ray);
+    AtmosphereColumn previous = AtmosphereColumn(vec4(0.0), 0.0);
     // Keep grazing rays dense, where extinction shapes the limb and a star may
     // shine through the atmospheric column behind the planet.
     float limbStart = gasGiant ? 0.46 : 0.60;
@@ -519,11 +412,11 @@ const optics = /* glsl */ `
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
-        traceAtmosphereSegment(ray, phase, cursor, depth, sampleLength, raySampleScale, result);
+        traceAtmosphereSegment(ray, phase, cursor, depth, sampleLength, raySampleScale, previous, result);
         cursor = depth;
       }
     #endif
-    traceAtmosphereSegment(ray, phase, cursor, back, sampleLength, raySampleScale, result);
+    traceAtmosphereSegment(ray, phase, cursor, back, sampleLength, raySampleScale, previous, result);
     return result;
   }
 
