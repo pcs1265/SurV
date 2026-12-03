@@ -59,6 +59,7 @@ const optics = /* glsl */ `
     uniform sampler2D weatherMap;
     uniform float weatherDetail;
     uniform bool cloudDetail;
+    uniform vec2 cloudRotation;
     // Atlas width, rows per cloud layer, and total atlas height in texels.
     uniform vec3 weatherGrid;
     uniform float weatherRows[ATMOSPHERE_LAYERS];
@@ -85,6 +86,7 @@ const optics = /* glsl */ `
   }
 
   uniform float sampleQuality;
+  uniform float closeAtmosphere;
 
   float sunVisibility(float alongSun, float visibilityRadius, float horizonDip, int source) {
     if (gasGiant) return 1.0;
@@ -128,9 +130,8 @@ const optics = /* glsl */ `
       // The atlas has no mipmaps and is sampled inside divergent ray loops.
       vec2 weather = textureLod(weatherMap, uv, 0.0).rg;
       if (cloudDetail && weather.r > 0.0) {
-        float drift = atmosphereMotion.x * 6.2831853;
         vec3 parcel = direction;
-        parcel.xz = mat2(cos(drift), sin(drift), -sin(drift), cos(drift)) * parcel.xz;
+        parcel.xz = mat2(cloudRotation.x, cloudRotation.y, -cloudRotation.y, cloudRotation.x) * parcel.xz;
         parcel += float(layer) * 2.74;
         float eddy = cloudNoise(parcel * 81.0);
         float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
@@ -257,9 +258,9 @@ const optics = /* glsl */ `
   }
 
   void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
-    inout AtmosphereSample result) {
+    float closeReduction, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(18.0 * (front - back) / totalLength);
+    float viewSteps = ceil(18.0 * (front - back) / totalLength) * (1.0 - closeReduction);
     #if ATMOSPHERE_LAYERS > 0
       bool inLayer = false;
       bool activeLayers[ATMOSPHERE_LAYERS];
@@ -274,7 +275,8 @@ const optics = /* glsl */ `
             activeLayers[layer] = true;
             inLayer = true;
             float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
-            viewSteps = max(samples, viewSteps);
+            // Thin auroral curtains need denser sampling than gas or clouds.
+            viewSteps = max(samples * (1.0 - closeReduction * (cloud ? 0.8 : 0.48)), viewSteps);
           }
         }
       }
@@ -333,7 +335,8 @@ const optics = /* glsl */ `
           }
         }
       #endif
-      vec3 transmission = result.transmission * exp(-(gasExtinction + deckDepth + cloudDepth) * 0.5);
+      vec3 halfTransmission = exp(-(gasExtinction + deckDepth + cloudDepth) * 0.5);
+      vec3 transmission = result.transmission * halfTransmission;
       result.light += transmission * auroraLight;
       bool illuminated = false;
       vec3 deckIllumination = vec3(0.0);
@@ -364,7 +367,7 @@ const optics = /* glsl */ `
         float airglowHeight = (radius - 1.0 - emissionLayer.x) / emissionLayer.y;
         result.light += transmission * exp(-airglowHeight * airglowHeight) * emission * stepSize;
       }
-      result.transmission *= exp(-gasExtinction - deckDepth - cloudDepth);
+      result.transmission = transmission * halfTransmission;
       // A small residual can still show a bright HDR star through an opaque column.
       if (all(lessThan(result.transmission, vec3(1e-8)))) {
         result.transmission = vec3(0.0);
@@ -380,6 +383,12 @@ const optics = /* glsl */ `
     float cursor = front;
     AtmosphereSample result = AtmosphereSample(vec3(0.0), vec3(1.0));
     ScatteringPhase phase = scatteringPhase(ray);
+    // Keep grazing rays dense, where extinction shapes the limb and a star may
+    // shine through the atmospheric column behind the planet.
+    float limbStart = gasGiant ? 0.46 : 0.60;
+    float limbEnd = gasGiant ? 0.82 : 0.97;
+    float closeReduction = closeAtmosphere * (gasGiant ? 0.44 : 0.58)
+      * (1.0 - smoothstep(limbStart, limbEnd, ray.radialSquared));
 
     #if ATMOSPHERE_LAYERS > 0
       // Visit the near side from outside in, then the far side from inside out.
@@ -390,11 +399,11 @@ const optics = /* glsl */ `
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
-        traceGas(ray, phase, cursor, depth, totalLength, result);
+        traceGas(ray, phase, cursor, depth, totalLength, closeReduction, result);
         cursor = depth;
       }
     #endif
-    traceGas(ray, phase, cursor, back, totalLength, result);
+    traceGas(ray, phase, cursor, back, totalLength, closeReduction, result);
     return result;
   }
 

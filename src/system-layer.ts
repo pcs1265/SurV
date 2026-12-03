@@ -1,6 +1,6 @@
 import {
   BufferGeometry, CubeTexture, DynamicDrawUsage, Float32BufferAttribute, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
+  MathUtils, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
@@ -75,6 +75,7 @@ function opticalUniforms() {
     viewToBody: { value: new Matrix3() },
     weatherDetail: { value: 0 },
     cloudDetail: { value: true },
+    closeAtmosphere: { value: 0 },
     weatherMap: { value: null as DataTexture | null },
     weatherGrid: { value: new Vector3() },
     weatherRows: { value: [] as number[] },
@@ -85,6 +86,7 @@ function opticalUniforms() {
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
+    cloudRotation: { value: new Vector2(1, 0) },
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
     terrain: { value: null as DataTexture | null },
@@ -228,6 +230,7 @@ function createPlanetMesh(
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
       elapsedHours: number, exposure: number, quality: number, screenRadius: number, cloudDetail: boolean,
+      closeAtmosphere: number,
     ) {
       if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
       group.updateMatrixWorld(true);
@@ -243,6 +246,7 @@ function createPlanetMesh(
       optics.exposure.value = exposure;
       optics.sampleQuality.value = Math.max(.55, quality);
       optics.cloudDetail.value = cloudDetail;
+      optics.closeAtmosphere.value = closeAtmosphere;
       if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
         solarTable ??= createSolarTransmissionTarget(renderer);
         solarBaker.bake(solarTable, optics);
@@ -253,6 +257,8 @@ function createPlanetMesh(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
       );
+      const cloudAngle = optics.atmosphereMotion.value.x * TAU;
+      optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
       // Subpixel weather never needs an atlas. Fade in the detail as the planet grows.
       const weatherDetail = Math.min(1, Math.max(0, (screenRadius - 6) / 10));
       if (weatherDetail > 0) weather?.advance(elapsedHours);
@@ -575,7 +581,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true,
+      quality = 1, cloudDetail = true, adaptiveCloseAtmosphere = false,
     ) {
       const camera = prepareCamera(view);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
@@ -613,7 +619,9 @@ export function createSystemLayer(
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       if (bodies.size) {
-        const focalPixels = camera.projectionMatrix.elements[5] * height * renderer.getPixelRatio() / 2;
+        const pixelRatio = renderer.getPixelRatio();
+        const focalPixels = camera.projectionMatrix.elements[5] * height * pixelRatio / 2;
+        const shortSide = Math.min(width, height) * pixelRatio;
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
@@ -622,8 +630,12 @@ export function createSystemLayer(
           if (visible) {
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
+            // The default globe fits inside 79% of the short side. Start reducing
+            // samples after zoom takes the globe beyond that framing.
+            const closeAtmosphere = adaptiveCloseAtmosphere && perspective
+              ? MathUtils.smoothstep(screenRadius / (body.atmosphereRadius * shortSide), .40, .57) : 0;
             body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius, cloudDetail);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, exposure, quality, screenRadius, cloudDetail, closeAtmosphere);
           }
         }
       }
