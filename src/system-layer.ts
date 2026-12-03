@@ -8,7 +8,7 @@ import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
 import { createGlobeTexture, textureWidth } from './terrain';
-import { createEmissiveStar } from './emissive-star';
+import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { hash, TAU } from './spherical-noise';
 import { createBlackHoleRenderer } from './black-hole-renderer';
@@ -305,7 +305,8 @@ export function createSystemLayer(
   }
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
-  const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale));
+  const stellarSurfaceMap = createStellarSurfaceMap(renderer);
+  const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap));
   const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
   const atmosphereUpdates = createAtmosphereUpdates(invalidate);
@@ -479,12 +480,14 @@ export function createSystemLayer(
       geometry.dispose();
       smallGeometry.dispose();
       for (const star of stars) star.releaseGraphics();
+      stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
       disposeBlackHole();
     },
     reduceResourceUse() {
       if (constrained) return;
       constrained = true;
+      stellarSurfaceMap.releaseGraphics();
       if (upgrading) stopTextureUpgrade();
       for (const key of detailedTextures) {
         const { appearance } = textures.get(key)!;
@@ -604,15 +607,21 @@ export function createSystemLayer(
       stellarEmission.set(0, 0, 0);
       let stellarCoverage = 0;
       let drawSkyStars = false;
+      let needsSurfaceMap = false;
       for (const [index, star] of stars.entries()) {
         const light = blackHoleModel ? undefined : frameLights[index];
         const bounds = star.update(light, camera, skyCamera, elapsedHours, exposure);
         if (!bounds) continue;
+        // The procedural detail fades out below this approximate screen radius.
+        if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * width * renderer.getPixelRatio() >= 40) {
+          needsSurfaceMap = true;
+        }
         const area = bounds.z * bounds.w;
         stellarEmission.addScaledVector(star.emission, area);
         stellarCoverage += area;
         drawSkyStars ||= star.mesh.parent === skyScene;
       }
+      if (needsSurfaceMap && stellarSurfaceMap.bakeNextFace(constrained)) invalidate();
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       if (bodies.size) {
@@ -648,6 +657,7 @@ export function createSystemLayer(
       orbitMaterial.dispose();
       selectedOrbitMaterial.dispose();
       for (const star of stars) star.dispose();
+      stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
       atmosphereUpdates.dispose();
       disposeBlackHole();
