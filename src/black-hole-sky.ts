@@ -3,6 +3,7 @@ import {
   Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { galaxyFocalLength } from './galaxy-camera';
+import { skyRadianceCalibration } from './galaxy-layer';
 import { navigationFov } from './map-motion';
 import type { Vec3 } from './space-scene';
 import { sampleLensedStars, type createLensedStarCatalog } from './lensed-star-catalog';
@@ -23,8 +24,8 @@ export const sampleBlackHoleSky = /* glsl */ `
   vec3 skyLight(vec3 direction) {
     float longitude = atan(direction.z, direction.x);
     float latitude = asin(clamp(direction.y, -1.0, 1.0));
-    return texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb
-      + lensedStarLight(direction);
+    return (texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb
+      + lensedStarLight(direction)) * ${skyRadianceCalibration};
   }
 `;
 
