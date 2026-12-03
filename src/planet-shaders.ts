@@ -113,14 +113,6 @@ const optics = /* glsl */ `
   #if ATMOSPHERE_LAYERS > 0
     const float auroraLatitudeCutoff = 16.0;
 
-    float cloudNoise(vec3 p) {
-      vec3 cell = floor(p);
-      vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
-      vec4 corners = dot(cell, vec3(1.0, 57.0, 113.0)) + vec4(0.0, 1.0, 57.0, 58.0);
-      vec4 values = mix(fract(sin(corners) * 4375.53), fract(sin(corners + 113.0) * 4375.53), t.z);
-      return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
-    }
-
     vec2 cloudWeather(vec3 direction, int layer) {
       if (weatherDetail <= 0.0) return vec2(0.0);
       vec2 uv = terrainUv(direction);
@@ -131,8 +123,10 @@ const optics = /* glsl */ `
       if (cloudDetail && weather.r > 0.0) {
         vec3 parcel = direction;
         parcel.xz = mat2(cloudRotation.x, cloudRotation.y, -cloudRotation.y, cloudRotation.x) * parcel.xz;
-        parcel += float(layer) * 2.74;
-        float detail = 0.68 * (cloudNoise(parcel * 81.0) - 0.5);
+        float layerPhase = float(layer) * 2.74;
+        // The atlas supplies the cloud shapes. Add a weak, warped ripple for close views.
+        float warp = sin(dot(parcel, vec3(21.0, 29.0, 35.0)) + layerPhase);
+        float detail = 0.16 * sin(dot(parcel, vec3(83.0, 53.0, -41.0)) + 3.5 * warp + layerPhase);
         weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
@@ -178,8 +172,6 @@ const optics = /* glsl */ `
       float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
       float latitudeStep = degrees(footCos / sqrt(1.0 - footCos * footCos)) *
         (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
-      float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
-        (6.2831853 * horizontal * radius);
       float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
       float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
       vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
@@ -194,13 +186,11 @@ const optics = /* glsl */ `
         vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         if (abs(offset) > 3.2) continue;
-        float nextCenter = textureLod(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0), 0.0).r;
-        float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
         float width = (hydrogen ? .23 : .15) + .12 * arc.b;
-        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
+        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, latitudeStep);
         column.x += prompt;
         if (!hydrogen) {
-          float veil = auroraSheet(offset, width * 2.8, arcStep);
+          float veil = auroraSheet(offset, width * 2.8, latitudeStep);
           column.y += strengths[curtain] * arc.g * veil;
           column.z += arc.a * arc.a * prompt;
         }
@@ -257,7 +247,7 @@ const optics = /* glsl */ `
   void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
     float raySampleScale, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(14.0 * (front - back) / totalLength) * raySampleScale;
+    float viewSteps = ceil(11.0 * (front - back) / totalLength) * raySampleScale;
     #if ATMOSPHERE_LAYERS > 0
       bool inLayer = false;
       bool activeLayers[ATMOSPHERE_LAYERS];
@@ -271,7 +261,7 @@ const optics = /* glsl */ `
           if (cloud || mayCrossAurora(ray, front, back, parameters)) {
             activeLayers[layer] = true;
             inLayer = true;
-            float samples = cloud ? 4.0 : clamp(ceil(12.0 * (front - back) / parameters.w), 12.0, 48.0);
+            float samples = cloud ? 3.0 : clamp(ceil(9.0 * (front - back) / parameters.w), 9.0, 36.0);
             // Thin auroral curtains need denser sampling than gas or clouds.
             viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.48), viewSteps);
           }
@@ -289,7 +279,7 @@ const optics = /* glsl */ `
     for (int index = 0; index < int(viewSteps); index++) {
       float z = front - (float(index) + 0.5) * stepSize;
       vec3 point = ray.closestPoint + z * ray.towardCamera;
-      float radiusSquared = dot(point, point);
+      float radiusSquared = ray.radialSquared + z * z;
       float radius = sqrt(radiusSquared);
       vec3 segment = densities(radius) * stepSize;
       vec3 gasExtinction = extinction(segment);
