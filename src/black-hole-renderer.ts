@@ -2,6 +2,7 @@ import { Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, Shad
 import { sampleBlackHoleSky, type createBlackHoleSky } from './black-hole-sky';
 import { criticalImpact, diskInnerRadius } from './black-hole';
 import { createBlackHoleTraces, traceWidth } from './black-hole-traces';
+import { blackHoleOrbitLookup, createBlackHoleOrbitTable } from './black-hole-orbits';
 import type { SceneBlackHole } from './space-scene';
 
 export function createBlackHoleRenderer(
@@ -18,11 +19,16 @@ export function createBlackHoleRenderer(
     diskPhase: { value: 0 },
     skyTraces: { value: null as Texture | null },
     useSkyTraces: { value: false },
+    orbitTable: { value: null as Texture | null },
+    orbitTableReady: { value: false },
+    orbitTableLinear: { value: false },
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
     radianceScale,
   };
   let traces: ReturnType<typeof createBlackHoleTraces>;
+  let orbits: ReturnType<typeof createBlackHoleOrbitTable>;
+  let triedOrbits = false;
   const material = new ShaderMaterial({
     uniforms,
     depthWrite: false,
@@ -38,6 +44,7 @@ export function createBlackHoleRenderer(
     `,
     fragmentShader: /* glsl */ `
       ${sampleBlackHoleSky}
+      ${blackHoleOrbitLookup}
       uniform vec3 centerInView;
       uniform vec3 diskNormal;
       uniform vec3 diskAxis;
@@ -146,6 +153,37 @@ export function createBlackHoleRenderer(
         float stepSize = mix(0.024, 0.071, ringDistance);
         float outerU = 1.0 / diskOuterRadius;
         const float innerU = 1.0 / innerRadius;
+        if (canLookupOrbit(impact, criticalImpact, u, radialSpeed, diskOuterRadius)) {
+          float column = orbitColumn(impact, criticalImpact);
+          float observerAngle = orbitObserverAngle(impact, u);
+          float exitAngle = orbitSample(column, 0.0).z - observerAngle;
+          float maxAngle = min(328.0 * stepSize, (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle);
+          if (exitAngle >= 0.0 && exitAngle <= maxAngle) {
+            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
+            maxAngle = exitAngle;
+          }
+          // Disk crossings are pi apart in the ray plane. Sample only these
+          // locations instead of marching every intermediate angular step.
+          for (int hitIndex = 0; hitIndex < 5; hitIndex++) {
+            if (crossing >= maxAngle) break;
+            vec2 state = orbitSample(column, observerAngle + crossing).xy;
+            float diskU = state.x;
+            if (diskU > outerU && diskU < innerU) {
+              float c = cos(crossing), s = sin(crossing);
+              vec3 hit = radial * c + tangent * s;
+              vec3 along = -radial * s + tangent * c;
+              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * state.y);
+              vec4 disk = diskColor(hit, 1.0 / diskU, direction);
+              emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
+              if (emission.a >= 0.999) break;
+            }
+            crossing += pi;
+          }
+          gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
+          return;
+        }
+        // Preserve the original integrator near the photon ring, inside the
+        // emitting disk, on outward rays and near tangential observers.
         for (int step = 0; step < 328; step++) {
           // Fourth-order Runge–Kutta–Nyström keeps the turning point continuous.
           float stepSquared = stepSize * stepSize;
@@ -220,9 +258,18 @@ export function createBlackHoleRenderer(
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
       uniforms.diskPhase.value = elapsedHours * 0.85;
       uniforms.useSkyTraces.value = false;
+      if (!triedOrbits) {
+        triedOrbits = true;
+        orbits = createBlackHoleOrbitTable(renderer);
+        if (orbits) {
+          uniforms.orbitTable.value = orbits.texture;
+          uniforms.orbitTableLinear.value = orbits.linear;
+          uniforms.orbitTableReady.value = true;
+        }
+      }
       const observerRadius = distance / horizonRadius;
       const outerImpact = diskOuterRadius + 8;
-      if (quality < 1 && camera instanceof PerspectiveCamera && observerRadius > outerImpact) {
+      if (!orbits && quality < 1 && camera instanceof PerspectiveCamera && observerRadius > outerImpact) {
         traces ??= createBlackHoleTraces(renderer);
         if (traces) {
           const firstImpact = diskOuterRadius / Math.sqrt(1 - 1 / diskOuterRadius);
@@ -238,6 +285,7 @@ export function createBlackHoleRenderer(
       geometry.dispose();
       material.dispose();
       traces?.dispose();
+      orbits?.dispose();
     },
   };
 }
