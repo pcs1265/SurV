@@ -405,7 +405,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           const multisample = settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82);
           begin(emission, !flying && !system.blackHole && multisample);
           if (!system.blackHole) drawSky();
-        }, detail, settings.cloudDetail, settings.atmosphere === 'auto');
+        }, detail, settings.cloudDetail);
       } else {
         begin(undefined, false);
         drawSky();

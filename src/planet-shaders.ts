@@ -86,7 +86,6 @@ const optics = /* glsl */ `
   }
 
   uniform float sampleQuality;
-  uniform float closeAtmosphere;
 
   float sunVisibility(float alongSun, float visibilityRadius, float horizonDip, int source) {
     if (gasGiant) return 1.0;
@@ -258,9 +257,9 @@ const optics = /* glsl */ `
   }
 
   void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
-    float closeReduction, inout AtmosphereSample result) {
+    float raySampleScale, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(18.0 * (front - back) / totalLength) * (1.0 - closeReduction);
+    float viewSteps = ceil(18.0 * (front - back) / totalLength) * raySampleScale;
     #if ATMOSPHERE_LAYERS > 0
       bool inLayer = false;
       bool activeLayers[ATMOSPHERE_LAYERS];
@@ -276,7 +275,7 @@ const optics = /* glsl */ `
             inLayer = true;
             float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
             // Thin auroral curtains need denser sampling than gas or clouds.
-            viewSteps = max(samples * (1.0 - closeReduction * (cloud ? 0.8 : 0.48)), viewSteps);
+            viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.48), viewSteps);
           }
         }
       }
@@ -387,8 +386,7 @@ const optics = /* glsl */ `
     // shine through the atmospheric column behind the planet.
     float limbStart = gasGiant ? 0.46 : 0.60;
     float limbEnd = gasGiant ? 0.82 : 0.97;
-    float closeReduction = closeAtmosphere * (gasGiant ? 0.44 : 0.58)
-      * (1.0 - smoothstep(limbStart, limbEnd, ray.radialSquared));
+    float raySampleScale = mix(gasGiant ? 0.56 : 0.42, 0.88, smoothstep(limbStart, limbEnd, ray.radialSquared));
 
     #if ATMOSPHERE_LAYERS > 0
       // Visit the near side from outside in, then the far side from inside out.
@@ -399,11 +397,11 @@ const optics = /* glsl */ `
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
-        traceGas(ray, phase, cursor, depth, totalLength, closeReduction, result);
+        traceGas(ray, phase, cursor, depth, totalLength, raySampleScale, result);
         cursor = depth;
       }
     #endif
-    traceGas(ray, phase, cursor, back, totalLength, closeReduction, result);
+    traceGas(ray, phase, cursor, back, totalLength, raySampleScale, result);
     return result;
   }
 
