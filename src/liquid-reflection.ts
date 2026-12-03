@@ -30,7 +30,11 @@ export const liquidReflectionShader = /* glsl */ `
     // Approximate the finite stellar disk by broadening the slope lobe.
     float a2 = max(.0004, roughness * roughness + .25 * starRadius * starRadius);
     float d = nh * nh * (a2 - 1.0) + 1.0;
-    float distribution = a2 / (d * d);
+    // A mixture of two normalized GGX slope distributions approximates
+    // the narrow reflections of smooth patches and rougher wind-driven waves.
+    float broadA2 = min(1.0, a2 * 6.25);
+    float broadD = nh * nh * (broadA2 - 1.0) + 1.0;
+    float distribution = mix(a2 / (d * d), broadA2 / (broadD * broadD), .30);
     float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
     float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
     float fresnel = liquidFresnel(vh, f0);
@@ -55,6 +59,9 @@ export function previewLiquidReflection(n: readonly number[], light: readonly nu
   const fresnel = (x: number) => f0 + (1 - f0) * (1 - Math.min(1, Math.max(0, x))) ** 5;
   const gv = nl * Math.sqrt(a2 + (1 - a2) * nv * nv);
   const gl = nv * Math.sqrt(a2 + (1 - a2) * nl * nl);
-  return { specular: fresnel(vh) * a2 / (d * d) * nl / Math.max(1e-6, 2 * (gv + gl)),
+  const broadA2 = Math.min(1, a2 * 6.25);
+  const broadD = nh * nh * (broadA2 - 1) + 1;
+  const distribution = .7 * a2 / (d * d) + .3 * broadA2 / (broadD * broadD);
+  return { specular: fresnel(vh) * distribution * nl / Math.max(1e-6, 2 * (gv + gl)),
     diffuse: (1 - fresnel(nl)) * (1 - fresnel(nv)) };
 }

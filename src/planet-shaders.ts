@@ -516,14 +516,52 @@ export const surfaceShader = /* glsl */ `
     float horizonDip = sqrt(1.0 - 1.0 / visibilityRadiusSquared);
     float radiusSquared = dot(point, point);
     float radius = sqrt(radiusSquared);
+    // Reflect the local sky as well as the stellar disk. A single outgoing
+    // transmittance lookup supplies the optical column along the reflected
+    // direction. A homogeneous-source approximation avoids a second
+    // atmospheric ray march; the normal view atmosphere is still traced below.
+    vec3 skyDirection = vec3(0.0);
+    vec3 skyLoss = vec3(0.0);
+    vec3 molecularWeight = vec3(0.0);
+    vec3 aerosolWeight = vec3(0.0);
+    float skyFresnel = 0.0;
+    if (liquid > .001 && atmosphereRadius > 1.0) {
+      float nv = max(0.0, dot(radialNormal, ray.towardCamera));
+      skyFresnel = liquid * liquidFresnel(nv, liquidOptics.x);
+      skyDirection = reflect(-ray.towardCamera, radialNormal);
+      #if USE_SOLAR_TRANSMISSION_TABLE == 1
+        skyLoss = vec3(1.0) - sunTransmission(radiusSquared, radius, max(0.0, dot(point, skyDirection)));
+      #else
+        // No extra ray march when the precomputed transmission is unavailable.
+        vec3 depth = extinction(scaleHeights);
+        skyLoss = vec3(1.0) - exp(-depth / max(.12, nv));
+      #endif
+      vec3 totalDepth = max(extinction(scaleHeights), vec3(1e-6));
+      molecularWeight = molecularCoefficient * scaleHeights.x / totalDepth;
+      aerosolWeight = aerosolScattering * scaleHeights.y / totalDepth;
+    }
     for (int source = 0; source < solarCount; source++) {
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
-      visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
       vec3 transmitted = atmosphereRadius > 1.0
         ? sunTransmission(radiusSquared, radius, dot(point, sunDirection[source])) : vec3(1.0);
+      if (skyFresnel > 0.0) {
+        float cosine = clamp(dot(skyDirection, sunDirection[source]), -1.0, 1.0);
+        float molecularPhase = .1875 * (1.0 + cosine * cosine);
+        // Use a softened HG phase for the unresolved sky reflected by
+        // surface waves. The direct disk has its own narrow BRDF above.
+        vec3 g = .65 * aerosolAsymmetry;
+        vec3 g2 = g * g;
+        vec3 denominator = max(vec3(.01), 1.0 + g2 - 2.0 * g * cosine);
+        vec3 aerosolPhase = .25 * (1.0 - g2) / (denominator * sqrt(denominator));
+        vec3 skyRadiance = skyLoss * (molecularWeight * molecularPhase + aerosolWeight * aerosolPhase);
+        // A midpoint illumination approximation: sunlight has traversed
+        // roughly half the surface optical column before scattering.
+        reflected += skyFresnel * visibility * sunlight[source] * sqrt(max(vec3(0.0), transmitted)) * skyRadiance;
+      }
+      visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
       #if ATMOSPHERE_LAYERS > 0
         transmitted *= exp(-cloudColumn(point, sunDirection[source]));
       #endif

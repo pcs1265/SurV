@@ -38,7 +38,11 @@ function globeTexture(data: ReturnType<typeof createGlobeTexture>): GlobeTexture
   if (!data.faces) return { surface: sceneTexture(data.surface, data.width, data.height) };
   const makeCube = (faces: Uint8Array[], liquid = false) => {
     const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size, liquid ? RedFormat : undefined)));
-    if (liquid) texture.format = RedFormat;
+    if (liquid) {
+      texture.format = RedFormat;
+      texture.internalFormat = 'R8';
+      texture.unpackAlignment = 1;
+    }
     texture.generateMipmaps = true;
     texture.minFilter = LinearMipmapLinearFilter;
     texture.magFilter = LinearFilter;
