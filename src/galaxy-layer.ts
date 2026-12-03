@@ -402,6 +402,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   }
 
   return {
+    prepareResources: bakeReferenceTransmission,
     prepareShaders() {
       return Promise.all([
         renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),

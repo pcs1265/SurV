@@ -5,8 +5,9 @@ import { createFrameCompletion } from './frame-completion';
 import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
-import type { StarSystem } from './galaxy';
-import { clamp } from './planets';
+import { systems, type StarSystem } from './galaxy';
+import { clamp, planetAppearance } from './planets';
+import { createStartupAssets, type StartupProgress } from './startup-assets';
 import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import type { SpaceCamera, SpaceScene } from './space-scene';
@@ -71,6 +72,7 @@ interface FlightMarker {
 }
 
 export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
+  onStartup: (progress: StartupProgress) => void;
   onFlight: (flying: boolean) => void;
   onFlightMarker: (marker?: FlightMarker) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
@@ -108,7 +110,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const hdr = createHdrPipeline(renderer, { compatibilityMode });
   const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
+  const startupAssets = createStartupAssets();
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate, startupAssets);
   const quality = createFrameQuality(gl, coarsePointer);
   const completion = createFrameCompletion(gl);
   if (recoveryPending) {
@@ -132,11 +135,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let presented: SpaceDestination = null;
   let framesUntilCheck = 0;
   let constrained = recoveryPending;
-  let parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
+  let startupReady = false;
+  let disposed = false;
+  let pendingWorld: SpaceScene | undefined;
   let contextRevision = 0;
   let systemRevision = 0;
-  let sharedShadersReady = !parallelShaders;
-  let systemShadersReady = !parallelShaders;
+  let sharedShadersReady = false;
+  let systemShadersReady = false;
   let frame = 0;
   let requestedAt = 0;
   let updateSystem: { draw: FrameRequestCallback; slowPlayback: boolean } | undefined;
@@ -219,30 +224,66 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     events.onError(error);
   }
 
-  function waitForShaders(work: Promise<unknown>, ready: () => void) {
-    const revision = contextRevision;
-    void work.then(() => {
-      if (revision !== contextRevision) return;
-      ready();
+  const appearances = systems.flatMap(system => system.planets.map(planetAppearance));
+  let assetProgress: StartupProgress = { label: '행성 지형 및 대기 데이터 준비' };
+  let showingAssetProgress = false;
+  const assetsReady = startupAssets.prepare(appearances, (completed, total) => {
+    assetProgress = { label: '행성 지형 및 대기 데이터 준비', completed, total };
+    if (!disposed && showingAssetProgress) events.onStartup(assetProgress);
+  });
+  // Attach a handler immediately even while the GPU phase is in progress.
+  void assetsReady.catch(() => {});
+
+  function prepareSystem() {
+    const world = pendingWorld;
+    if (!world || !startupReady || contextLost || disposed) return;
+    systemShadersReady = false;
+    const revision = ++systemRevision;
+    const context = contextRevision;
+    void systemLayer.setScene(world).then(() => {
+      if (disposed || revision !== systemRevision || context !== contextRevision) return;
+      systemShadersReady = true;
       invalidate();
     }).catch(error => {
-      if (revision === contextRevision) reportRenderError(error);
+      if (!disposed && revision === systemRevision && context === contextRevision) reportRenderError(error);
     });
   }
 
-  function prepareSharedShaders() {
-    if (!parallelShaders) return;
-    sharedShadersReady = false;
-    waitForShaders(Promise.all([hdr.prepareShaders(), hdr.prepareCaptureShaders(galaxyLayer.prepareShaders)]),
-      () => { sharedShadersReady = true; });
+  function nextPaint() {
+    return new Promise<void>(resolve => setTimeout(resolve, 0));
   }
 
-  function prepareSystemShaders() {
-    if (!parallelShaders || contextLost) return;
-    systemShadersReady = false;
-    const revision = ++systemRevision;
-    waitForShaders(hdr.prepareCaptureShaders(systemLayer.prepareShaders), () => {
-      if (revision === systemRevision) systemShadersReady = true;
+  function prepareStartup() {
+    const revision = contextRevision;
+    startupReady = sharedShadersReady = systemShadersReady = false;
+    showingAssetProgress = false;
+    events.onStartup({ label: '공통 셰이더 사전 컴파일' });
+    void (async () => {
+      // Let the startup UI paint before issuing expensive driver calls.
+      await nextPaint();
+      if (disposed || revision !== contextRevision) return;
+      await Promise.all([hdr.prepareShaders(), hdr.prepareCaptureShaders(galaxyLayer.prepareShaders),
+        hdr.prepareCaptureShaders(() => systemLayer.prepareCatalogueShaders(appearances))]);
+      if (disposed || revision !== contextRevision) return;
+      events.onStartup({ label: '공통 GPU 리소스 생성' });
+      await nextPaint();
+      if (disposed || revision !== contextRevision) return;
+      resizeViewport();
+      resizeBuffer();
+      galaxyLayer.prepareResources();
+      systemLayer.prepareSharedResources(systems.find(system => system.blackHole)?.position);
+      showingAssetProgress = true;
+      events.onStartup(assetProgress);
+      await assetsReady;
+      showingAssetProgress = false;
+      if (disposed || revision !== contextRevision) return;
+      if (shaderFailed) throw new Error('A WebGL shader failed during startup');
+      startupReady = sharedShadersReady = true;
+      events.onStartup({ label: '첫 화면 준비', ready: true });
+      prepareSystem();
+      invalidate();
+    })().catch(error => {
+      if (!disposed && revision === contextRevision) reportRenderError(error);
     });
   }
 
@@ -288,8 +329,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const overview = nextProgress !== 1 && galaxy ? fitGalaxyFrame(galaxy, width, height) : undefined;
     const sample = overview && nextProgress > 0 && local && sceneSystem
       ? sampleScaleFlight(overview, sceneSystem.position, local.camera, nextProgress) : undefined;
-    if (!systemShadersReady && (!enteringGalaxy || nextProgress !== 0)) {
-      // Keep the last presented frame until the whole flight can render without a pause.
+    if (!systemShadersReady && nextProgress !== 0 && (!sample || sample.drawSystem)) {
+      // The sky-only flight can run while prepared destination data is loaded.
+      // Do not render a planet before its complete column texture is present.
       previousTime = undefined;
       return;
     }
@@ -459,23 +501,21 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     bufferLimits = readBufferLimits();
     quality.reset(false, constrained);
     gpuRenderer = undefined;
-    parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
-    sharedShadersReady = systemShadersReady = !parallelShaders;
+    startupReady = sharedShadersReady = systemShadersReady = false;
     failed = false;
     shaderFailed = false;
     presented = null;
     framesUntilCheck = 0;
     events.onContextRestored();
     try {
-      prepareSharedShaders();
-      if (sceneSystem) prepareSystemShaders();
+      prepareStartup();
       invalidate();
     } catch (error) {
       reportRenderError(error);
     }
   }, { signal });
 
-  prepareSharedShaders();
+  prepareStartup();
 
   return {
     setGraphicsSettings(next: GraphicsSettings) {
@@ -527,8 +567,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       sceneSystem = system;
       stellarRadius = Math.max(0, ...(world.lights ?? []).map(light => light.radius));
       local = undefined;
-      systemLayer.setScene(world);
-      prepareSystemShaders();
+      pendingWorld = world;
+      systemShadersReady = false;
+      prepareSystem();
+      invalidate();
     },
     setPlanetPosition: systemLayer.setPlanetPosition,
     prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
@@ -547,6 +589,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       local = { camera, hours };
     },
     dispose() {
+      disposed = true;
       contextRevision++;
       cancelAnimationFrame(frame);
       observer.disconnect();
@@ -554,6 +597,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       completion.reset(contextLost);
       quality.reset(contextLost);
       systemLayer.dispose();
+      startupAssets.dispose();
       galaxyLayer.dispose();
       hdr.dispose();
       renderer.dispose();

@@ -1,0 +1,78 @@
+import type { PlanetAppearance } from './space-scene';
+import type { createGlobeTexture } from './terrain';
+import type { StartupRequest, StartupResponse } from './startup-assets-worker';
+
+export type StartupProgress = { label: string; completed?: number; total?: number; ready?: boolean };
+export const surfaceAssetKey = (appearance: PlanetAppearance) =>
+  JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0]);
+
+export function createStartupAssets() {
+  const surfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();
+  const columns = new Map<string, Uint16Array>();
+  let worker: Worker | undefined;
+  let nextId = 0;
+  let finish: (() => void) | undefined;
+  let fail: ((error: Error) => void) | undefined;
+  let progress: ((completed: number, total: number) => void) | undefined;
+  const pending = new Map<number, { resolve: (data: Uint16Array) => void; reject: (error: Error) => void }>();
+
+  function rejectAll(error: Error) {
+    worker?.terminate();
+    worker = undefined;
+    fail?.(error);
+    finish = fail = undefined;
+    for (const request of pending.values()) request.reject(error);
+    pending.clear();
+  }
+
+  return {
+    surfaces,
+    prepare(appearances: PlanetAppearance[], onProgress: (completed: number, total: number) => void) {
+      return new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+        progress = onProgress;
+        worker = new Worker(new URL('./startup-assets-worker.ts', import.meta.url), { type: 'module' });
+        worker.addEventListener('message', ({ data }: MessageEvent<StartupResponse>) => {
+          if (data.kind === 'surface') surfaces.set(data.key, data.data);
+          else if (data.kind === 'column-preloaded') columns.set(data.key, data.data);
+          else if (data.kind === 'progress') progress?.(data.completed, data.total);
+          else if (data.kind === 'prepared') {
+            finish?.();
+            finish = fail = undefined;
+          } else if (data.kind === 'column') {
+            pending.get(data.id)?.resolve(data.data);
+            pending.delete(data.id);
+          } else if (data.kind === 'error') {
+            const error = new Error(data.message);
+            if (data.id === undefined) rejectAll(error);
+            else {
+              pending.get(data.id)?.reject(error);
+              pending.delete(data.id);
+            }
+          }
+        });
+        worker.addEventListener('error', event => rejectAll(new Error(event.message || 'Resource worker failed')));
+        worker.addEventListener('messageerror', () => rejectAll(new Error('Resource worker message failed')));
+        worker.postMessage({ kind: 'prepare', appearances } satisfies StartupRequest);
+      });
+    },
+    loadColumn(key: string) {
+      const resident = columns.get(key);
+      if (resident) return Promise.resolve(resident);
+      return new Promise<Uint16Array>((resolve, reject) => {
+        if (!worker) { reject(new Error('Resource worker is unavailable')); return; }
+        const id = ++nextId;
+        pending.set(id, { resolve, reject });
+        worker.postMessage({ kind: 'column', key, id } satisfies StartupRequest);
+      });
+    },
+    dispose() {
+      worker?.terminate();
+      worker = undefined;
+      rejectAll(new Error('Resource preparation cancelled'));
+      surfaces.clear();
+      columns.clear();
+    },
+  };
+}

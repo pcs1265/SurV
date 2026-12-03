@@ -1,5 +1,5 @@
 import { DataTexture, DataUtils, HalfFloatType, LinearFilter, RGBAFormat, type Vector2, type Vector3 } from 'three';
-import { cloudDeckScaleHeight } from './space-scene';
+import { atmosphereLayerThickness, cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
 
 // Three impact branches and three depth intervals resolve the tangent, the
 // surface, and the dense deck without choosing a different integrator.
@@ -24,14 +24,22 @@ function profileKey(profile: ColumnProfile) {
     profile.emissionLayer.value.toArray(), profile.gasGiant.value]);
 }
 
-function createColumnTexture(profile: ColumnProfile) {
-  const radius = profile.atmosphereRadius.value;
+export function appearanceColumnKey(appearance: PlanetAppearance) {
+  const atmosphere = appearance.atmosphere;
+  const giant = appearance.terrain === 'gas';
+  const radius = Math.max(1 + (atmosphere?.height ?? 0), giant ? 1.09 : 1,
+    ...(atmosphere?.layers ?? []).map(layer => 1 + layer.altitude + atmosphereLayerThickness(layer)));
+  return JSON.stringify([radius, [atmosphere?.molecules.scaleHeight ?? 1, atmosphere?.aerosols.scaleHeight ?? 1,
+    atmosphere?.absorption?.scaleHeight ?? 1], [atmosphere?.airglow?.altitude ?? 0, atmosphere?.airglow?.width ?? 1], giant]);
+}
+
+export function createAtmosphereColumnData(key: string) {
+  const [radius, heights, glow, giant] = JSON.parse(key) as [number, number[], number[], boolean];
   const outerSquared = radius * radius;
-  const scales = profile.scaleHeights.value;
-  const airglow = profile.emissionLayer.value;
+  const scales = { x: heights[0], y: heights[1], z: heights[2] };
+  const airglow = { x: glow[0], y: glow[1] };
   const hx = Math.max(1e-6, scales.x), hy = Math.max(1e-6, scales.y), hz = Math.max(1e-6, scales.z);
   const hw = Math.max(1e-6, airglow.y);
-  const giant = profile.gasGiant.value;
   const cuts = [0, innerSquared, 1, outerSquared];
   const data = new Uint16Array(width * height * 4);
   const cumulative = new Float64Array(5);
@@ -95,6 +103,10 @@ function createColumnTexture(profile: ColumnProfile) {
       data[b + 3] = DataUtils.toHalfFloat(normalized[4] - DataUtils.fromHalfFloat(data[b + 2]));
     }
   }
+  return data;
+}
+
+function createColumnTexture(data: Uint16Array) {
   const texture = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
   texture.minFilter = texture.magFilter = LinearFilter;
   texture.generateMipmaps = false;
@@ -104,35 +116,42 @@ function createColumnTexture(profile: ColumnProfile) {
 
 // Share radial profiles across procedural planets, independent of their
 // surface maps, illumination, camera, and optical coefficient magnitudes.
-export function createAtmosphereColumnTables() {
-  const entries = new Map<string, { texture: DataTexture; users: number }>();
+export function createAtmosphereColumnTables(load: (key: string) => Promise<Uint16Array>) {
+  const entries = new Map<string, { ready: Promise<DataTexture>; texture?: DataTexture; users: number }>();
   return {
     key: profileKey,
     acquire(profile: ColumnProfile) {
       const key = profileKey(profile);
       let entry = entries.get(key);
       if (!entry) {
-        entry = { texture: createColumnTexture(profile), users: 0 };
-        entries.set(key, entry);
+        const created = { users: 0 } as { ready: Promise<DataTexture>; texture?: DataTexture; users: number };
+        created.ready = load(key).then(data => {
+          const texture = createColumnTexture(data);
+          created.texture = texture;
+          if (entries.get(key) !== created) texture.dispose();
+          return texture;
+        });
+        entries.set(key, created);
+        entry = created;
       }
       entry.users++;
       const acquired = entry;
       let released = false;
       return {
-        texture: acquired.texture,
+        ready: acquired.ready,
         release() {
           if (released) return;
           released = true;
           if (entries.get(key) !== acquired) return;
           if (--acquired.users === 0) {
-            acquired.texture.dispose();
+            acquired.texture?.dispose();
             entries.delete(key);
           }
         },
       };
     },
     dispose() {
-      for (const entry of entries.values()) entry.texture.dispose();
+      for (const entry of entries.values()) entry.texture?.dispose();
       entries.clear();
     },
   };

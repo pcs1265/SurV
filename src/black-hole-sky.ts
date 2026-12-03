@@ -68,6 +68,12 @@ export function createBlackHoleSky(
   return {
     texture: texture.texture,
     viewToSky,
+    prepareShaders(camera: Camera) {
+      const visible = background.visible;
+      background.visible = true;
+      try { return renderer.compileAsync(background, camera, scene); }
+      finally { background.visible = visible; }
+    },
     update(camera: Camera, position: Vec3, constrained: boolean) {
       // Match the normal view's angular pixel size near its center. Quantize the
       // capture size so a small resize doesn't force a fresh all-sky render.

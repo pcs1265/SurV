@@ -247,7 +247,27 @@ export function createBlackHoleRenderer(
   const offset = new Vector3();
   const corner = new Vector3();
 
+  function prepare() {
+    if (!triedOrbits) {
+      triedOrbits = true;
+      orbits = createBlackHoleOrbitTable(renderer);
+      if (orbits) {
+        uniforms.orbitTable.value = orbits.texture;
+        uniforms.orbitTableLinear.value = orbits.linear;
+        uniforms.orbitTableReady.value = true;
+        renderer.initTexture(orbits.texture);
+      }
+    }
+  }
+
   return {
+    prepare,
+    prepareShaders(camera: PerspectiveCamera) {
+      const visible = disk.visible;
+      disk.visible = true;
+      try { return renderer.compileAsync(disk, camera, scene); }
+      finally { disk.visible = visible; }
+    },
     update(blackHole: SceneBlackHole | undefined, camera: OrthographicCamera | PerspectiveCamera, elapsedHours: number, quality = 1) {
       disk.visible = false;
       if (!blackHole) return false;
@@ -276,15 +296,7 @@ export function createBlackHoleRenderer(
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
       uniforms.diskPhase.value = elapsedHours * 0.85;
       uniforms.useSkyTraces.value = false;
-      if (!triedOrbits) {
-        triedOrbits = true;
-        orbits = createBlackHoleOrbitTable(renderer);
-        if (orbits) {
-          uniforms.orbitTable.value = orbits.texture;
-          uniforms.orbitTableLinear.value = orbits.linear;
-          uniforms.orbitTableReady.value = true;
-        }
-      }
+      prepare();
       const observerRadius = distance / horizonRadius;
       const outerImpact = diskOuterRadius + 8;
       if (!orbits && quality < 1 && camera instanceof PerspectiveCamera && observerRadius > outerImpact) {

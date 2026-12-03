@@ -16,6 +16,7 @@ import { condensateClouds } from './cloud-climate';
 import { luminosityOf, orbitalPeriodHours } from './stellar-system';
 import { planetHostMass } from './system-simulation';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
+import type { StartupProgress } from './startup-assets';
 import { ExplorerHud, type TargetEntry, type TargetPanel } from './ExplorerHud';
 import { MapGestureHelp } from './MapGestureHelp';
 import { criticalImpact, diskInclinations, diskInnerRadius, eventHorizonKm } from './black-hole';
@@ -281,6 +282,8 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
+  const [startup, setStartup] = useState<StartupProgress>({ label: '렌더링 엔진 초기화' });
+  const [bootComplete, setBootComplete] = useState(false);
   const [graphicsSettings, setGraphicsSettings] = useState(readGraphicsSettings);
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
   const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
@@ -316,7 +319,8 @@ export function App() {
     : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
-  const busy = travelling || (inGalaxy && waitingForObservation);
+  const booting = !gpuIssue && !bootComplete && (!startup.ready || Boolean(destination && !available));
+  const busy = booting || travelling || (inGalaxy && waitingForObservation);
   const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
     : (inGalaxy || viewing) && !available ? loadingMessage : '';
@@ -338,6 +342,7 @@ export function App() {
       if (signal.aborted) return;
       try {
         renderer = createSpaceRenderer(target, {
+          onStartup: setStartup,
           onFlight: setTravelling,
           onFlightMarker: marker => {
             const element = flightMarker.current;
@@ -380,6 +385,10 @@ export function App() {
       renderer?.dispose();
     };
   }, [handleRendererError, rendererAttempt]);
+
+  useEffect(() => {
+    if (startup.ready && (!destination || available)) setBootComplete(true);
+  }, [startup.ready, destination, available]);
 
   useEffect(() => {
     renderer?.setGraphicsSettings(graphicsSettings);
@@ -446,7 +455,17 @@ export function App() {
 
   return (
     <>
-      <header className="topbar" hidden={unavailable} inert={recovering}>
+      {booting && <div className="startup-screen" role="status" aria-live="polite" aria-busy="true">
+        <div className="startup-content">
+          <span className="brand-mark startup-mark" aria-hidden="true" />
+          <h1>성간 항로</h1>
+          <p>{startup.label}</p>
+          <progress aria-label="리소스 준비 진행률" max={startup.total || undefined} value={startup.completed} />
+          {startup.total !== undefined && <small>{number.format(startup.completed ?? 0)} / {number.format(startup.total)} · {Math.floor(100 * (startup.completed ?? 0) / Math.max(1, startup.total))}%</small>}
+          <small>첫 실행에서 관측 데이터를 준비합니다.</small>
+        </div>
+      </div>}
+      <header className="topbar" hidden={unavailable} inert={recovering || booting}>
         <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
@@ -490,7 +509,7 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main" hidden={unavailable} inert={recovering}>
+      <main ref={main} className="app-main" hidden={unavailable} inert={recovering || booting}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
@@ -608,6 +627,8 @@ export function App() {
           detail={gpuIssue.detail} recovering={recovering} onRetry={() => {
             setPresentedScene(null);
             setRenderer(undefined);
+            setStartup({ label: '렌더링 엔진 초기화' });
+            setBootComplete(false);
             setGpuIssue(undefined);
             setRendererAttempt(attempt => attempt + 1);
           }} />

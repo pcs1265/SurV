@@ -633,3 +633,19 @@ h1, h2, h3, p { margin: 0; }
 }
 @keyframes label-enter { from { opacity: .45; } }
 @keyframes icon-enter { from { opacity: .55; transform: scale(.87); } }
+
+/* One startup screen, shared by the HTML boot shell and React. */
+.startup-screen {
+  position: fixed; inset: 0; z-index: 19; display: grid; place-items: center;
+  background: #080b17; color: #e8eef9; padding: 24px;
+}
+.startup-screen[hidden] { display: none; }
+.startup-content {
+  display: grid; justify-items: center; gap: 14px; width: min(100%, 24rem);
+  text-align: center;
+}
+.startup-content h1 { font-size: clamp(1.8rem, 5vw, 2.8rem); letter-spacing: .08em; }
+.startup-content p { color: #b7c9e0; margin: 6px 0 0; }
+.startup-content small { color: #94a6bf; font-size: .8rem; }
+.startup-mark { width: 44px; height: 44px; }
+.startup-content progress { width: 100%; height: 6px; accent-color: var(--accent, #9ec8f0); }
