@@ -1,4 +1,4 @@
-import { Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { cloudDeckScaleHeight } from './space-scene';
 
 const width = 128, height = 64;
@@ -64,7 +64,10 @@ export const solarOptics = /* glsl */ `
   }
 `;
 
-export const createSolarTransmissionTarget = () => new WebGLRenderTarget(width, height, { depthBuffer: false });
+export function createSolarTransmissionTarget(renderer: WebGLRenderer) {
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  return new WebGLRenderTarget(width, height, { depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : {}) });
+}
 
 export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
   const uniforms = {

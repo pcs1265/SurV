@@ -265,8 +265,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
-        && frame.forward.every((value, i) => value === last.frame.forward[i])
-        && frame.up.every((value, i) => value === last.frame.up[i]);
+        && frame.forward.every((value, i) => Math.abs(value - last.frame.forward[i]) < 1e-9)
+        && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
       if (!sameView) {
         panorama.value = false;
         volumeBrightness.value = brightness;
@@ -298,8 +298,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       renderVolume(output?.width ?? 2048, output?.height ?? 1024);
       renderer.render(scene, camera);
     },
-    invalidate() { cachedView = undefined; },
     dispose() {
+      cachedView = undefined;
       formationTexture.dispose();
       armTexture.dispose();
       volumeTarget.dispose();

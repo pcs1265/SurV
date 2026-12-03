@@ -107,8 +107,14 @@ export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { va
   const skyOrigin = new Vector3();
   const screenBounds = new Vector4();
 
+  function releaseGraphics() {
+    geometry.dispose();
+    material.dispose();
+  }
+
   return {
     emission,
+    releaseGraphics,
     mesh: disk,
     update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
@@ -157,8 +163,7 @@ export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { va
     },
     dispose() {
       disk.removeFromParent();
-      geometry.dispose();
-      material.dispose();
+      releaseGraphics();
     },
   };
 }

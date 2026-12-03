@@ -8,17 +8,17 @@ const lightYearInSceneUnits = 9_460_730_472_580.8 / earthRadiusKm;
 const upright = new Vector3(0, 1, 0);
 const forward = new Vector3(0, 0, -1);
 
-export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number, height: number): GalaxyFrame {
+export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number, height: number, includeLocalOffset = true): GalaxyFrame {
   const direction = new Vector3(...view.target).sub(new Vector3(...view.position)).normalize();
   const right = new Vector3().crossVectors(direction, view.up ? new Vector3(...view.up) : upright).normalize();
   const up = right.cross(direction);
   return {
     width, height,
-    position: [
+    position: includeLocalOffset ? [
       system[0] + view.position[0] / lightYearInSceneUnits,
       system[1] + view.position[1] / lightYearInSceneUnits,
       system[2] + view.position[2] / lightYearInSceneUnits,
-    ],
+    ] : system,
     forward: direction.toArray(), up: up.toArray(),
     verticalFov: view.projection === 'perspective' ? view.verticalFov : 48,
     center: view.projection === 'perspective' ? view.center : undefined,

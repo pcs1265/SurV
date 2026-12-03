@@ -302,6 +302,11 @@ export function initialCloudState(layer: Extract<AtmosphereLayer, { kind: 'cloud
   return { data, width, height };
 }
 
+export function atmosphereFrame(hours: number, kind: AtmosphereLayer['kind']) {
+  const scale = kind === 'cloud' ? cloudTimeScale : auroraTimeScale;
+  return Math.round(hours * scale / stepHours * textureFramesPerStep);
+}
+
 export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], planet: PlanetAppearance) {
   const grid = cloudGrid(planet);
   const width = layers.some(layer => layer.kind === 'cloud') ? grid.width : auroraWidth;
@@ -316,7 +321,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
     const history = layer.kind === 'cloud' ? cloudHistorySteps : historySteps;
     return {
       create, model: create(), row, tick: -history, history, textureFrame: NaN,
-      timeScale: layer.kind === 'cloud' ? cloudTimeScale : auroraTimeScale,
+      kind: layer.kind,
     };
   });
 
@@ -327,7 +332,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
     advance(hours: number) {
       let changed = false;
       for (const simulation of simulations) {
-        const textureFrame = Math.round(hours * simulation.timeScale / stepHours * textureFramesPerStep);
+        const textureFrame = atmosphereFrame(hours, simulation.kind);
         if (textureFrame === simulation.textureFrame) continue;
         const position = textureFrame / textureFramesPerStep;
         const whole = Math.floor(position);

@@ -53,6 +53,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const flying = Boolean(flight && !travelling && controlsEnabled);
 
   useEffect(() => {
+    setMounted(false);
     const target = canvas.current!;
     const listeners = new AbortController();
     const { signal } = listeners;
