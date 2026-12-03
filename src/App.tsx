@@ -279,7 +279,8 @@ export function App() {
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [renderFailure, setRenderFailure] = useState<'startup' | 'frame' | 'context-lost' | null>(null);
+  const unavailable = renderFailure !== null;
   const [travelling, setTravelling] = useState(false);
   const main = useRef<HTMLElement>(null);
   const galaxyControls = useRef<GalaxyMapControls>(null);
@@ -316,10 +317,10 @@ export function App() {
   const timeLabel = system.blackHole ? (localCamera.playing ? '원반 일시정지' : '원반 재생')
     : (localCamera.playing ? '시간 일시정지' : '시간 재생');
 
-  const handleRendererError = useCallback((error: unknown) => {
+  const handleRendererError = useCallback((error: unknown, failure: 'startup' | 'frame' = 'frame') => {
     console.warn('Space renderer is unavailable', error);
     setPresentedScene(null);
-    setUnavailable(true);
+    setRenderFailure(failure);
   }, []);
 
   useEffect(() => {
@@ -330,10 +331,10 @@ export function App() {
     target.addEventListener('webglcontextlost', event => {
       event.preventDefault();
       setPresentedScene(null);
-      setUnavailable(true);
+      setRenderFailure('context-lost');
     }, { signal });
     target.addEventListener('webglcontextrestored', () => {
-      setUnavailable(false);
+      setRenderFailure(null);
     }, { signal });
 
     void import('./space-renderer').then(({ createSpaceRenderer }) => {
@@ -354,7 +355,7 @@ export function App() {
       });
       setRenderer(renderer);
     }).catch(error => {
-      if (!signal.aborted) handleRendererError(error);
+      if (!signal.aborted) handleRendererError(error, 'startup');
     });
 
     return () => {
@@ -405,7 +406,7 @@ export function App() {
 
   useEffect(() => {
     if (unavailable) {
-      document.title = 'WebGL 2 필요 · 성간 항로';
+      document.title = '3D 화면 오류 · 성간 항로';
       return;
     }
     const sectionSelector = inGalaxy || viewing ? '.explorer' : '.app-scroll';
@@ -576,8 +577,22 @@ export function App() {
       {unavailable && (
         <main className="webgl-error">
           <div role="alert">
-            <h1>WebGL 2를 사용할 수 없습니다</h1>
-            <p>성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.</p>
+            {renderFailure === 'startup' ? (
+              <>
+                <h1>WebGL 2를 사용할 수 없습니다</h1>
+                <p>성간 항로를 실행하려면 WebGL 2가 필요합니다. 브라우저에서 하드웨어 가속을 켜거나 WebGL 2를 지원하는 브라우저에서 다시 열어 주세요.</p>
+              </>
+            ) : renderFailure === 'context-lost' ? (
+              <>
+                <h1>그래픽 연결이 끊겼습니다</h1>
+                <p>연결이 복구되면 더 낮은 해상도로 관측을 재개합니다.</p>
+              </>
+            ) : (
+              <>
+                <h1>3D 화면을 그리지 못했습니다</h1>
+                <p>다시 시도하면 현재 관측 화면을 새로 불러옵니다.</p>
+              </>
+            )}
           </div>
           <button type="button" className="details-link" onClick={() => window.location.reload()}>다시 시도</button>
         </main>
