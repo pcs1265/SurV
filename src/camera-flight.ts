@@ -8,7 +8,6 @@ export interface FlightPose {
   up?: Vec3;
   near: number;
   far: number;
-  exposure: number;
 }
 
 const worldUp = new Vector3(0, 1, 0);
@@ -145,7 +144,6 @@ export function createDirectApproach(
       position: position.toArray(), target: target.copy(position).addScaledVector(forward, distance).toArray(), up: up.toArray(),
       near: logarithmicMix(start.near, end.near, t),
       far: logarithmicMix(start.far, end.far, t),
-      exposure: logarithmicMix(start.exposure, end.exposure, t),
     };
   };
 }
@@ -204,7 +202,6 @@ export function createMapReturn(
     return {
       position: position.toArray(), target: forward.add(position).toArray(), up: up.toArray(),
       near: logarithmicMix(start.near, end.near, t), far: logarithmicMix(start.far, end.far, t),
-      exposure: logarithmicMix(start.exposure, end.exposure, t),
     };
   }
 
@@ -312,7 +309,6 @@ export function createCameraTransfer(
       position: position.toArray(), target: target.copy(position).addScaledVector(forward, lookDistance).toArray(), up: up.toArray(),
       near: logarithmicMix(start.near, end.near, t),
       far: logarithmicMix(start.far, end.far, t),
-      exposure: logarithmicMix(start.exposure, end.exposure, t),
     };
   };
 }
