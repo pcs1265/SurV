@@ -1,4 +1,5 @@
 import { terrainRelief } from './terrain';
+import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { opaqueDeckRadius, solarOptics } from './solar-transmission';
 import { auroraCurtainCount, auroraWidth } from './atmosphere-simulation';
@@ -423,6 +424,7 @@ export const surfaceShader = /* glsl */ `
   ${optics}
   varying vec3 localPoint;
   uniform samplerCube surfaceTerrain;
+  ${terrainHorizonLookup}
 
   const float terrainHeightScale = ${terrainRelief.heightScale};
 
@@ -448,6 +450,12 @@ export const surfaceShader = /* glsl */ `
 
   float terrainSunVisibility(vec3 direction, float height, vec3 dx, vec3 dy, int source) {
     vec3 light = normalize(viewToBody * sunDirection[source]);
+    vec3 mapDirection = surfaceTextureDirection(direction);
+    // The longitude-based tangent frame becomes unstable near the poles.
+    // Keep exact tracing there and whenever the horizon map is unavailable.
+    if (terrainHorizonReady && abs(mapDirection.y) < .96) {
+      return horizonVisibility(mapDirection, surfaceTextureDirection(light), solarAngularRadius[source]);
+    }
     vec3 origin = direction * (1.0 + height * terrainHeightScale);
     float visibility = 1.0;
     // Follow the light ray above the sphere and compare it with nearby terrain.
