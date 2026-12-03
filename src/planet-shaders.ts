@@ -57,7 +57,7 @@ const optics = /* glsl */ `
 
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
-    uniform float weatherDetail;
+    uniform bool weatherReady;
     uniform bool cloudDetail;
     uniform vec2 cloudRotation;
     // Atlas width, rows per cloud layer, and total atlas height in texels.
@@ -113,8 +113,15 @@ const optics = /* glsl */ `
   #if ATMOSPHERE_LAYERS > 0
     const float auroraLatitudeCutoff = 16.0;
 
+    float cloudNoise(vec3 p) {
+      vec3 cell = floor(p);
+      vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
+      vec4 corners = dot(cell, vec3(1.0, 57.0, 113.0)) + vec4(0.0, 1.0, 57.0, 58.0);
+      vec4 values = mix(fract(sin(corners) * 4375.53), fract(sin(corners + 113.0) * 4375.53), t.z);
+      return mix(mix(values.x, values.y, t.x), mix(values.z, values.w, t.x), t.y);
+    }
+
     vec2 cloudWeather(vec3 direction, int layer) {
-      if (weatherDetail <= 0.0) return vec2(0.0);
       vec2 uv = terrainUv(direction);
       uv.x += 0.5 / weatherGrid.x;
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
@@ -123,14 +130,14 @@ const optics = /* glsl */ `
       if (cloudDetail && weather.r > 0.0) {
         vec3 parcel = direction;
         parcel.xz = mat2(cloudRotation.x, cloudRotation.y, -cloudRotation.y, cloudRotation.x) * parcel.xz;
-        float layerPhase = float(layer) * 2.74;
-        // The atlas supplies the cloud shapes. Add a weak, warped ripple for close views.
-        float warp = sin(dot(parcel, vec3(21.0, 29.0, 35.0)) + layerPhase);
-        float detail = 0.16 * sin(dot(parcel, vec3(83.0, 53.0, -41.0)) + 3.5 * warp + layerPhase);
+        parcel += float(layer) * 2.74;
+        float eddy = cloudNoise(parcel * 81.0);
+        float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
+        float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
         weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
-      return vec2(weather.r * weatherDetail, weather.g);
+      return weather;
     }
 
     float auroraBand(float height, vec3 profile) {
@@ -161,7 +168,6 @@ const optics = /* glsl */ `
     }
 
     vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
-      if (weatherDetail <= 0.0) return vec3(0.0);
       vec4 parameters = layerParameters[layer];
       vec3 magnetic = bodyToMagnetic * direction;
       // Follow the dipole field line down to its footprint on the base of the curtain.
@@ -172,6 +178,8 @@ const optics = /* glsl */ `
       float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
       float latitudeStep = degrees(footCos / sqrt(1.0 - footCos * footCos)) *
         (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
+      float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
+        (6.2831853 * horizontal * radius);
       float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
       float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
       vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
@@ -186,16 +194,18 @@ const optics = /* glsl */ `
         vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         if (abs(offset) > 3.2) continue;
+        float nextCenter = textureLod(weatherMap, sampleUv + vec2(0.5 * longitudeStep * longitudeScale, 0.0), 0.0).r;
+        float arcStep = latitudeStep - (nextCenter - arc.r) * ${(4 * auroraLatitudeRange).toFixed(1)};
         float width = (hydrogen ? .23 : .15) + .12 * arc.b;
-        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, latitudeStep);
+        float prompt = strengths[curtain] * arc.b * auroraSheet(offset, width, arcStep);
         column.x += prompt;
         if (!hydrogen) {
-          float veil = auroraSheet(offset, width * 2.8, latitudeStep);
+          float veil = auroraSheet(offset, width * 2.8, arcStep);
           column.y += strengths[curtain] * arc.g * veil;
           column.z += arc.a * arc.a * prompt;
         }
       }
-      float scale = weatherDetail * fade * parameters.z / parameters.w;
+      float scale = fade * parameters.z / parameters.w;
       if (hydrogen) {
         float profile = auroraBand(height, vec3(${auroraBands.hydrogen.join(', ')}));
         return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * profile * column.x);
@@ -209,7 +219,7 @@ const optics = /* glsl */ `
     }
 
     float cloudColumn(vec3 ground, vec3 directionToSun) {
-      if (weatherDetail <= 0.0) return 0.0;
+      if (!weatherReady) return 0.0;
       float column = 0.0;
       float towardSun = dot(ground, directionToSun);
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
@@ -247,12 +257,12 @@ const optics = /* glsl */ `
   void traceGas(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
     float raySampleScale, inout AtmosphereSample result) {
     if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(11.0 * (front - back) / totalLength) * raySampleScale;
+    float viewSteps = ceil(18.0 * (front - back) / totalLength) * raySampleScale;
     #if ATMOSPHERE_LAYERS > 0
       bool inLayer = false;
       bool activeLayers[ATMOSPHERE_LAYERS];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
-      if (weatherDetail > 0.0) {
+      if (weatherReady) {
         float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
         for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
           vec4 parameters = layerParameters[layer];
@@ -261,7 +271,7 @@ const optics = /* glsl */ `
           if (cloud || mayCrossAurora(ray, front, back, parameters)) {
             activeLayers[layer] = true;
             inLayer = true;
-            float samples = cloud ? 3.0 : clamp(ceil(9.0 * (front - back) / parameters.w), 9.0, 36.0);
+            float samples = cloud ? 5.0 : clamp(ceil(15.0 * (front - back) / parameters.w), 15.0, 64.0);
             // Thin auroral curtains need denser sampling than gas or clouds.
             viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.48), viewSteps);
           }
@@ -316,13 +326,15 @@ const optics = /* glsl */ `
             cloudDepth += opticalStep;
             for (int source = 0; source < solarCount; source++) {
               float light = max(0.0, dot(normal, sunDirection[source]));
-              float shade = exp(-opticalDepth * max(0.0, top - height) / max(0.24, light));
-              cloudLight[source] += layerColors[layer] * opticalStep * (0.025 + light * shade);
+              float direct = light > 0.0 ? light * exp(-opticalDepth * (top - height) / max(0.24, light)) : 0.0;
+              cloudLight[source] += layerColors[layer] * opticalStep * (0.025 + direct);
             }
           }
         }
       #endif
-      vec3 halfTransmission = exp(-(gasExtinction + deckDepth + cloudDepth) * 0.5);
+      vec3 clearHalfTransmission = exp(-(gasExtinction + deckDepth) * 0.5);
+      float cloudHalfTransmission = cloudDepth > 0.0 ? exp(-0.5 * cloudDepth) : 1.0;
+      vec3 halfTransmission = clearHalfTransmission * cloudHalfTransmission;
       vec3 transmission = result.transmission * halfTransmission;
       result.light += transmission * auroraLight;
       bool illuminated = false;
@@ -347,8 +359,9 @@ const optics = /* glsl */ `
         result.light += result.transmission * exp(-gasExtinction * 0.5) * coverage * color * (0.012 + deckIllumination);
       }
       if (cloudDepth > 0.0001) {
-        result.light += result.transmission * exp(-(gasExtinction + deckDepth) * 0.5)
-          * (0.006 * cloudLight[0] + cloudIllumination) * (1.0 - exp(-cloudDepth)) / cloudDepth;
+        float cloudCoverage = 1.0 - cloudHalfTransmission * cloudHalfTransmission;
+        result.light += result.transmission * clearHalfTransmission
+          * (0.006 * cloudLight[0] + cloudIllumination) * cloudCoverage / cloudDepth;
       }
       if (hasAirglow) {
         float airglowHeight = (radius - 1.0 - emissionLayer.x) / emissionLayer.y;
@@ -364,9 +377,25 @@ const optics = /* glsl */ `
   }
 
 
+  void traceAtmosphereSegment(ViewRay ray, ScatteringPhase phase, float front, float back, float sampleLength,
+    float raySampleScale, inout AtmosphereSample result) {
+    // Rays immediately outside the opaque deck still need the same near-side
+    // samples as rays that hit it. Integrate their far side separately.
+    if (gasGiant && front > 0.0 && back < 0.0) {
+      traceGas(ray, phase, front, 0.0, sampleLength, raySampleScale, result);
+      front = 0.0;
+    }
+    traceGas(ray, phase, front, back, sampleLength, raySampleScale, result);
+  }
+
   AtmosphereSample traceAtmosphere(ViewRay ray, float back) {
     float front = sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
-    float totalLength = max(0.00001, front - back);
+    float sampleLength = front - back;
+    if (gasGiant && back < 0.0) {
+      float outsideDeck = smoothstep(opaqueDeckRadius * opaqueDeckRadius, 1.04 * 1.04, ray.radialSquared);
+      sampleLength = mix(front, sampleLength, outsideDeck);
+    }
+    sampleLength = max(0.00001, sampleLength);
     float cursor = front;
     AtmosphereSample result = AtmosphereSample(vec3(0.0), vec3(1.0));
     ScatteringPhase phase = scatteringPhase(ray);
@@ -385,11 +414,11 @@ const optics = /* glsl */ `
         if (squaredDepth <= 0.0) continue;
         float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
         if (depth < back) break;
-        traceGas(ray, phase, cursor, depth, totalLength, raySampleScale, result);
+        traceAtmosphereSegment(ray, phase, cursor, depth, sampleLength, raySampleScale, result);
         cursor = depth;
       }
     #endif
-    traceGas(ray, phase, cursor, back, totalLength, raySampleScale, result);
+    traceAtmosphereSegment(ray, phase, cursor, back, sampleLength, raySampleScale, result);
     return result;
   }
 

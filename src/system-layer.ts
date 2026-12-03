@@ -73,7 +73,7 @@ function opticalUniforms() {
     emission: { value: new Vector3() },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
-    weatherDetail: { value: 0 },
+    weatherReady: { value: false },
     cloudDetail: { value: true },
     weatherMap: { value: null as DataTexture | null },
     weatherGrid: { value: new Vector3() },
@@ -176,7 +176,7 @@ function createPlanetMesh(
       optics.weatherMap.value?.dispose();
       weather?.dispose();
       optics.weatherMap.value = null;
-      optics.weatherDetail.value = 0;
+      optics.weatherReady.value = false;
       optics.weatherRows.value = layers.map(() => 0);
       weather = layers.length ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
         if (optics.weatherMap.value) {
@@ -186,6 +186,7 @@ function createPlanetMesh(
           optics.weatherMap.value = sceneTexture(atlas.data, atlas.width, atlas.height);
           optics.weatherGrid.value.set(atlas.width, atlas.cloudRows, atlas.height);
           optics.weatherRows.value = atlas.layerRows;
+          optics.weatherReady.value = true;
         }
       }) : undefined;
       optics.gasGiant.value = gasGiant;
@@ -256,10 +257,9 @@ function createPlanetMesh(
       );
       const cloudAngle = optics.atmosphereMotion.value.x * TAU;
       optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
-      // Subpixel weather never needs an atlas. Fade in the detail as the planet grows.
-      const weatherDetail = Math.min(1, Math.max(0, (screenRadius - 6) / 10));
-      if (weatherDetail > 0) weather?.advance(elapsedHours);
-      optics.weatherDetail.value = optics.weatherMap.value ? weatherDetail : 0;
+      // Skip simulation updates for subpixel planets. An existing atlas keeps
+      // rendering at full strength as the planet moves farther from the camera.
+      if (screenRadius >= 1) weather?.advance(elapsedHours);
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       // Shader ray lengths are already expressed in planet radii.
