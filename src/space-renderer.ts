@@ -1,6 +1,7 @@
 import { Color, Vector3, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameQuality } from './frame-quality';
+import { createFrameCompletion } from './frame-completion';
 import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
@@ -95,6 +96,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
   const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
   const quality = createFrameQuality(gl, coarsePointer);
+  const completion = createFrameCompletion(gl);
   if (recoveryPending) {
     quality.reset(false, true);
     systemLayer.reduceResourceUse();
@@ -177,6 +179,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       sessionStorage.setItem(recoveryPendingKey, '1');
     } catch { /* Continue with reduced settings for this renderer. */ }
     quality.reset(contextLost, true);
+    completion.reset(contextLost);
     systemLayer.reduceResourceUse();
     if (!contextLost) hdr.releaseTargets();
     framesUntilCheck = 0;
@@ -191,6 +194,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function reportRenderError(error: unknown) {
     if (gl.isContextLost()) return;
     failed = true;
+    completion.reset();
     cancelAnimationFrame(frame);
     frame = 0;
     setFlying(false);
@@ -310,6 +314,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
+    if (profile) completion.submit();
     if (progress === end && presented !== destination) {
       presented = destination;
       events.onFrame(destination);
@@ -368,6 +373,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
     if (document.hidden) {
+      completion.reset(contextLost);
+      performanceFrame = undefined;
       quality.reset(contextLost);
       cancelAnimationFrame(frame);
       frame = 0;
@@ -377,6 +384,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     event.preventDefault();
     const { statusMessage } = event as WebGLContextEvent;
     contextLost = true;
+    performanceFrame = undefined;
     contextRevision++;
     const diagnostics: ContextLossDiagnostics = {
       status: statusMessage,
@@ -427,6 +435,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setGraphicsSettings(next: GraphicsSettings) {
       if (settings === next) return;
       settings = next;
+      completion.reset(contextLost);
       quality.reset(contextLost);
       performanceFrame = undefined;
       invalidate();
@@ -437,11 +446,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         const info = gl.getExtension('WEBGL_debug_renderer_info');
         gpuRenderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) as string;
       }
-      return { ...performanceFrame, gpu: quality.getGpuTiming(), renderer: gpuRenderer };
+      return { ...performanceFrame, gpu: quality.getGpuTiming(), completion: completion.snapshot(), renderer: gpuRenderer };
     },
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
+      completion.reset(contextLost);
       performanceFrame = undefined;
       if (next && settings.performanceOverlay) quality.reset(contextLost);
       if (!next) {
@@ -486,6 +496,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       cancelAnimationFrame(frame);
       observer.disconnect();
       listeners.abort();
+      completion.reset(contextLost);
       quality.reset(contextLost);
       systemLayer.dispose();
       galaxyLayer.dispose();

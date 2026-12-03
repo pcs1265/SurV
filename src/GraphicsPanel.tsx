@@ -78,10 +78,16 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
   const interval = snapshot?.interval;
   const idle = age !== undefined && age > Math.max(1250, Math.min(5000, (interval ?? 0) * 2.5));
   const fps = idle ? '대기' : interval && interval > 0 ? `${(1000 / interval).toFixed(1)} FPS` : '—';
+  const completion = snapshot?.completion;
+  const completionFps = completion && !completion.available ? '측정 미지원'
+    : completion?.fps === undefined ? '—' : `${completion.fps.toFixed(1)} FPS`;
+  const pending = completion?.available ? `${completion.pending}개` : '—';
   const buffer = snapshot ? `${snapshot.width} × ${snapshot.height}px · DPR ${snapshot.pixelRatio.toFixed(2)}` : '—';
   const gpuTotal = snapshot && !snapshot.gpu.supported ? '측정 미지원' : milliseconds(gpu?.total);
   const rows = [
     ['프레임 제출', fps],
+    ['GPU 완료 감지', completionFps],
+    ['완료 대기 / 지연', `${pending} / ${milliseconds(completion?.latency)}`],
     ['CPU 장면 / HDR', `${milliseconds(snapshot?.cpuScene)} / ${milliseconds(snapshot?.cpuPost)}`],
     ['GPU 장면 / HDR', `${milliseconds(gpu?.scene)} / ${milliseconds(gpu?.post)}`],
     ['GPU 합계', gpuTotal],
@@ -98,6 +104,9 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       ...rows.map(([label, value]) => `${label} — ${value}`),
       `프레임 제출 간격 — ${milliseconds(interval)}`,
       `마지막 제출 경과 — ${milliseconds(age)}`,
+      `마지막 완료 감지 경과 — ${milliseconds(sample && completion?.completedAt !== undefined
+        ? Math.max(0, sample.now - completion.completedAt) : undefined)}`,
+      `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
       `설정 — 렌더링 품질 ${settings.atmosphere}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
