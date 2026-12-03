@@ -279,11 +279,11 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
-      const nextDensityKey = JSON.stringify([optics.atmosphereRadius.value, optics.scaleHeights.value.toArray(), gasGiant]);
+      const nextDensityKey = JSON.stringify([optics.atmosphereRadius.value, optics.scaleHeights.value.toArray(), gasGiant, optics.emissionLayer.value.toArray()]);
       if (nextDensityKey !== densityKey) {
         optics.atmosphereDensityMap.value?.dispose();
         optics.atmosphereDensityMap.value = optics.atmosphereRadius.value > 1
-          ? createAtmosphereDensityTexture(optics.scaleHeights.value, optics.atmosphereRadius.value, gasGiant) : null;
+          ? createAtmosphereDensityTexture(optics.scaleHeights.value, optics.atmosphereRadius.value, gasGiant, optics.emissionLayer.value) : null;
         densityKey = nextDensityKey;
       }
       const gasGiantDefine = Number(gasGiant);

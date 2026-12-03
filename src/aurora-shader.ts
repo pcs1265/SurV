@@ -63,32 +63,30 @@ export const auroraShader = /* glsl */ `
         + auroraGaussianInterval(vec2(split, .5), lateral, altitude, profile.x, secondWidth);
     }
 
-    float auroraLongitudeSamples(ViewRay ray, float front, float back) {
-      vec2 a = (viewToMagnetic * (ray.closestPoint + front * ray.towardCamera)).xz;
-      vec2 b = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
+    float auroraLongitudeSamples(vec2 a, vec2 b) {
       // Longitude can change rapidly near the magnetic axis. Keep more
       // samples there so the local linear curtain approximation stays valid.
       float sweep = atan(abs(a.x * b.y - a.y * b.x), dot(a, b));
       return clamp(ceil(sweep * (${auroraWidth.toFixed(1)} / 6.2831853) / 2.0), 1.0, 48.0);
     }
 
-    bool mayCrossAurora(ViewRay ray, float front, float back, vec4 parameters, bool hydrogen) {
-      vec2 start = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
-      vec2 span = (viewToMagnetic * ray.towardCamera).xz * (front - back);
+    float auroraMinimumFootprint(vec2 start, vec2 span, float maxRadius) {
       float spanSquared = dot(span, span);
       float t = spanSquared > 0.0 ? clamp(-dot(start, span) / spanSquared, 0.0, 1.0) : 0.0;
       vec2 nearest = start + span * t;
       // Bound the dipole footprint cosine using the minimum distance to the
       // magnetic axis and the maximum radius anywhere along the segment.
-      float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
-      float minFootCosSquared = parameters.x * dot(nearest, nearest) / (maxRadius * maxRadius * maxRadius);
+      return dot(nearest, nearest) / (maxRadius * maxRadius * maxRadius);
+    }
+
+    bool mayCrossAurora(float minimumFootprint, vec4 parameters, bool hydrogen) {
+      float minFootCosSquared = parameters.x * minimumFootprint;
       float bandEdge = cos(radians(max(0.0, parameters.y - (hydrogen ? ${giant.cutoff.toFixed(1)} : ${earth.cutoff.toFixed(1)}))));
       return minFootCosSquared <= bandEdge * bandEdge + 1e-5;
     }
 
-    vec3 auroraEmission(vec3 direction, float radius, vec3 magneticStep, int layer) {
+    vec3 auroraEmission(vec3 magnetic, float radius, vec3 magneticStep, int layer) {
       vec4 parameters = layerParameters[layer];
-      vec3 magnetic = bodyToMagnetic * direction;
       // Follow the dipole field line down to its footprint on the base of the curtain.
       bool hydrogen = hydrogenAuroras[layer];
       float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));

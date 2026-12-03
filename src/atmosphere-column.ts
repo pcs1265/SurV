@@ -28,15 +28,22 @@ export const atmosphereColumnLookup = /* glsl */ `
   uniform bool viewColumnReady;
   ${columnCoordinates}
 
-  vec4 viewColumnAt(float b2, float z) {
+  // The impact coordinate and both depth bounds are invariant along a ray.
+  // Pack the normalized X, lower bound, and inverse depth span.
+  vec3 viewColumnRay(float b2) {
     float limit = max(1e-8, atmosphereRadius * atmosphereRadius - 1.0);
     float branch = b2 < 1.0 ? 0.0 : viewColumnBranch;
     float t = b2 < 1.0 ? 1.0 - sqrt(max(0.0, 1.0 - b2))
       : sqrt(clamp((b2 - 1.0) / limit, 0.0, 1.0));
     vec2 bounds = viewColumnBounds(b2);
-    float y = sqrt(clamp((abs(z) - bounds.x) / max(1e-6, bounds.y - bounds.x), 0.0, 1.0));
-    vec2 cell = vec2(branch + t * (viewColumnBranch - 1.0), y * (viewColumnSize.y - 1.0));
-    vec4 normalized = textureLod(viewColumnMap, (cell + 0.5) / viewColumnSize, 0.0);
+    return vec3((branch + t * (viewColumnBranch - 1.0) + 0.5) / viewColumnSize.x,
+      bounds.x, 1.0 / max(1e-6, bounds.y - bounds.x));
+  }
+
+  vec4 viewColumnAt(vec3 columnRay, float z) {
+    float y = sqrt(clamp((abs(z) - columnRay.y) * columnRay.z, 0.0, 1.0));
+    vec2 uv = vec2(columnRay.x, (y * (viewColumnSize.y - 1.0) + 0.5) / viewColumnSize.y);
+    vec4 normalized = textureLod(viewColumnMap, uv, 0.0);
     return normalized * vec4(scaleHeights, emissionLayer.y);
   }
 `;
