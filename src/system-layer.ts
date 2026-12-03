@@ -84,6 +84,7 @@ function opticalUniforms() {
     atmosphereRadius: { value: 1 },
     solarCount: { value: 0 },
     sunDirection: { value: [new Vector3(), new Vector3()] },
+    bodySunDirection: { value: [new Vector3(), new Vector3()] },
     sunlight: { value: [new Vector3(), new Vector3()] },
     solarAngularRadius: { value: [.005, .005] },
     scaleHeights: { value: new Vector3() },
@@ -369,6 +370,10 @@ function createPlanetMesh(
       // Shader ray lengths are already expressed in planet radii.
       optics.viewToBody.value.setFromMatrix4(transform).multiplyScalar(group.scale.x);
       optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
+      for (let source = 0; source < lights.length; source++) {
+        optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
+          .applyMatrix3(optics.viewToBody.value).normalize();
+      }
     },
     dispose() {
       weather?.dispose();

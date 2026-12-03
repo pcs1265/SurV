@@ -1,5 +1,5 @@
 import {
-  HalfFloatType, LinearSRGBColorSpace, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
+  BufferGeometry, Float32BufferAttribute, HalfFloatType, LinearSRGBColorSpace, Mesh, OrthographicCamera, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { hdrToneMapping } from './hdr-color';
@@ -34,7 +34,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
   const camera = new OrthographicCamera();
   const scene = new Scene();
-  const geometry = new PlaneGeometry(2, 2);
+  // A single oversized triangle covers the viewport without an internal
+  // diagonal, avoiding duplicate fragment quads along that diagonal.
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
   const materialOptions = { depthTest: false, depthWrite: false, toneMapped: false, vertexShader: fullscreenVertex };
   const emission = { value: new Vector3() };
   const pixel = { value: new Vector2() };
@@ -53,15 +57,17 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         for (int y = -1; y <= 1; y++) {
           for (int x = -1; x <= 1; x++) {
             vec4 sampleColor = texture2D(source, screenUv + 1.1 * pixel * vec2(float(x), float(y)));
-            vec3 light = sampleColor.rgb * radianceRange;
-            float peak = max(light.r, max(light.g, light.b));
-            float fraction = smoothstep(0.88, 1.8, peak) * max(0.0, 1.0 - 0.6 / max(peak, 0.001));
+            // Work in the capture's scaled linear units throughout. Only the
+            // threshold needs physical radiance; both max operands share the scale.
+            float peak = radianceRange * max(sampleColor.r, max(sampleColor.g, sampleColor.b));
+            float inversePeak = 1.0 / max(peak, 0.001);
+            float fraction = smoothstep(0.88, 1.8, peak) * max(0.0, 1.0 - 0.6 * inversePeak);
+            float highlight = min(1.0, 8.0 * inversePeak) * fraction;
             // Keep the depth-tested coverage contribution for distant, subpixel stellar disks.
-            vec3 highlight = light * min(1.0, 8.0 / max(peak, 0.001));
-            bright += max(highlight * fraction, sampleColor.a * emission);
+            bright += max(sampleColor.rgb * highlight, sampleColor.a * emission);
           }
         }
-        gl_FragColor = vec4(bright / (9.0 * radianceRange), 1.0);
+        gl_FragColor = vec4(bright / 9.0, 1.0);
       }
     `,
   });
@@ -158,7 +164,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       pixel.value.set(1 / width, 1 / height);
       if (starEmission) {
         const peak = Math.max(starEmission.x, starEmission.y, starEmission.z, 1);
-        emission.value.copy(starEmission).multiplyScalar(Math.min(.40, 5 / peak));
+        emission.value.copy(starEmission).multiplyScalar(Math.min(.40, 5 / peak) * radianceScale.value);
       }
       else emission.value.set(0, 0, 0);
       const downsample = 4 * renderer.getPixelRatio();

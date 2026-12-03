@@ -47,6 +47,7 @@ const optics = /* glsl */ `
   const int MAX_SOLAR_LIGHTS = 2;
   uniform int solarCount;
   uniform vec3 sunDirection[MAX_SOLAR_LIGHTS];
+  uniform vec3 bodySunDirection[MAX_SOLAR_LIGHTS];
   uniform vec3 sunlight[MAX_SOLAR_LIGHTS];
   uniform float solarAngularRadius[MAX_SOLAR_LIGHTS];
   uniform float exposure;
@@ -160,14 +161,15 @@ const optics = /* glsl */ `
 
     ${auroraShader}
 
-    float cloudColumn(vec3 ground, vec3 directionToSun) {
+    float cloudColumn(vec3 ground, int source) {
       if (!weatherReady) return 0.0;
       float column = 0.0;
+      vec3 directionToSun = sunDirection[source];
       float towardSun = dot(ground, directionToSun);
       float groundSquared = dot(ground, ground);
       float impactSquared = groundSquared - towardSun * towardSun;
       vec3 bodyGround = viewToBody * ground;
-      vec3 bodySun = viewToBody * directionToSun;
+      vec3 bodySun = bodySunDirection[source];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
         vec4 parameters = layerParameters[layer];
         if (parameters.y >= 0.0) continue;
@@ -187,6 +189,13 @@ const optics = /* glsl */ `
     vec3 mie[MAX_SOLAR_LIGHTS];
     vec2 sunBase;
     vec2 sunSlope;
+    vec3 bodyClosest;
+    vec3 bodySlope;
+    vec3 columnRay;
+    #if ATMOSPHERE_LAYERS > 0
+      vec3 magneticClosest;
+      vec3 magneticSlope;
+    #endif
   };
 
   ScatteringPhase scatteringPhase(ViewRay ray) {
@@ -196,6 +205,14 @@ const optics = /* glsl */ `
     ScatteringPhase phase;
     phase.sunBase = vec2(0.0);
     phase.sunSlope = vec2(0.0);
+    // These bases are shared by every atmospheric shell interval of this ray.
+    phase.bodyClosest = viewToBody * ray.closestPoint;
+    phase.bodySlope = viewToBody * ray.towardCamera;
+    phase.columnRay = viewColumnReady ? viewColumnRay(ray.radialSquared) : vec3(0.0);
+    #if ATMOSPHERE_LAYERS > 0
+      phase.magneticClosest = viewToMagnetic * ray.closestPoint;
+      phase.magneticSlope = viewToMagnetic * ray.towardCamera;
+    #endif
     for (int source = 0; source < solarCount; source++) {
       phase.sunBase[source] = dot(ray.closestPoint, sunDirection[source]);
       phase.sunSlope[source] = dot(ray.towardCamera, sunDirection[source]);
@@ -218,7 +235,7 @@ const optics = /* glsl */ `
     bool nearSide = front > 0.0;
     float start = front;
     float startRadius = sqrt(ray.radialSquared + start * start);
-    vec3 columnRay = viewColumnRay(ray.radialSquared);
+    vec3 columnRay = phase.columnRay;
     vec4 previous = viewColumnAt(columnRay, start);
     for (int index = 0; index < 3; index++) {
       float fraction = float(index + 1) / 3.0;
@@ -298,8 +315,8 @@ const optics = /* glsl */ `
       bool inLayer = false;
       bool activeCloud = false;
       bool activeAurora = false;
-      vec3 magneticClosest = viewToMagnetic * ray.closestPoint;
-      vec3 magneticSlope = viewToMagnetic * ray.towardCamera;
+      vec3 magneticClosest = phase.magneticClosest;
+      vec3 magneticSlope = phase.magneticSlope;
       bool activeLayers[ATMOSPHERE_LAYERS];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
       if (weatherReady) {
@@ -347,13 +364,14 @@ const optics = /* glsl */ `
     float stepSize = (front - back) / viewSteps;
     // Body coordinates are affine along the ray. Reuse the two transformed
     // vectors for all volume samples rather than multiplying a matrix per step.
-    vec3 bodyClosest = viewToBody * ray.closestPoint;
-    vec3 bodySlope = viewToBody * ray.towardCamera;
+    vec3 bodyClosest = phase.bodyClosest;
+    vec3 bodySlope = phase.bodySlope;
     #if ATMOSPHERE_LAYERS > 0
       vec3 magneticStep = magneticSlope * stepSize;
     #endif
 
     bool hasAirglow = any(greaterThan(emission, vec3(0.0)));
+    vec3 stepEmission = emission * stepSize;
     // Reuse the existing texture alpha on terrestrial worlds. Narrow custom
     // emission peaks retain their analytic Gaussian to avoid undersampling.
     bool lookupAirglow = !gasGiant && emissionLayer.y >= 32.0 *
@@ -452,7 +470,7 @@ const optics = /* glsl */ `
           float airglowHeight = (radius - 1.0 - emissionLayer.x) / emissionLayer.y;
           airglow = exp(-airglowHeight * airglowHeight);
         }
-        result.light += transmission * airglow * emission * stepSize;
+        result.light += transmission * airglow * stepEmission;
       }
       result.transmission = transmission * halfTransmission;
       // A small residual can still show a bright HDR star through an opaque column.
@@ -544,7 +562,7 @@ export const surfaceShader = /* glsl */ `
   }
 
   float terrainSunVisibility(vec3 direction, float height, vec3 dx, vec3 dy, int source) {
-    vec3 light = normalize(viewToBody * sunDirection[source]);
+    vec3 light = bodySunDirection[source];
     vec3 mapDirection = surfaceTextureDirection(direction);
     // The longitude-based tangent frame becomes unstable near the poles.
     // Keep exact tracing there and whenever the horizon map is unavailable.
@@ -647,7 +665,7 @@ export const surfaceShader = /* glsl */ `
       // contributes no surface or liquid light regardless of its cloud column.
       if (visibility <= 0.0) continue;
       #if ATMOSPHERE_LAYERS > 0
-        transmitted *= exp(-cloudColumn(point, sunDirection[source]));
+        transmitted *= exp(-cloudColumn(point, source));
       #endif
       vec3 incident = visibility * sunlight[source] * transmitted;
       if (liquid > 0.0 && liquidDirect > 0.0) {
