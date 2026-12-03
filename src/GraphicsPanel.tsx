@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
+import { defaultGraphicsSettings, renderScales, type GraphicsSettings } from './graphics-settings';
 import type { SpaceRenderer } from './space-renderer';
 
 export function GraphicsPanel({ settings, onChange }: {
@@ -12,6 +12,15 @@ export function GraphicsPanel({ settings, onChange }: {
         <h2 id="graphics-settings-title">그래픽 설정</h2>
         <button type="button" onClick={() => onChange(defaultGraphicsSettings)}>기본값 복원</button>
       </div>
+      <label className="graphics-option">
+        <span>해상도 비율<small>네이티브 너비와 높이 기준</small></span>
+        <select value={settings.renderScale}
+          onChange={event => onChange({ ...settings, renderScale: Number(event.currentTarget.value) as GraphicsSettings['renderScale'] })}>
+          {renderScales.map(scale => <option key={scale} value={scale}>
+            {scale === 100 ? '100% · 네이티브' : `${scale}%`}
+          </option>)}
+        </select>
+      </label>
       <label className="graphics-option">
         <span>렌더링 품질<small>대기·블랙홀 광선 샘플</small></span>
         <select value={settings.atmosphere}
@@ -83,6 +92,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     : completion?.fps === undefined ? '—' : `${completion.fps.toFixed(1)} FPS`;
   const pending = completion?.available ? `${completion.pending}개` : '—';
   const buffer = snapshot ? `${snapshot.width} × ${snapshot.height}px · DPR ${snapshot.pixelRatio.toFixed(2)}` : '—';
+  const appliedScale = snapshot === undefined ? '—' : `${snapshot.renderScale}% 선택 · ${snapshot.appliedScale}% 적용`;
   const gpuTotal = snapshot && !snapshot.gpu.supported ? '측정 미지원' : milliseconds(gpu?.total);
   const rows = [
     ['프레임 제출', fps],
@@ -92,6 +102,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['GPU 장면 / HDR', `${milliseconds(gpu?.scene)} / ${milliseconds(gpu?.post)}`],
     ['GPU 합계', gpuTotal],
     ['렌더링 해상도', buffer],
+    ['해상도 비율', appliedScale],
     ['광선 품질 / MSAA', snapshot
       ? `${snapshot.atmosphereDetail === undefined ? '—' : Math.round(snapshot.atmosphereDetail * 100) + '%'} / ${snapshot.samples ? snapshot.samples + '×' : '끔'}` : '—'],
   ];
@@ -102,6 +113,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `장면 — ${scene} · ${target}`,
       `경로 — ${window.location.hash || '#galaxy'}`,
       ...rows.map(([label, value]) => `${label} — ${value}`),
+      `네이티브 해상도 — ${snapshot ? `${snapshot.nativeWidth} × ${snapshot.nativeHeight}px` : '—'}`,
       `프레임 제출 간격 — ${milliseconds(interval)}`,
       `마지막 제출 경과 — ${milliseconds(age)}`,
       `마지막 완료 감지 경과 — ${milliseconds(sample && completion?.completedAt !== undefined

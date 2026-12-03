@@ -24,6 +24,10 @@ interface RenderPerformance {
   width: number;
   height: number;
   pixelRatio: number;
+  nativeWidth: number;
+  nativeHeight: number;
+  renderScale: number;
+  appliedScale: number;
   samples: number;
   atmosphereDetail?: number;
   flying: boolean;
@@ -127,6 +131,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let requestedAt = 0;
   let updateSystem: { draw: FrameRequestCallback; slowPlayback: boolean } | undefined;
   let width = 0, height = 0, density = 0;
+  let nativeDensity = 1;
   let settings = defaultGraphicsSettings;
   let performanceFrame: RenderPerformance | undefined;
   let gpuRenderer: string | undefined;
@@ -161,7 +166,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
 
   function resizeBuffer() {
-    const nextDensity = Math.min(window.devicePixelRatio || 1, bufferLimits.width / width, bufferLimits.height / height);
+    nativeDensity = window.devicePixelRatio || 1;
+    const requestedDensity = nativeDensity * (settings.renderScale / 100);
+    const nextDensity = Math.min(requestedDensity, bufferLimits.width / width, bufferLimits.height / height);
     const bufferWidth = Math.max(1, Math.floor(width * nextDensity));
     const bufferHeight = Math.max(1, Math.floor(height * nextDensity));
     if (density === nextDensity && canvas.width === bufferWidth && canvas.height === bufferHeight) return;
@@ -294,6 +301,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           frameTime: time, interval: performanceFrame && time - performanceFrame.frameTime,
           cpuScene: postStarted - started, cpuPost: postEnded - postStarted,
           width: canvas.width, height: canvas.height, pixelRatio: density, samples: hdr.samples,
+          nativeWidth: Math.max(1, Math.floor(width * nativeDensity)),
+          nativeHeight: Math.max(1, Math.floor(height * nativeDensity)),
+          renderScale: settings.renderScale,
+          appliedScale: Math.round(density / nativeDensity * 100),
           atmosphereDetail: progress === 0 ? undefined : sceneSystem?.blackHole ? detail : Math.max(.55, detail),
           flying, realtimePlayback: slowPlayback,
           cameraDistance: camera ? Math.hypot(
