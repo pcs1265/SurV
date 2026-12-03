@@ -11,6 +11,7 @@ import { createGlobeTexture, textureWidth } from './terrain';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createCloudNoiseTable } from './cloud-noise';
+import { createAuroraIntegralTable } from './aurora-integral';
 import { createTerrainHorizonBaker } from './terrain-horizon';
 import { createAtmosphereColumnBaker } from './atmosphere-column';
 import { hash, TAU } from './spherical-noise';
@@ -108,8 +109,12 @@ function createPlanetMesh(
   cloudNoise: ReturnType<typeof createCloudNoiseTable>,
   horizonBaker: ReturnType<typeof createTerrainHorizonBaker>, invalidate: () => void,
   columnBaker: ReturnType<typeof createAtmosphereColumnBaker>,
+  auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
 ) {
-  const optics = { ...opticalUniforms(), radianceScale, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready };
+  const optics = {
+    ...opticalUniforms(), radianceScale, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
+    auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
+  };
   const surfaceMaterial = new ShaderMaterial({
     defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
     uniforms: optics,
@@ -145,6 +150,7 @@ function createPlanetMesh(
   let wind = 0;
   let weatherOffset = 0;
   let hasCloudLayers = false;
+  let hasAuroraLayers = false;
   let weather: ReturnType<ReturnType<typeof createAtmosphereUpdates>['create']> | undefined;
   let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
   let solarTableReady = false;
@@ -189,6 +195,7 @@ function createPlanetMesh(
     update(planet: ScenePlanet, texture: DataTexture | CubeTexture, layers: readonly AtmosphereLayer[]) {
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
+      hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
       solarTableReady = false;
       optics.viewColumnReady.value = false;
       group.position.set(...planet.position);
@@ -296,6 +303,7 @@ function createPlanetMesh(
       optics.terrainHorizonReady.value = useHorizon && Boolean(horizon?.ready)
         && screenRadius <= (horizon?.size ?? 0) * 3;
       if (cloudDetail && hasCloudLayers && optics.weatherReady.value) cloudNoise.bake();
+      if (hasAuroraLayers && optics.weatherReady.value) auroraIntegral.prepare();
       if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
         solarTable ??= createSolarTransmissionTarget(renderer);
         solarBaker.bake(solarTable, optics);
@@ -368,6 +376,7 @@ export function createSystemLayer(
   const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
   const cloudNoise = createCloudNoiseTable(renderer);
+  const auroraIntegral = createAuroraIntegralTable();
   const horizonBaker = createTerrainHorizonBaker(renderer);
   const columnBaker = createAtmosphereColumnBaker(renderer);
   const atmosphereUpdates = createAtmosphereUpdates(invalidate);
@@ -544,6 +553,7 @@ export function createSystemLayer(
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
       cloudNoise.releaseGraphics();
+      auroraIntegral.releaseGraphics();
       horizonBaker.dispose();
       columnBaker.dispose();
       disposeBlackHole();
@@ -586,7 +596,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnBaker);
+          body = createPlanetMesh(geometry, radianceScale, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnBaker, auroraIntegral);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -728,6 +738,7 @@ export function createSystemLayer(
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
       cloudNoise.releaseGraphics();
+      auroraIntegral.releaseGraphics();
       horizonBaker.dispose();
       columnBaker.dispose();
       atmosphereUpdates.dispose();

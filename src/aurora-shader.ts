@@ -1,4 +1,5 @@
 import { auroraWidth, auroraCurtainCount } from './aurora-field';
+import { auroraIntegralLookup } from './aurora-integral';
 import { auroraBands, auroraBandScales, auroraLatitudeRange, auroraMorphologies, nitrogenColor } from './aurora-profile';
 
 const { terrestrial: earth, giant } = auroraMorphologies;
@@ -15,6 +16,8 @@ export const auroraShader = /* glsl */ `
         * t - 0.284496736) * t + 0.254829592) * t);
       return sign(x) * (1.0 - polynomial * exp(-x * x));
     }
+
+    ${auroraIntegralLookup}
 
     float auroraFade(float height) {
       return smoothstep(0.0, .05, height) * (1.0 - smoothstep(.88, 1.0, height));
@@ -39,7 +42,7 @@ export const auroraShader = /* glsl */ `
       float root = sqrt(curvature);
       vec2 residual = offset + slope * center;
       vec2 limits = root * (bounds - center);
-      float area = max(0.0, auroraErf(limits.y) - auroraErf(limits.x));
+      float area = auroraIntervalArea(limits);
       return 0.886226925 * area * exp(-dot(residual, residual)) * fade / root;
     }
 
@@ -50,9 +53,12 @@ export const auroraShader = /* glsl */ `
         return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x,
           altitude.x < profile.x ? profile.y : profile.z);
       }
-      float split = clamp((profile.x - altitude.x) / altitude.y, -.5, .5);
+      float split = (profile.x - altitude.x) / altitude.y;
       float firstWidth = altitude.y > 0.0 ? profile.y : profile.z;
       float secondWidth = altitude.y > 0.0 ? profile.z : profile.y;
+      // Most segments stay on one side of the altitude peak.
+      if (split <= -.5) return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x, secondWidth);
+      if (split >= .5) return auroraGaussianInterval(vec2(-.5, .5), lateral, altitude, profile.x, firstWidth);
       return auroraGaussianInterval(vec2(-.5, split), lateral, altitude, profile.x, firstWidth)
         + auroraGaussianInterval(vec2(split, .5), lateral, altitude, profile.x, secondWidth);
     }
@@ -111,6 +117,12 @@ export const auroraShader = /* glsl */ `
         vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
         vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
         capActivity += arc.g * strengths[curtain];
+        float strength = strengths[curtain] * arc.b;
+        float diffuse = strengths[curtain] * arc.g * diffuseStrength;
+        // Preserve the polar contribution, but skip the two neighboring
+        // atlas reads when no emission band would pass its original cutoff.
+        if (strength <= .001 && diffuse <= .001
+          && (hydrogen || diffuse + .09 * strength <= .001)) continue;
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         // Use a symmetric secant of the moving curtain, rather than a
         // one-sided derivative, over the wider integration segment.
@@ -122,8 +134,6 @@ export const auroraShader = /* glsl */ `
         float width = (hydrogen ? ${giant.width.toFixed(2)} : ${earth.width.toFixed(2)})
           + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
         vec2 lateral = vec2(offset, arcStep);
-        float strength = strengths[curtain] * arc.b;
-        float diffuse = strengths[curtain] * arc.g * diffuseStrength;
         if (hydrogen) {
           if (strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
           if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, vec3(${auroraBands.hydrogen.join(', ')}));
