@@ -49,7 +49,14 @@ export function spiralDensity(radius: number, angle: number) {
     const gap = 1 - .78 * Math.exp(-.5 * ((radius - arm.gap) / 3000) ** 2);
     const strength = arm.strength * taper * gap * (.82 + .18 * Math.sin(radius / 3700 + arm.angle));
     young += strength * Math.exp(-.5 * (offset / width) ** 2);
-    dust += strength * Math.exp(-.5 * ((offset - .10) / (.64 * width)) ** 2);
+    // Two uneven strands follow the inside of the luminous arm.
+    const laneCenter = .075 * radius + 380 * Math.sin(radius / 1590 + arm.angle);
+    const separation = 520 + 260 * Math.cos(radius / 2300 - arm.angle);
+    const across = offset * radius - laneCenter;
+    const laneWidth = 160 + .053 * width * radius;
+    const mainLane = Math.exp(-.5 * (across / laneWidth) ** 2);
+    const spur = Math.exp(-.5 * ((across - separation) / (.65 * laneWidth)) ** 2);
+    dust += strength * (.85 * mainLane + (.27 + .18 * Math.sin(radius / 1100)) * spur);
   }
   return [Math.min(1, young), Math.min(1, dust)] as const;
 }
@@ -65,18 +72,23 @@ export function spiralDensityMap() {
       if (radius >= armMapRadius) continue;
       const angle = Math.atan2(z, x);
       const clouds = noise(x / 4800, 0, z / 4800, 653);
-      const lanes = noise(x / 1650, 0, z / 1650, 879);
-      const knots = .64 * noise(x / 980, 0, z / 980, 1249)
-        + .36 * noise(x / 360, 0, z / 360, 2903);
-      const [young, dust] = spiralDensity(radius, angle + (lanes - .5) * .12);
+      const bend = noise(x / 2200, 0, z / 2200, 879) - .5;
+      const [young, dust] = spiralDensity(radius, angle + bend * 570 / Math.max(3500, radius));
+      const wx = x + 620 * bend;
+      const wz = z + 620 * (noise(x / 1750, 0, z / 1750, 1777) - .5);
+      // Use differently oriented scales so knots don't inherit the noise grid.
+      const complexes = noise(wx / 1370, 0, wz / 1370, 1249);
+      const knots = noise((.8 * wx + .6 * wz) / 420, 0, (.8 * wz - .6 * wx) / 420, 2903);
+      const flecks = noise((.6 * wx - .8 * wz) / 270, 0, (.6 * wz + .8 * wx) / 270, 3413);
       // Interarm light fades before the spiral ends, leaving the arms to define the visible outline.
       const outerDistance = Math.max(0, radius - 29000) / 14600;
       const diffuse = Math.exp(-outerDistance * outerDistance);
       const outerArm = .7 * smoothFalloff(2.4 * young);
       const index = 4 * (row * armMapSize + column);
-      data[index] = Math.round(255 * young * (.60 + .40 * clouds));
-      data[index + 1] = Math.round(255 * dust * (.28 + .72 * lanes));
-      data[index + 2] = Math.round(255 * smoothFalloff((knots - .53) / .29) * Math.min(1, .07 * diffuse + young * 1.75));
+      data[index] = Math.round(255 * young * (.73 + .27 * clouds));
+      data[index + 1] = Math.round(255 * dust * (.52 + .30 * complexes + .18 * flecks));
+      const clusters = smoothFalloff((complexes - .37) / .46) * smoothFalloff((.76 * knots + .24 * flecks - .58) / .30);
+      data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
       data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
     }
   }

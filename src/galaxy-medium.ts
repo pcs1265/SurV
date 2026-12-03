@@ -80,12 +80,12 @@ export const galacticMedium = /* glsl */ `
     vec3 footprint = max(abs(segment), vec3(pixelWidth, 0.0, pixelWidth));
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
-    float clump = smoothstep(0.18, 0.82, 0.8 * cloud + 0.2 * fine);
-    float young = disk * (0.11 * arms.a + innerDisk * 0.56 + arms.r * 2.55 + tracer * 1.6)
-      * verticalDensity(point.y, halfSpan, 620.0) * (0.55 + clump * 1.45);
-    young += disk * arms.b * 7.6 * verticalDensity(point.y, halfSpan, 460.0);
-    float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + arms.g * 6.0 + tracer * 0.48)
-      * verticalDensity(point.y + 230.0 * (cloud - 0.5), halfSpan, 385.0) * (0.18 + 7.2 * clump * clump);
+    float clump = 0.68 * cloud + 0.32 * fine;
+    float young = disk * (0.11 * arms.a + innerDisk * 0.56 + arms.r * 2.65 + tracer * 1.35)
+      * verticalDensity(point.y, halfSpan, 620.0) * (0.94 + clump * 0.65);
+    young += disk * arms.b * 4.5 * verticalDensity(point.y, halfSpan, 460.0);
+    float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + arms.g * 5.0 + tracer * 0.48)
+      * verticalDensity(point.y + 140.0 * (cloud - 0.5), halfSpan, 385.0) * (0.62 + 1.83 * clump);
     return vec4(oldStars, young, dust);
   }
 
