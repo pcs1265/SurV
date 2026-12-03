@@ -12,7 +12,7 @@ const arms = [
 ];
 
 export const armMapSize = 768;
-export const armMapRadius = 63000;
+export const armMapRadius = 70000;
 
 function smoothFalloff(value: number) {
   const t = Math.max(0, Math.min(1, value));
@@ -69,11 +69,15 @@ export function spiralDensityMap() {
       const knots = .64 * noise(x / 980, 0, z / 980, 1249)
         + .36 * noise(x / 360, 0, z / 360, 2903);
       const [young, dust] = spiralDensity(radius, angle + (lanes - .5) * .12);
+      // Interarm light fades before the spiral ends, leaving the arms to define the visible outline.
+      const outerDistance = Math.max(0, radius - 29000) / 14600;
+      const diffuse = Math.exp(-outerDistance * outerDistance);
+      const outerArm = .7 * smoothFalloff(2.4 * young);
       const index = 4 * (row * armMapSize + column);
       data[index] = Math.round(255 * young * (.60 + .40 * clouds));
       data[index + 1] = Math.round(255 * dust * (.28 + .72 * lanes));
-      data[index + 2] = Math.round(255 * smoothFalloff((knots - .53) / .29) * Math.min(1, .07 + young * 1.75));
-      data[index + 3] = Math.round(255 * (.72 * clouds + .28 * lanes));
+      data[index + 2] = Math.round(255 * smoothFalloff((knots - .53) / .29) * Math.min(1, .07 * diffuse + young * 1.75));
+      data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
     }
   }
   return data;
