@@ -64,7 +64,6 @@ export const auroraShader = /* glsl */ `
     }
 
     float auroraLongitudeSamples(ViewRay ray, float front, float back) {
-      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
       vec2 a = (viewToMagnetic * (ray.closestPoint + front * ray.towardCamera)).xz;
       vec2 b = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
       // Longitude can change rapidly near the magnetic axis. Keep more
@@ -74,7 +73,6 @@ export const auroraShader = /* glsl */ `
     }
 
     bool mayCrossAurora(ViewRay ray, float front, float back, vec4 parameters, bool hydrogen) {
-      mat3 viewToMagnetic = bodyToMagnetic * viewToBody;
       vec2 start = (viewToMagnetic * (ray.closestPoint + back * ray.towardCamera)).xz;
       vec2 span = (viewToMagnetic * ray.towardCamera).xz * (front - back);
       float spanSquared = dot(span, span);

@@ -1,8 +1,8 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
+  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
-  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
+  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
@@ -132,10 +132,74 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   pointsGeometry.setAttribute('positionLow', new Float32BufferAttribute(positions.map(value => value - Math.fround(value)), 3));
   pointsGeometry.setAttribute('style', new Float32BufferAttribute(styles, 3));
   pointsGeometry.setAttribute('referenceIndex', new Float32BufferAttribute(referenceIndices, 1));
+  // A camera rotation does not change the optical path from an observer to a star.
+  // Bake at the same precision and shader stage as the live calculation, only
+  // after the observer has stayed at the same position for several draws.
+  const observerWidth = Math.min(1024, positions.length / 3, renderer.capabilities.maxTextureSize);
+  const observerHeight = Math.ceil(positions.length / 3 / observerWidth);
+  const observerSize = { value: new Vector2(observerWidth, observerHeight) };
+  const observerTarget = renderer.extensions.has('EXT_color_buffer_float')
+    && observerHeight <= renderer.capabilities.maxTextureSize
+    ? new WebGLRenderTarget(observerWidth, observerHeight, {
+      type: FloatType, depthBuffer: false, stencilBuffer: false,
+      minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
+    }) : undefined;
+  const observerTransmissionMap = { value: observerTarget?.texture ?? null as Texture | null };
+  const observerTransmissionReady = { value: false };
+  const observerScene = new Scene();
+  const observerMaterial = new ShaderMaterial({
+    uniforms: { ...medium, origin, originLow, observerSize },
+    depthTest: false, depthWrite: false, toneMapped: false,
+    vertexShader: /* glsl */ `
+      attribute vec3 style;
+      attribute vec3 positionLow;
+      uniform vec3 origin;
+      uniform vec3 originLow;
+      uniform vec2 observerSize;
+      varying vec3 cachedTransmission;
+      ${galacticMedium}
+
+      void main() {
+        bool isBackground = style.z < 0.5;
+        vec3 offset = isBackground ? position : (position - origin) + (positionLow - originLow);
+        float distance = length(offset);
+        vec3 direction = offset / max(distance, 0.000001);
+        cachedTransmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
+        int width = int(observerSize.x);
+        ivec2 cell = ivec2(gl_VertexID % width, gl_VertexID / width);
+        gl_Position = vec4(2.0 * (vec2(cell) + 0.5) / observerSize - 1.0, 0.0, 1.0);
+        gl_PointSize = 1.0;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 cachedTransmission;
+      void main() { gl_FragColor = vec4(cachedTransmission, 1.0); }
+    `,
+  });
+  const observerPoints = new Points(pointsGeometry, observerMaterial);
+  observerPoints.frustumCulled = false;
+  observerScene.add(observerPoints);
+  let observerPosition: Vec3 | undefined;
+  let stableObserverDraws = 0;
+
+  function bakeObserverTransmission() {
+    if (!observerTarget || observerTransmissionReady.value || stableObserverDraws < 3) return;
+    const previous = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace();
+    const level = renderer.getActiveMipmapLevel();
+    try {
+      renderer.setRenderTarget(observerTarget);
+      renderer.render(observerScene, referenceCamera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
+    observerTransmissionReady.value = true;
+  }
+
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
       ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference,
-      referenceMap, referenceSize,
+      referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize,
     },
     depthTest: false,
     depthWrite: false,
@@ -151,6 +215,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       attribute float referenceIndex;
       uniform sampler2D referenceMap;
       uniform vec2 referenceSize;
+      uniform highp sampler2D observerTransmissionMap;
+      uniform bool observerTransmissionReady;
+      uniform vec2 observerSize;
       uniform vec3 origin;
       uniform vec3 originLow;
       uniform mat3 galaxyToView;
@@ -185,7 +252,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
             2.0 * asin(clamp(direction.y, -1.0, 1.0)) / ${pi}, 0.0, 1.0);
         }
         // Background light travels through the full galactic volume along this ray.
-        transmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
+        if (observerTransmissionReady) {
+          int width = int(observerSize.x);
+          transmission = texelFetch(observerTransmissionMap, ivec2(gl_VertexID % width, gl_VertexID / width), 0).rgb;
+        } else {
+          transmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
+        }
         float size = style.x + 0.75;
         fluxScale = 1.0;
         pointStyle = style;
@@ -321,9 +393,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   }
 
   function placeObserver(x: number, y: number, z: number) {
+    if (observerPosition?.[0] === x && observerPosition[1] === y && observerPosition[2] === z) return;
+    observerPosition = [x, y, z];
+    stableObserverDraws = 0;
+    observerTransmissionReady.value = false;
     origin.value.set(Math.fround(x), Math.fround(y), Math.fround(z));
     originLow.value.set(x - origin.value.x, y - origin.value.y, z - origin.value.z);
-
   }
 
   return {
@@ -331,10 +406,16 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       return Promise.all([
         renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),
         renderer.compileAsync(referenceScene, referenceCamera),
+        ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
     draw(frame: GalaxyFrame, density: number, brightness = 1, overview = false) {
       bakeReferenceTransmission();
+      placeObserver(...frame.position);
+      if (observerTarget && !observerTransmissionReady.value) {
+        stableObserverDraws++;
+        bakeObserverTransmission();
+      }
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
       const sameView = last && last.density === density && last.brightness === brightness && last.overview === overview
@@ -355,7 +436,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         camera.up.set(...frame.up);
         camera.lookAt(target.set(...frame.forward).add(camera.position));
         camera.updateMatrixWorld();
-        placeObserver(...frame.position);
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
@@ -378,6 +458,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     dispose() {
       cachedView = undefined;
       referenceReady = false;
+      observerPosition = undefined;
+      stableObserverDraws = 0;
+      observerTransmissionReady.value = false;
+      observerTarget?.dispose();
+      observerMaterial.dispose();
       referenceTarget.dispose();
       referenceGeometry.dispose();
       referenceMaterial.dispose();

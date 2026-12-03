@@ -71,6 +71,7 @@ const optics = /* glsl */ `
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
     uniform mat3 bodyToMagnetic;
+    uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
     uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
@@ -160,6 +161,8 @@ const optics = /* glsl */ `
   struct ScatteringPhase {
     vec3 rayleigh[MAX_SOLAR_LIGHTS];
     vec3 mie[MAX_SOLAR_LIGHTS];
+    float sunBase[MAX_SOLAR_LIGHTS];
+    float sunSlope[MAX_SOLAR_LIGHTS];
   };
 
   ScatteringPhase scatteringPhase(ViewRay ray) {
@@ -168,7 +171,9 @@ const optics = /* glsl */ `
     vec3 g2 = aerosolAsymmetry * aerosolAsymmetry;
     ScatteringPhase phase;
     for (int source = 0; source < solarCount; source++) {
-      float cosine = dot(-sunDirection[source], ray.towardCamera);
+      phase.sunBase[source] = dot(ray.closestPoint, sunDirection[source]);
+      phase.sunSlope[source] = dot(ray.towardCamera, sunDirection[source]);
+      float cosine = -phase.sunSlope[source];
       phase.rayleigh[source] = 0.1875 * (1.0 + cosine * cosine) * molecularCoefficient;
       phase.mie[source] = 0.25 * (1.0 - g2) * aerosolScattering
         / pow(1.0 + g2 - 2.0 * aerosolAsymmetry * cosine, vec3(1.5));
@@ -206,13 +211,12 @@ const optics = /* glsl */ `
       float sampleFraction = clamp(.5 + .32 * densityBias / (2.0 + abs(densityBias))
         - .3 * thick / (1.0 + thick), .12, .88);
       float z = mix(start, end, sampleFraction);
-      vec3 point = ray.closestPoint + z * ray.towardCamera;
       float r2 = ray.radialSquared + z * z;
       float r = sqrt(r2);
       float visibilityRadius = max(1.0, r);
       float dip = sqrt(1.0 - 1.0 / max(1.0, r2));
       for (int source = 0; source < solarCount; source++) {
-        float alongSun = dot(point, sunDirection[source]);
+        float alongSun = phase.sunBase[source] + z * phase.sunSlope[source];
         float visible = sunVisibility(alongSun, visibilityRadius, dip, source);
         if (visible <= 0.0) continue;
         vec3 direct = sunTransmission(r2, r, alongSun) * visible * sunlight[source];
@@ -297,7 +301,7 @@ const optics = /* glsl */ `
     }
     float stepSize = (front - back) / viewSteps;
     #if ATMOSPHERE_LAYERS > 0
-      vec3 magneticStep = bodyToMagnetic * viewToBody * ray.towardCamera * stepSize;
+      vec3 magneticStep = viewToMagnetic * ray.towardCamera * stepSize;
     #endif
 
     bool hasAirglow = any(greaterThan(emission, vec3(0.0)));
@@ -359,7 +363,7 @@ const optics = /* glsl */ `
       float visibilityRadius = max(1.0, radius);
       float horizonDip = gasGiant ? 0.0 : sqrt(1.0 - 1.0 / max(1.0, radiusSquared));
       for (int source = 0; source < solarCount; source++) {
-        float alongSun = dot(point, sunDirection[source]);
+        float alongSun = phase.sunBase[source] + z * phase.sunSlope[source];
         float visibleSun = sunVisibility(alongSun, visibilityRadius, horizonDip, source);
         if (visibleSun <= 0.0) continue;
         illuminated = true;
@@ -569,6 +573,9 @@ export const surfaceShader = /* glsl */ `
         reflected += skyFresnel * visibility * sunlight[source] * sqrt(max(vec3(0.0), transmitted)) * skyRadiance;
       }
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
+      // The reflected sky was accumulated above; a fully blocked direct ray
+      // contributes no surface or liquid light regardless of its cloud column.
+      if (visibility <= 0.0) continue;
       #if ATMOSPHERE_LAYERS > 0
         transmitted *= exp(-cloudColumn(point, sunDirection[source]));
       #endif

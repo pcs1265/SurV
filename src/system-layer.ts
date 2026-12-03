@@ -102,6 +102,7 @@ function opticalUniforms() {
     layerColors: { value: [] as Vector3[] },
     upperColors: { value: [] as Vector3[] },
     bodyToMagnetic: { value: new Matrix3() },
+    viewToMagnetic: { value: new Matrix3() },
     hydrogenAuroras: { value: [] as boolean[] },
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
@@ -354,6 +355,7 @@ function createPlanetMesh(
       transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
       // Shader ray lengths are already expressed in planet radii.
       optics.viewToBody.value.setFromMatrix4(transform).multiplyScalar(group.scale.x);
+      optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
     },
     dispose() {
       weather?.dispose();
