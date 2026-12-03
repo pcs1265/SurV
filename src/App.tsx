@@ -280,7 +280,7 @@ export function App() {
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
-  const [gpuIssue, setGpuIssue] = useState<{ kind: 'unsupported' | 'recovering' | 'failed'; detail?: string }>();
+  const [gpuIssue, setGpuIssue] = useState<{ kind: 'unsupported' | 'recovering' | 'failed'; detail: string }>();
   const [rendererAttempt, setRendererAttempt] = useState(0);
   const recovering = gpuIssue?.kind === 'recovering';
   const unavailable = Boolean(gpuIssue) && !recovering;
@@ -346,9 +346,15 @@ export function App() {
             element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
           },
           onFrame: setPresentedScene,
-          onContextLost: status => {
+          onContextLost: ({ status, destination, buffer, textures, geometries }) => {
             setPresentedScene(null);
-            setGpuIssue({ kind: 'recovering', detail: status });
+            setGpuIssue({ kind: 'recovering', detail: [
+              'webglcontextlost',
+              `브라우저 메시지 — ${status || '제공되지 않음'}`,
+              `렌더링 대상 — ${destination === 'galaxy' ? '은하 지도' : destination ?? '미지정'}`,
+              `렌더링 해상도 — ${buffer.join(' × ')} px`,
+              `텍스처 ${textures}개 · 지오메트리 ${geometries}개`,
+            ].join('\n') });
           },
           onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
           onError: handleRendererError,

@@ -1,7 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { AppErrorBoundary } from './AppErrorBoundary';
-import '../style.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing application root');

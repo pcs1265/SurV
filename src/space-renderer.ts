@@ -13,6 +13,14 @@ import { createSystemLayer } from './system-layer';
 const scaleFlightDuration = 1800;
 
 export type SpaceDestination = 'galaxy' | StarSystem | null;
+
+type ContextLossDiagnostics = {
+  status: string;
+  destination?: string;
+  buffer: [number, number];
+  textures: number;
+  geometries: number;
+};
 const galaxyOverviewBrightness = 1.5;
 const frameCheckInterval = 120;
 
@@ -29,7 +37,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onFlight: (flying: boolean) => void;
   onFlightMarker: (marker?: FlightMarker) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
-  onContextLost: (status: string) => void;
+  onContextLost: (diagnostics: ContextLossDiagnostics) => void;
   onContextRestored: () => void;
   onError: (error: unknown) => void;
 }) {
@@ -294,13 +302,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const { statusMessage } = event as WebGLContextEvent;
     contextLost = true;
     contextRevision++;
-    console.warn('WebGL context lost', {
+    const diagnostics: ContextLossDiagnostics = {
       status: statusMessage,
       destination: typeof destination === 'string' ? destination : destination?.id,
       buffer: [canvas.width, canvas.height],
       textures: renderer.info.memory.textures,
       geometries: renderer.info.memory.geometries,
-    });
+    };
+    console.warn('WebGL context lost', diagnostics);
     reduceResourceUse();
     // Dispose while the context is lost so Three.js detaches the disposal listeners
     // that hold its old WebGL handles. The CPU data can be uploaded after restoration.
@@ -312,7 +321,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     progress = undefined;
     previousTime = undefined;
     setFlying(false);
-    events.onContextLost(statusMessage);
+    events.onContextLost(diagnostics);
   }, { signal });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
