@@ -1,5 +1,5 @@
 import { terrainRelief } from './terrain';
-import { solarOptics } from './solar-transmission';
+import { opaqueDeckRadius, solarOptics } from './solar-transmission';
 import { auroraCurtainCount, auroraWidth } from './atmosphere-simulation';
 import { auroraBandOffsets, auroraBandScales, auroraBandStrengths, auroraBands, auroraLatitudeRange, nitrogenColor } from './aurora-profile';
 
@@ -15,19 +15,36 @@ export const vertexShader = /* glsl */ `
   }
 `;
 
-const optics = /* glsl */ `
-  ${solarOptics}
+const planetViewRay = /* glsl */ `
   varying vec3 viewPoint;
   uniform vec3 centerInView;
+  uniform float bodyRadius;
+  uniform bool perspective;
+
+  struct ViewRay {
+    vec3 towardCamera;
+    vec3 closestPoint;
+    float radialSquared;
+  };
+
+  ViewRay viewRay() {
+    vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
+    vec3 point = (viewPoint - centerInView) / bodyRadius;
+    vec3 closestPoint = point - dot(point, towardCamera) * towardCamera;
+    return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
+  }
+`;
+
+const optics = /* glsl */ `
+  ${solarOptics}
+  ${planetViewRay}
   const int MAX_SOLAR_LIGHTS = 2;
   uniform int solarCount;
   uniform vec3 sunDirection[MAX_SOLAR_LIGHTS];
   uniform vec3 sunlight[MAX_SOLAR_LIGHTS];
   uniform float solarAngularRadius[MAX_SOLAR_LIGHTS];
-  uniform float bodyRadius;
   uniform float exposure;
   uniform float radianceScale;
-  uniform bool perspective;
   uniform vec3 aerosolScattering;
   uniform vec3 aerosolAsymmetry;
   uniform vec3 emission;
@@ -65,19 +82,6 @@ const optics = /* glsl */ `
     uv.x += drift + 0.034 * latitudeWarp;
     uv.y += 0.012 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
     return uv;
-  }
-
-  struct ViewRay {
-    vec3 towardCamera;
-    vec3 closestPoint;
-    float radialSquared;
-  };
-
-  ViewRay viewRay() {
-    vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
-    vec3 point = (viewPoint - centerInView) / bodyRadius;
-    vec3 closestPoint = point - dot(point, towardCamera) * towardCamera;
-    return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
   uniform float sampleQuality;
@@ -425,37 +429,34 @@ export const surfaceShader = /* glsl */ `
   }
 `;
 
-export const atmosphereShader = /* glsl */ `
-  ${optics}
-  #ifdef OPAQUE_GAS_DECK
-    uniform mat4 projectionMatrix;
-  #endif
+export const gasDeckShader = /* glsl */ `
+  ${planetViewRay}
 
   void main() {
     ViewRay ray = viewRay();
+    if (ray.radialSquared >= ${opaqueDeckRadius} * ${opaqueDeckRadius}) discard;
+    gl_FragColor = vec4(0.0);
+  }
+`;
+
+export const atmosphereShader = /* glsl */ `
+  ${optics}
+
+  void main() {
+    ViewRay ray = viewRay();
+    float radial = sqrt(ray.radialSquared);
+    float edge = max(fwidth(radial), 0.0001);
+    if (!gasGiant && radial < 1.0 - 0.75 * edge) discard;
+
     float deckIntersection = opaqueDeckRadius * opaqueDeckRadius - ray.radialSquared;
-
-    #ifdef OPAQUE_GAS_DECK
-      if (deckIntersection <= 0.0) discard;
-      float back = sqrt(deckIntersection);
-      vec3 deckPoint = centerInView + bodyRadius * (ray.closestPoint + back * ray.towardCamera);
-      vec4 clip = projectionMatrix * vec4(deckPoint, 1.0);
-      // The outer shell covers the silhouette; occlusion uses the actual deck depth.
-      gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
-      AtmosphereSample atmosphere = traceAtmosphere(ray, back);
-      gl_FragColor = vec4(atmosphere.light * exposure * radianceScale, 0.0);
-    #else
-      float radial = sqrt(ray.radialSquared);
-      float edge = max(fwidth(radial), 0.0001);
-      if (gasGiant ? deckIntersection > 0.0 : radial < 1.0 - 0.75 * edge) discard;
-
-      float back = -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
-      AtmosphereSample atmosphere = traceAtmosphere(ray, back);
-      vec3 color = atmosphere.light * exposure * radianceScale;
-      float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
-      float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);
-      // Add scattered light while attenuating the background only by optical extinction.
-      gl_FragColor = vec4(color * coverage, extinctionAlpha * coverage);
-    #endif
+    float back = gasGiant && deckIntersection > 0.0
+      ? sqrt(deckIntersection)
+      : -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
+    AtmosphereSample atmosphere = traceAtmosphere(ray, back);
+    vec3 color = atmosphere.light * exposure * radianceScale;
+    float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
+    float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);
+    // Add scattered light while attenuating the background only by optical extinction.
+    gl_FragColor = vec4(color * coverage, extinctionAlpha * coverage);
   }
 `;
