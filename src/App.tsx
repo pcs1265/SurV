@@ -9,6 +9,7 @@ import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
 import { gases } from './atmosphere';
+import { condensateClouds } from './cloud-climate';
 import { luminosityOf, orbitalPeriodHours } from './stellar-system';
 import { planetHostMass } from './system-simulation';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
@@ -33,6 +34,8 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   const { gravityEarth, density, equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
   const { atmosphere, orbit, spin } = planet;
   const isGasGiant = planet.appearance.terrain === 'gas';
+  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain)
+    .sort((a, b) => a.altitude - b.altitude);
   const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';
   return (
     <div className="detail-grid">
@@ -71,6 +74,28 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
             return [`${name} · ${formula}`, `${number.format(percent)}%`];
           }),
         ]} />
+      </section>
+      <section className="detail-panel">
+        <h2>구름층</h2>
+        {clouds.length > 0 ? <>
+          <p className="cloud-layer-reference">{isGasGiant ? '기준 구름층 위 고도' : '지표 기준 고도'}</p>
+          <dl className="metrics cloud-layers">
+            {clouds.map(({ condensate, phase, color, altitude }) => {
+              const { name, formula } = condensate === 'water' ? { name: '물', formula: 'H₂O' } : gases[condensate];
+              const state = phase === 'ice' ? '얼음' : phase === 'mixed' ? '방울·얼음' : '방울';
+              const height = number.format(Math.round(altitude * planet.radiusKm));
+              return (
+                <div key={condensate}>
+                  <dt>
+                    <span className="cloud-layer-color" aria-hidden="true" style={{ backgroundColor: `color(srgb-linear ${color.join(' ')})` }} />
+                    {name} · {formula}
+                  </dt>
+                  <dd>{state}<span>{height} km</span></dd>
+                </div>
+              );
+            })}
+          </dl>
+        </> : <p className="cloud-layer-reference">{isGasGiant ? '기준 구름층만 있음' : '형성된 구름 없음'}</p>}
       </section>
       <section className="detail-panel">
         <h2>확인된 자원</h2>

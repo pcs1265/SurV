@@ -1,17 +1,22 @@
 import type { PlanetAtmosphere } from './atmosphere';
-import type { AtmosphereLayer, Terrain, Vec3 } from './space-scene';
-
-type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }>;
+import type { AtmosphereLayer, Terrain } from './space-scene';
 
 // Triple points and approximate molar latent heats (kJ/mol), from NIST Chemistry WebBook.
+// Linear RGB tints help distinguish the condensates in the rendered atmosphere.
 const condensables = [
-  { gas: 'water', kelvin: 273.16, bar: .0061166, solidHeat: 51.1, liquidHeat: 44.9, critical: 647.1 },
-  { gas: 'ammonia', kelvin: 194.95, bar: .06060, solidHeat: 31.2, liquidHeat: 23.5, critical: 405.4 },
-  { gas: 'methane', kelvin: 90.69, bar: .1169, solidHeat: 9.7, liquidHeat: 8.5, critical: 190.6 },
-  { gas: 'carbonDioxide', kelvin: 216.59, bar: 5.185, solidHeat: 26.1, liquidHeat: 16.7, critical: 304.13 },
+  { gas: 'water', kelvin: 273.16, bar: .0061166, solidHeat: 51.1, liquidHeat: 44.9, critical: 647.1, color: [.94, .96, 1] },
+  { gas: 'ammonia', kelvin: 194.95, bar: .06060, solidHeat: 31.2, liquidHeat: 23.5, critical: 405.4, color: [.98, .88, .75] },
+  { gas: 'methane', kelvin: 90.69, bar: .1169, solidHeat: 9.7, liquidHeat: 8.5, critical: 190.6, color: [.69, .86, .96] },
+  { gas: 'carbonDioxide', kelvin: 216.59, bar: 5.185, solidHeat: 26.1, liquidHeat: 16.7, critical: 304.13, color: [.91, .83, .98] },
 ] as const;
 
-function saturationPressure(species: typeof condensables[number], kelvin: number) {
+type Condensable = typeof condensables[number];
+type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }> & {
+  condensate: Condensable['gas'];
+  phase: 'droplets' | 'ice' | 'mixed';
+};
+
+function saturationPressure(species: Condensable, kelvin: number) {
   if (kelvin >= species.critical) return Infinity;
   const heat = kelvin < species.kelvin ? species.solidHeat : species.liquidHeat;
   return species.bar * Math.exp(heat / .008314 * (1 / species.kelvin - 1 / kelvin));
@@ -58,10 +63,12 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     if (thickness <= 0) continue;
     // Optical coefficients are illustrative. Partial pressure only scales the available condensate.
     const strength = Math.min(1, Math.log1p(peakCondensateBar * 5000) / 4);
-    const color: Vec3 = hydrogenRich ? [.87, .84, .91]
-      : species.gas === 'water' ? [.79, .87, .95] : [.86, .91, .96];
+    const baseTemperature = profile(altitude / optics.molecularScaleHeight).temperature;
+    const topTemperature = profile((altitude + thickness) / optics.molecularScaleHeight).temperature;
+    const phase = baseTemperature < species.kelvin ? 'ice' : topTemperature < species.kelvin ? 'mixed' : 'droplets';
     layers.push({
-      kind: 'cloud', circulation, altitude, thickness, color,
+      kind: 'cloud', circulation, altitude, thickness, color: species.color,
+      condensate: species.gas, phase,
       coverage: hydrogenRich ? .47 + .35 * strength : .22 + .36 * strength,
       opacity: hydrogenRich ? .15 + .26 * strength : .12 + .66 * strength,
     });
