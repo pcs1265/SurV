@@ -99,7 +99,12 @@ export const galacticMedium = /* glsl */ `
   }
 
   // R is the stellar disk, G is the bulge, B is young populations, A is dust.
-  vec4 galaxyDensity(vec3 point, vec3 segment, float planarHalfSpan, float pixelWidth, float dustContrast) {
+  vec4 galaxyDensity(vec3 point, vec3 segment, float planarHalfSpan, float pixelWidth, float dustContrast, bool dustOnly) {
+    float altitude = abs(point.y);
+    float halfSpan = 0.5 * abs(segment.y);
+    // Star extinction needs only dust, not stellar emission. Apply the same
+    // existing altitude cutoff before any texture fetch or emission work.
+    if (dustOnly && altitude - halfSpan > 11000.0) return vec4(0.0);
     float radius = length(point.xz);
     if (radius >= 0.5 / inverseArmSpan) return vec4(0.0);
     // Average the density over the part of the spiral a pixel and a ray step cover.
@@ -107,11 +112,12 @@ export const galacticMedium = /* glsl */ `
     float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
     float disk = exp(-radius / 28600.0);
-    float altitude = abs(point.y);
-    float halfSpan = 0.5 * abs(segment.y);
-    vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
-    vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
-    vec2 oldStars = vec2(disk * arms.a * verticalDensity(point.y, halfSpan, 1850.0), exp(-0.5 * dot(bulge, bulge)));
+    vec2 oldStars = vec2(0.0);
+    if (!dustOnly) {
+      vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
+      vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
+      oldStars = vec2(disk * arms.a * verticalDensity(point.y, halfSpan, 1850.0), exp(-0.5 * dot(bulge, bulge)));
+    }
     // These thin components are negligible several scale heights above the disk.
     if (altitude - halfSpan > 11000.0) return vec4(oldStars, 0.0, 0.0);
     float innerDisk = 1.0 - smoothstep(1100.0, 7300.0, radius);
@@ -126,9 +132,12 @@ export const galacticMedium = /* glsl */ `
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
     float clump = 0.68 * cloud + 0.32 * fine;
-    float young = disk * (0.11 * arms.a + innerDisk * 0.56 + arms.r * 2.65 + tracer * 1.08)
-      * verticalDensity(point.y, halfSpan, 620.0) * (0.94 + clump * 0.65);
-    young += disk * arms.b * 2.9 * verticalDensity(point.y, halfSpan, 460.0);
+    float young = 0.0;
+    if (!dustOnly) {
+      young = disk * (0.11 * arms.a + innerDisk * 0.56 + arms.r * 2.65 + tracer * 1.08)
+        * verticalDensity(point.y, halfSpan, 620.0) * (0.94 + clump * 0.65);
+      young += disk * arms.b * 2.9 * verticalDensity(point.y, halfSpan, 460.0);
+    }
     float lane = arms.g * (1.0 + dustContrast);
     float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + lane * 3.4 + tracer * 0.48)
       * verticalDensity(point.y + 140.0 * (cloud - 0.5), halfSpan, 385.0) * (0.62 + 1.83 * clump);
@@ -179,7 +188,7 @@ export const galacticMedium = /* glsl */ `
         float end = sampleDistance(observer.y, span, altitudes, sampling, float(i + 1) / float(steps));
         float segment = end - start;
         vec3 point = observer + ray * (0.5 * (start + end));
-        dust += galaxyDensity(point, ray * segment, abs(segment) * sampling.planarHalfScale, 0.0, 0.0).a * segment;
+        dust += galaxyDensity(point, ray * segment, abs(segment) * sampling.planarHalfScale, 0.0, 0.0, true).a * segment;
         start = end;
       }
     }
@@ -230,7 +239,7 @@ export const galacticMedium = /* glsl */ `
         start = end;
         if (stepLength <= 0.0) continue;
         vec3 point = observer + ray * midpoint;
-        vec4 density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, dustContrast);
+        vec4 density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, dustContrast, false);
         vec3 opticalDepth = dustExtinction * (density.a * stepLength * inverseReferenceLength);
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));

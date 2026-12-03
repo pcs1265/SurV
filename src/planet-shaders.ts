@@ -238,7 +238,7 @@ const optics = /* glsl */ `
     }
   }
 
-  bool canTraceClear(ViewRay ray, float front, float back, float steps) {
+  bool canTraceClear(ViewRay ray, ScatteringPhase phase, float front, float back, float steps) {
     if (!viewColumnReady || gasGiant) return false;
     if (ray.radialSquared < 1.0 && (back < 0.0 || back * back + ray.radialSquared < .9999)) return false;
     // A complete grazing ray needs two half-rays. Short intervals already
@@ -247,13 +247,17 @@ const optics = /* glsl */ `
     if (steps < (crossesTangent ? 8.0 : 5.0)) return false;
     // Near the day/night boundary a coarse illumination sample may miss
     // the narrow penumbra. Keep the original integrator for that interval.
+    float middle = 0.5 * (front + back);
+    float frontDip = sqrt(max(0.0, ray.radialSquared + front * front - 1.0));
+    float backDip = sqrt(max(0.0, ray.radialSquared + back * back - 1.0));
+    float middleDip = sqrt(max(0.0, ray.radialSquared + middle * middle - 1.0));
+    vec2 solarFront = phase.sunBase + front * phase.sunSlope;
+    vec2 solarBack = phase.sunBase + back * phase.sunSlope;
+    vec2 solarMiddle = phase.sunBase + middle * phase.sunSlope;
     for (int source = 0; source < solarCount; source++) {
-      vec3 a = ray.closestPoint + front * ray.towardCamera;
-      vec3 b = ray.closestPoint + back * ray.towardCamera;
-      vec3 m = 0.5 * (a + b);
-      float ea = dot(a, sunDirection[source]) + sqrt(max(0.0, dot(a, a) - 1.0));
-      float eb = dot(b, sunDirection[source]) + sqrt(max(0.0, dot(b, b) - 1.0));
-      float em = dot(m, sunDirection[source]) + sqrt(max(0.0, dot(m, m) - 1.0));
+      float ea = solarFront[source] + frontDip;
+      float eb = solarBack[source] + backDip;
+      float em = solarMiddle[source] + middleDip;
       float margin = 2.0 * atmosphereRadius * solarAngularRadius[source] + .02;
       if (min(ea, min(eb, em)) < margin && max(ea, max(eb, em)) > -margin) return false;
     }
@@ -292,9 +296,9 @@ const optics = /* glsl */ `
     #endif
     viewSteps = max(1.0, ceil(viewSteps * sampleQuality));
     #if ATMOSPHERE_LAYERS > 0
-      if (!inLayer && canTraceClear(ray, front, back, viewSteps)) {
+      if (!inLayer && canTraceClear(ray, phase, front, back, viewSteps)) {
     #else
-      if (canTraceClear(ray, front, back, viewSteps)) {
+      if (canTraceClear(ray, phase, front, back, viewSteps)) {
     #endif
       if (front > 0.0 && back < 0.0) {
         traceClearHalf(ray, phase, front, 0.0, result);
@@ -361,7 +365,11 @@ const optics = /* glsl */ `
           }
         }
       #endif
-      vec3 clearHalfTransmission = exp(-(gasExtinction + deckDepth) * 0.5);
+      // Separate gas and deck attenuation once, then reuse the factors for
+      // deck radiance, cloud radiance and the final ray transmittance.
+      vec3 gasHalfTransmission = exp(-gasExtinction * 0.5);
+      float deckHalfTransmission = gasGiant ? exp(-0.5 * deckDepth) : 1.0;
+      vec3 clearHalfTransmission = gasHalfTransmission * deckHalfTransmission;
       float cloudHalfTransmission = cloudDepth > 0.0 ? exp(-0.5 * cloudDepth) : 1.0;
       vec3 halfTransmission = clearHalfTransmission * cloudHalfTransmission;
       vec3 transmission = result.transmission * halfTransmission;
@@ -384,8 +392,8 @@ const optics = /* glsl */ `
       if (illuminated && deckDepth > 0.0002) {
         vec2 uv = cloudUv(normalize(bodyClosest + z * bodySlope), atmosphereMotion.x, atmosphereMotion.y);
         vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
-        float coverage = 1.0 - exp(-deckDepth);
-        result.light += result.transmission * exp(-gasExtinction * 0.5) * coverage * color * (0.012 + deckIllumination);
+        float coverage = 1.0 - deckHalfTransmission * deckHalfTransmission;
+        result.light += result.transmission * gasHalfTransmission * coverage * color * (0.012 + deckIllumination);
       }
       if (cloudDepth > 0.0001) {
         float cloudCoverage = 1.0 - cloudHalfTransmission * cloudHalfTransmission;

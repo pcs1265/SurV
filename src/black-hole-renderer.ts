@@ -154,11 +154,28 @@ export function createBlackHoleRenderer(
         float stepSize = mix(0.024, 0.071, ringDistance);
         float outerU = 1.0 / diskOuterRadius;
         const float innerU = 1.0 / innerRadius;
-        if (canLookupOrbit(impact, criticalImpact, u, radialSpeed, diskOuterRadius)) {
-          float column = orbitColumn(impact, criticalImpact);
-          float observerAngle = orbitObserverAngle(impact, u);
-          float exitAngle = orbitSample(column, 0.0).z - observerAngle;
-          float maxAngle = min(328.0 * stepSize, (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle);
+        bool useOrbit = false;
+        float column = 0.0, observerAngle = 0.0, tableExit = -1.0;
+        float orbitDirection = radialSpeed > 0.0 ? -1.0 : 1.0;
+        if (hasOrbitColumn(impact, criticalImpact)) {
+          column = orbitColumn(impact, criticalImpact);
+          tableExit = orbitSample(column, 0.0).z;
+          if (radialSpeed < 0.0 && u <= outerU && impact * u <= 0.88) {
+            // Retain the cheap quadrature for distant incoming observers.
+            observerAngle = orbitObserverAngle(impact, u);
+            useOrbit = true;
+          } else if (abs(velocity) >= 0.005 && u < 0.85
+            && abs(impact - criticalImpact) >= 2.0 * orbitCriticalGap
+            && (impact < criticalImpact || u < 2.0 / 3.0)) {
+            // Supercritical inner trajectories are disconnected from infinity;
+            // keep them, the near-horizon and near-critical rays on direct RKN.
+            useOrbit = locateOrbitObserver(column, u, velocity, tableExit, observerAngle);
+          }
+        }
+        if (useOrbit) {
+          float exitAngle = orbitDirection < 0.0 ? observerAngle : (tableExit < 0.0 ? -1.0 : tableExit - observerAngle);
+          float tableSpan = orbitDirection < 0.0 ? observerAngle : (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle;
+          float maxAngle = min(328.0 * stepSize, tableSpan);
           if (exitAngle >= 0.0 && exitAngle <= maxAngle) {
             background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
             maxAngle = exitAngle;
@@ -167,13 +184,13 @@ export function createBlackHoleRenderer(
           // locations instead of marching every intermediate angular step.
           for (int hitIndex = 0; hitIndex < 5; hitIndex++) {
             if (crossing >= maxAngle) break;
-            vec2 state = orbitSample(column, observerAngle + crossing).xy;
+            vec2 state = orbitSample(column, observerAngle + orbitDirection * crossing).xy;
             float diskU = state.x;
             if (diskU > outerU && diskU < innerU) {
               float c = cos(crossing), s = sin(crossing);
               vec3 hit = radial * c + tangent * s;
               vec3 along = -radial * s + tangent * c;
-              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * state.y);
+              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * (state.y * orbitDirection));
               vec4 disk = diskColor(hit, 1.0 / diskU, direction);
               emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
               if (emission.a >= 0.999) break;
@@ -183,8 +200,8 @@ export function createBlackHoleRenderer(
           gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
           return;
         }
-        // Preserve the original integrator near the photon ring, inside the
-        // emitting disk, on outward rays and near tangential observers.
+        // Preserve the original integrator for critical, disconnected,
+        // near-horizon and poorly resolved tangential trajectories.
         float stepSquared = stepSize * stepSize;
         for (int step = 0; step < 328; step++) {
           // Fourth-order Runge–Kutta–Nyström keeps the turning point continuous.

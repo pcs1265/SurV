@@ -118,9 +118,36 @@ export const blackHoleOrbitLookup = /* glsl */ `
       + 0.32607258 * (orbitAngleIntegrand(x * 0.33000948, impact) + orbitAngleIntegrand(x * 0.66999052, impact)));
   }
 
-  bool canLookupOrbit(float impact, float critical, float u, float radialSpeed, float diskOuterRadius) {
-    return orbitTableReady && radialSpeed < 0.0 && u <= 1.0 / diskOuterRadius
-      && impact >= orbitMinImpact && impact <= orbitMaxImpact
-      && abs(impact - critical) >= orbitCriticalGap && impact * u <= 0.88;
+  // An orbit from infinity also describes its time reverse. Locate the
+  // observer on the monotonic incoming half of the tabulated trajectory.
+  // The outward ray then traverses that same half in the opposite direction.
+  bool locateOrbitObserver(float column, float u, float velocity, float tableExit, out float observerAngle) {
+    float lo = 0.0;
+    float hi = tableExit >= 0.0 ? 0.5 * tableExit : (orbitTableSize.y - 1.0) * orbitAngleStep;
+    float lowerU = 0.0;
+    float upperU = orbitSample(column, hi).x;
+    if (upperU < u) return false;
+    for (int i = 0; i < 10; i++) {
+      float mid = 0.5 * (lo + hi);
+      float midU = orbitSample(column, mid).x;
+      if (midU < u) {
+        lo = mid;
+        lowerU = midU;
+      } else {
+        hi = mid;
+        upperU = midU;
+      }
+    }
+    observerAngle = mix(lo, hi, clamp((u - lowerU) / max(1e-8, upperU - lowerU), 0.0, 1.0));
+    vec2 state = orbitSample(column, observerAngle).xy;
+    // Reject ill-conditioned turning points and interpolation errors. The
+    // original RKN solver remains the reference for these rays.
+    return abs(state.x - u) <= 0.0002
+      && abs(state.y - abs(velocity)) <= max(0.00025, abs(velocity) * 0.005);
+  }
+
+  bool hasOrbitColumn(float impact, float critical) {
+    return orbitTableReady && impact >= orbitMinImpact && impact <= orbitMaxImpact
+      && abs(impact - critical) >= orbitCriticalGap;
   }
 `;
