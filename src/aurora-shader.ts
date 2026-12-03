@@ -94,8 +94,9 @@ export const auroraShader = /* glsl */ `
       float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
       float footCos = sqrt(parameters.x / radius * horizontal);
       float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
+      float radialStep = dot(magnetic, magneticStep);
       float latitudeStep = degrees(footCos / sqrt(max(1e-6, 1.0 - footCos * footCos))) *
-        (1.5 * dot(magnetic, magneticStep) - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
+        (1.5 * radialStep - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
       if (abs(latitudeOffset) > (hydrogen ? ${giant.cutoff.toFixed(1)} : ${earth.cutoff.toFixed(1)}) + 0.5 * abs(latitudeStep)) return vec3(0.0);
       float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
       float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
@@ -104,13 +105,14 @@ export const auroraShader = /* glsl */ `
       float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
       vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
       float height = (radius - parameters.x) / parameters.w;
-      vec2 altitude = vec2(height, dot(magnetic, magneticStep) / parameters.w);
+      vec2 altitude = vec2(height, radialStep / parameters.w);
       vec3 offsets = hydrogen ? vec3(${glsl3(giant.offsets)}) : vec3(${glsl3(earth.offsets)});
       vec3 strengths = hydrogen ? vec3(${giant.strengths.map(x => x.toFixed(2)).join(', ')}) : vec3(${earth.strengths.map(x => x.toFixed(2)).join(', ')});
       float diffuseWidth = hydrogen ? ${giant.diffuseWidth.toFixed(2)} : ${earth.diffuseWidth.toFixed(2)};
       float diffuseStrength = hydrogen ? ${giant.diffuseStrength.toFixed(2)} : ${earth.diffuseStrength.toFixed(2)};
       vec3 column = vec3(0.0);
       float capActivity = 0.0;
+      vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
       for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
         vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
         vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
@@ -124,7 +126,6 @@ export const auroraShader = /* glsl */ `
         float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
         // Use a symmetric secant of the moving curtain, rather than a
         // one-sided derivative, over the wider integration segment.
-        vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
         float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
         float nextCenter = textureLod(weatherMap, sampleUv + shift, 0.0).r;
         float arcStep = latitudeStep - (nextCenter - previousCenter) * ${(2 * auroraLatitudeRange).toFixed(1)};

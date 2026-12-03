@@ -3,6 +3,7 @@ import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
+import { atmosphereDensityLookup } from './atmosphere-density';
 import { opaqueDeckRadius, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { auroraMorphologies } from './aurora-profile';
@@ -41,6 +42,7 @@ const planetViewRay = /* glsl */ `
 
 const optics = /* glsl */ `
   ${solarOptics}
+  ${atmosphereDensityLookup}
   ${planetViewRay}
   const int MAX_SOLAR_LIGHTS = 2;
   uniform int solarCount;
@@ -120,12 +122,17 @@ const optics = /* glsl */ `
 
     ${cloudNoiseLookup}
 
-    vec2 cloudWeather(vec3 direction, int layer) {
+    vec2 cloudWeather(vec3 direction, int layer, float sampleHeight) {
       vec2 uv = terrainUv(direction);
       uv.x += 0.5 / weatherGrid.x;
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
       // The atlas has no mipmaps and is sampled inside divergent ray loops.
       vec2 weather = textureLod(weatherMap, uv, 0.0).rg;
+      // The detail perturbation of weather.g is bounded by +/- 0.11.
+      // If even its highest possible cloud top is below this sample, the
+      // original vertical profile is exactly zero. Avoid all noise reads.
+      float maximumTop = mix(0.35, 1.0, min(1.0, weather.g + (cloudDetail ? 0.11 : 0.0)));
+      if (sampleHeight >= maximumTop) return vec2(0.0);
       if (cloudDetail && weather.r > 0.0) {
         vec3 parcel = direction;
         parcel.xz = mat2(cloudRotation.x, cloudRotation.y, -cloudRotation.y, cloudRotation.x) * parcel.xz;
@@ -152,7 +159,7 @@ const optics = /* glsl */ `
         float radius = parameters.x + parameters.w * 0.45;
         float depth = -towardSun + sqrt(max(0.0, radius * radius - groundSquared + towardSun * towardSun));
         vec3 normal = normalize(ground + depth * directionToSun);
-        float coverage = cloudWeather(normalize(viewToBody * normal), layer).r;
+        float coverage = cloudWeather(normalize(viewToBody * normal), layer, -1.0).r;
         column += -log(max(0.025, 1.0 - coverage * parameters.z)) / max(0.2, dot(normal, directionToSun));
       }
       return column;
@@ -323,9 +330,10 @@ const optics = /* glsl */ `
       float z = front - (float(index) + 0.5) * stepSize;
       float radiusSquared = ray.radialSquared + z * z;
       float radius = sqrt(radiusSquared);
-      vec3 segment = densities(radius) * stepSize;
+      vec4 density = sampleAtmosphereDensity(radius) * stepSize;
+      vec3 segment = density.rgb;
       vec3 gasExtinction = extinction(segment);
-      float deckDepth = gasGiant ? deckDensity(radius) * stepSize : 0.0;
+      float deckDepth = gasGiant ? density.a : 0.0;
       float cloudDepth = 0.0;
       vec3 cloudLight[MAX_SOLAR_LIGHTS];
       for (int source = 0; source < MAX_SOLAR_LIGHTS; source++) cloudLight[source] = vec3(0.0);
@@ -347,9 +355,9 @@ const optics = /* glsl */ `
               auroraLight += auroraEmission(direction, radius, magneticStep, layer) * (stepSize * visibility);
               continue;
             }
-            vec2 weather = cloudWeather(direction, layer);
-            if (weather.r <= 0.0) continue;
             float height = (radius - parameters.x) / parameters.w;
+            vec2 weather = cloudWeather(direction, layer, height);
+            if (weather.r <= 0.0) continue;
             // Denser columns rise higher, while the cloud base remains above the ground.
             float top = mix(0.35, 1.0, weather.g);
             float profile = smoothstep(0.0, 0.22, height) * (1.0 - smoothstep(top - 0.24, top, height));

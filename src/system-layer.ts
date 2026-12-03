@@ -12,6 +12,7 @@ import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createCloudNoiseTable } from './cloud-noise';
+import { createAtmosphereDensityTexture } from './atmosphere-density';
 import { createAuroraIntegralTable } from './aurora-integral';
 import { createTerrainHorizonBaker } from './terrain-horizon';
 import { createAtmosphereColumnBaker } from './atmosphere-column';
@@ -111,6 +112,7 @@ function opticalUniforms() {
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
     viewColumnMap: { value: null as Texture | null },
+    atmosphereDensityMap: { value: null as DataTexture | null },
     viewColumnReady: { value: false },
     terrain: { value: null as DataTexture | null },
     surfaceTerrain: { value: null as CubeTexture | null },
@@ -175,6 +177,7 @@ function createPlanetMesh(
   let weather: ReturnType<ReturnType<typeof createAtmosphereUpdates>['create']> | undefined;
   let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
   let solarTableReady = false;
+  let densityKey = '';
   let viewColumn: ReturnType<typeof columnBaker.create> | undefined;
   let horizon: ReturnType<typeof horizonBaker.create> | undefined;
 
@@ -190,6 +193,9 @@ function createPlanetMesh(
     optics.weatherMap.value?.dispose();
     solarTable?.dispose();
     solarTableReady = false;
+    optics.atmosphereDensityMap.value?.dispose();
+    optics.atmosphereDensityMap.value = null;
+    densityKey = '';
     viewColumn?.dispose();
     viewColumn = undefined;
     optics.viewColumnMap.value = null;
@@ -273,6 +279,13 @@ function createPlanetMesh(
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
+      const nextDensityKey = JSON.stringify([optics.atmosphereRadius.value, optics.scaleHeights.value.toArray(), gasGiant]);
+      if (nextDensityKey !== densityKey) {
+        optics.atmosphereDensityMap.value?.dispose();
+        optics.atmosphereDensityMap.value = optics.atmosphereRadius.value > 1
+          ? createAtmosphereDensityTexture(optics.scaleHeights.value, optics.atmosphereRadius.value, gasGiant) : null;
+        densityKey = nextDensityKey;
+      }
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       for (const material of [surfaceMaterial, atmosphereMaterial]) {
