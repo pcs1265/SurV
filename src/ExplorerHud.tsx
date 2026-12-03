@@ -104,7 +104,6 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <div className="scene-heading">
         <h1 id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p>{subtitle}</p>
-        <p className="scene-build-label" title={buildInfo.revision ?? 'Git 정보 없음'}>{buildLabel}</p>
       </div>
       <div className="stage explorer-stage">
         {children}
