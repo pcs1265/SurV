@@ -49,14 +49,14 @@ export function spiralDensity(radius: number, angle: number) {
     const gap = 1 - .78 * Math.exp(-.5 * ((radius - arm.gap) / 3000) ** 2);
     const strength = arm.strength * taper * gap * (.82 + .18 * Math.sin(radius / 3700 + arm.angle));
     young += strength * Math.exp(-.5 * (offset / width) ** 2);
-    // Two uneven strands follow the inside of the luminous arm.
-    const laneCenter = .075 * radius + 380 * Math.sin(radius / 1590 + arm.angle);
-    const separation = 520 + 260 * Math.cos(radius / 2300 - arm.angle);
+    // Dust spreads inward from the luminous arm, with intermittent narrow filaments.
+    const laneCenter = .062 * radius + 490 * Math.sin(radius / 1730 + arm.angle);
+    const separation = 450 + 400 * Math.cos(radius / 1850 - arm.angle);
     const across = offset * radius - laneCenter;
-    const laneWidth = 160 + .053 * width * radius;
+    const laneWidth = 275 + .077 * width * radius;
     const mainLane = Math.exp(-.5 * (across / laneWidth) ** 2);
     const spur = Math.exp(-.5 * ((across - separation) / (.65 * laneWidth)) ** 2);
-    dust += strength * (.85 * mainLane + (.27 + .18 * Math.sin(radius / 1100)) * spur);
+    dust += strength * (.65 * mainLane + (.13 + .12 * Math.sin(radius / 1280)) * spur);
   }
   return [Math.min(1, young), Math.min(1, dust)] as const;
 }
@@ -86,7 +86,8 @@ export function spiralDensityMap() {
       const outerArm = .7 * smoothFalloff(2.4 * young);
       const index = 4 * (row * armMapSize + column);
       data[index] = Math.round(255 * young * (.73 + .27 * clouds));
-      data[index + 1] = Math.round(255 * dust * (.52 + .30 * complexes + .18 * flecks));
+      const dustColumn = .27 + .73 * smoothFalloff((.77 * complexes + .23 * flecks - .14) / .64);
+      data[index + 1] = Math.round(255 * dust * dustColumn);
       const clusters = smoothFalloff((complexes - .37) / .46) * smoothFalloff((.76 * knots + .24 * flecks - .58) / .30);
       data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
       data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
