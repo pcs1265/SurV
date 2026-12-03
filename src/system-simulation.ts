@@ -1,0 +1,66 @@
+import type { StarSystem } from './galaxy';
+import type { Planet } from './planets';
+import type { Vec3 } from './space-scene';
+import { orbitalState, orbitPath } from './stellar-system';
+
+interface BodyState {
+  // Distances are in Earth radii and velocities are in Earth radii per hour.
+  position: Vec3;
+  velocity: Vec3;
+}
+
+const origin: Vec3 = [0, 0, 0];
+const stationary: BodyState = { position: origin, velocity: origin };
+const scale = ([x, y, z]: Vec3, factor: number): Vec3 => [x * factor, y * factor, z * factor];
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+export function planetHostMass(system: StarSystem, planet: Planet) {
+  const primary = system.blackHole ?? system.star;
+  return primary.massSolar + (planet.orbitCenter === 'primary' ? 0 : system.binary?.companion.massSolar ?? 0);
+}
+
+export function createSystemSimulation(system: StarSystem) {
+  const primary = system.blackHole ?? system.star;
+  const binary = system.binary;
+  const companionMass = binary?.companion.massSolar ?? 0;
+  const totalMass = primary.massSolar + companionMass;
+  const stellarOrbits = new Map<string, number>();
+  if (binary) {
+    stellarOrbits.set(primary.id, -companionMass / totalMass);
+    stellarOrbits.set(binary.companion.id, primary.massSolar / totalMass);
+  }
+
+  let cachedHours = NaN;
+  let states: ReadonlyMap<string, BodyState>;
+  function stateAt(hours: number) {
+    if (cachedHours === hours) return states;
+    const frame = new Map<string, BodyState>([[primary.id, stationary]]);
+    if (binary) {
+      const relative = orbitalState(binary.orbit, hours, totalMass);
+      for (const [id, fraction] of stellarOrbits) {
+        frame.set(id, { position: scale(relative.position, fraction), velocity: scale(relative.velocity, fraction) });
+      }
+    }
+    const primaryState = frame.get(primary.id)!;
+    for (const planet of system.planets) {
+      const relative = orbitalState(planet.orbit, hours, planetHostMass(system, planet));
+      frame.set(planet.id, planet.orbitCenter === 'primary' ? {
+        position: add(primaryState.position, relative.position),
+        velocity: add(primaryState.velocity, relative.velocity),
+      } : relative);
+    }
+    cachedHours = hours;
+    states = frame;
+    return states;
+  }
+
+  return {
+    stateAt,
+    planetOrbit: (planet: Planet, hours: number) => orbitPath(planet.orbit, hours, planetHostMass(system, planet)),
+    stellarOrbit(id: string, hours: number) {
+      const fraction = stellarOrbits.get(id);
+      return binary && fraction !== undefined
+        ? orbitPath(binary.orbit, hours, totalMass).map(point => scale(point, fraction)) : [];
+    },
+  };
+}

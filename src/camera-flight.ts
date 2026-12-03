@@ -68,7 +68,7 @@ export function framingFromCamera(start: FlightPose, target: Vec3) {
 }
 
 export function directApproachBlend(time: number) {
-  return smoothStep(Math.min(1, time / .58));
+  return smootherStep(Math.min(1, time / .68));
 }
 
 export interface ApproachObstacle {
@@ -105,7 +105,7 @@ function obstacleBypasses(
       const delta = distance - bypass.distance;
       const extent = delta >= 0 ? bypass.after : bypass.before;
       if (Math.abs(delta) < extent) {
-        position.addScaledVector(bypass.offset, 1 - smoothStep(Math.abs(delta) / extent));
+        position.addScaledVector(bypass.offset, 1 - smootherStep(Math.abs(delta) / extent));
       }
     }
   };
@@ -132,7 +132,7 @@ export function createDirectApproach(
   return (end: FlightPose, time: number): FlightPose => {
     if (time <= 0) return start;
     if (time >= 1) return end;
-    const t = smoothStep(time);
+    const t = smootherStep(time);
     target.set(...end.target);
     const distance = logarithmicMix(startDistance, position.set(...end.position).distanceTo(target), t);
     // Travel on the original line of sight while following the planet's orbital motion.
@@ -203,7 +203,7 @@ export function createMapReturn(
     up.set(0, 1, 0).applyQuaternion(rotation);
     return {
       position: position.toArray(), target: forward.add(position).toArray(), up: up.toArray(),
-      near: logarithmicMix(start.near, end.near, t), far: Math.max(start.far, end.far),
+      near: logarithmicMix(start.near, end.near, t), far: logarithmicMix(start.far, end.far, t),
       exposure: logarithmicMix(start.exposure, end.exposure, t),
     };
   }
@@ -219,7 +219,7 @@ export function createCameraTransfer(
   const destination = new Vector3(...firstEnd.position);
   const center = new Vector3(...(departureCenter ?? start.target));
   const outward = origin.clone().sub(center);
-  const closeDistance = Math.max(1, outward.length());
+  const closeDistance = Math.max(.000001, outward.length());
   outward.normalize();
   const startOrientation = cameraOrientation(start);
   const endOrientation = cameraOrientation(firstEnd);
@@ -231,7 +231,7 @@ export function createCameraTransfer(
   const needsBypass = departureCenter && direction.dot(outward) * destinationDistance < closeDistance
     && destinationDistance > closeDistance * 4;
   const exitDistance = needsBypass ? Math.min(closeDistance * 10, destinationDistance * .25) : closeDistance;
-  const turn = needsBypass ? outward.angleTo(direction) - Math.acos(1.5 * exitDistance / destinationDistance) : 0;
+  const turn = needsBypass ? Math.max(0, outward.angleTo(direction) - Math.acos(1.5 * exitDistance / destinationDistance)) : 0;
   const axis = new Vector3().crossVectors(outward, direction);
   if (axis.lengthSq() < 1e-12) {
     axis.set(0, 1, 0).applyQuaternion(startOrientation);
@@ -260,7 +260,7 @@ export function createCameraTransfer(
   return (end: FlightPose, time: number, anchorOffset: Vec3): FlightPose => {
     if (time <= 0) return start;
     if (time >= 1) return end;
-    const t = smoothStep(time);
+    const t = smootherStep(time);
     offset.set(...anchorOffset);
     startPosition.copy(departure).add(offset);
     destination.set(...end.position);
@@ -271,8 +271,14 @@ export function createCameraTransfer(
     const ratio = logarithmicMix(closeDistance / (pathLength + endDistance), (pathLength + closeDistance) / endDistance, t);
     const travel = (ratio * (pathLength + endDistance) - closeDistance) / (1 + ratio);
     if (travel < arcLength) {
-      position.copy(outward).applyAxisAngle(axis, turn * smoothStep(travel / arcLength))
+      const lift = travel / arcLength;
+      position.copy(outward).applyAxisAngle(axis, turn * smootherStep(lift))
         .multiplyScalar(closeDistance + travel).add(center).add(offset);
+      if (lift > .65 && span > 0) {
+        // Match the outgoing chord's tangent while there is clearance from the departure body.
+        radialArrival.lerpVectors(startPosition, destination, (travel - arcLength) / span);
+        position.lerp(radialArrival, smootherStep((lift - .65) / .35));
+      }
     } else {
       const fraction = span > 0 ? (travel - arcLength) / span : 1;
       position.lerpVectors(startPosition, destination, fraction);
@@ -280,21 +286,21 @@ export function createCameraTransfer(
         // Rejoin the final line of sight before the new globe grows in frame.
         radialArrival.subVectors(destination, target.set(...end.target)).setLength(span * (1 - fraction));
         radialArrival.add(destination);
-        position.lerp(radialArrival, smoothStep(Math.min(1, (fraction - .5) / .4)));
+        position.lerp(radialArrival, smootherStep(Math.min(1, (fraction - .5) / .4)));
       }
       avoidObstacles(position, fraction * chordLength);
     }
 
     // Track the destination from the camera's actual position during arrival.
     // Using the endpoint orientation alone lets the body drift on a curved path.
-    const aimProgress = smoothStep(Math.max(0, Math.min(1, (time - .3) / .4)));
+    const aimProgress = smootherStep(Math.max(0, Math.min(1, (time - .2) / .58)));
     rotation.slerpQuaternions(startOrientation, endOrientation, aimProgress);
     if (aimProgress > 0) {
       target.set(...end.target).sub(position).normalize();
       forward.set(0, 0, -1).applyQuaternion(endOrientation);
       const alignment = forward.dot(target);
       if (alignment > 0) {
-        const weight = aimProgress * smoothStep(Math.min(1, alignment * 2));
+        const weight = aimProgress * smootherStep(Math.min(1, alignment * 2));
         target.lerpVectors(forward, target, weight).normalize();
         rotation.premultiply(tracking.setFromUnitVectors(forward, target));
       }
@@ -305,7 +311,7 @@ export function createCameraTransfer(
     return {
       position: position.toArray(), target: target.copy(position).addScaledVector(forward, lookDistance).toArray(), up: up.toArray(),
       near: logarithmicMix(start.near, end.near, t),
-      far: Math.max(start.far, end.far),
+      far: logarithmicMix(start.far, end.far, t),
       exposure: logarithmicMix(start.exposure, end.exposure, t),
     };
   };

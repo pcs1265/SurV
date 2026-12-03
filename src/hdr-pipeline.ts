@@ -1,0 +1,177 @@
+import {
+  HalfFloatType, LinearSRGBColorSpace, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
+  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
+} from 'three';
+import { hdrToneMapping } from './hdr-color';
+
+const fullscreenVertex = /* glsl */ `
+  varying vec2 screenUv;
+  void main() {
+    screenUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+export function createHdrPipeline(renderer: WebGLRenderer, depthBuffer = true) {
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float')
+    || renderer.extensions.has('EXT_color_buffer_half_float');
+  const type = halfFloat ? HalfFloatType : UnsignedByteType;
+  // A linear scale keeps ordinary blending valid on devices limited to RGBA8.
+  const radianceRange = { value: halfFloat ? 1 : 4 };
+  const radianceScale = { value: 1 / radianceRange.value };
+  const colorSpace = halfFloat ? LinearSRGBColorSpace : SRGBColorSpace;
+  const format = halfFloat ? gl.RGBA16F : gl.SRGB8_ALPHA8;
+  const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array;
+  const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array;
+  const sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && (!depthBuffer || depthSamples.includes(samples))) ?? 0;
+  const capture = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer, resolveDepthBuffer: false });
+  const highlights = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  const camera = new OrthographicCamera();
+  const scene = new Scene();
+  const geometry = new PlaneGeometry(2, 2);
+  const materialOptions = { depthTest: false, depthWrite: false, toneMapped: false, vertexShader: fullscreenVertex };
+  const emission = { value: new Vector3() };
+  const pixel = { value: new Vector2() };
+  const extract = new ShaderMaterial({
+    ...materialOptions,
+    uniforms: { source: { value: capture.texture }, pixel, radianceRange, emission },
+    fragmentShader: /* glsl */ `
+      uniform sampler2D source;
+      uniform vec2 pixel;
+      uniform float radianceRange;
+      uniform vec3 emission;
+      varying vec2 screenUv;
+
+      void main() {
+        vec3 bright = vec3(0.0);
+        for (int y = -1; y <= 1; y++) {
+          for (int x = -1; x <= 1; x++) {
+            vec4 sampleColor = texture2D(source, screenUv + 1.1 * pixel * vec2(float(x), float(y)));
+            vec3 light = sampleColor.rgb * radianceRange;
+            float peak = max(light.r, max(light.g, light.b));
+            float fraction = smoothstep(0.88, 1.8, peak) * max(0.0, 1.0 - 0.6 / max(peak, 0.001));
+            // Keep the depth-tested coverage contribution for distant, subpixel stellar disks.
+            vec3 highlight = light * min(1.0, 8.0 / max(peak, 0.001));
+            bright += max(highlight * fraction, sampleColor.a * emission);
+          }
+        }
+        gl_FragColor = vec4(bright / (9.0 * radianceRange), 1.0);
+      }
+    `,
+  });
+  const blur = new ShaderMaterial({
+    ...materialOptions,
+    uniforms: { source: { value: highlights.texture }, axis: { value: new Vector2() } },
+    fragmentShader: /* glsl */ `
+      uniform sampler2D source;
+      uniform vec2 axis;
+      varying vec2 screenUv;
+
+      void main() {
+        vec3 light = texture2D(source, screenUv).rgb * 0.227027;
+        light += (texture2D(source, screenUv + axis * 1.384615).rgb
+          + texture2D(source, screenUv - axis * 1.384615).rgb) * 0.316216;
+        light += (texture2D(source, screenUv + axis * 3.230769).rgb
+          + texture2D(source, screenUv - axis * 3.230769).rgb) * 0.070270;
+        gl_FragColor = vec4(light, 1.0);
+      }
+    `,
+  });
+  const composite = new ShaderMaterial({
+    ...materialOptions,
+    uniforms: { source: { value: capture.texture }, glow: { value: glow.texture }, radianceRange },
+    fragmentShader: /* glsl */ `
+      ${hdrToneMapping}
+      uniform sampler2D source;
+      uniform sampler2D glow;
+      uniform float radianceRange;
+      varying vec2 screenUv;
+
+      void main() {
+        vec3 light = radianceRange * (texture2D(source, screenUv).rgb
+          + 0.15 * texture2D(glow, screenUv).rgb);
+        vec3 display = toneMapRadiance(light);
+        gl_FragColor = linearToOutputTexel(vec4(display, 1.0));
+      }
+    `,
+  });
+  const quad = new Mesh(geometry, extract);
+  quad.frustumCulled = false;
+  scene.add(quad);
+
+  function renderPass(material: ShaderMaterial, target: WebGLRenderTarget | null) {
+    quad.material = material;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+  }
+
+  return {
+    radianceScale,
+    prepareCaptureShaders(prepare: () => Promise<unknown>) {
+      const previous = renderer.getRenderTarget();
+      renderer.setRenderTarget(capture);
+      try {
+        return prepare();
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+    },
+    prepareShaders() {
+      const previous = renderer.getRenderTarget();
+      const material = quad.material;
+      try {
+        renderer.setRenderTarget(highlights);
+        quad.material = extract;
+        const extractReady = renderer.compileAsync(scene, camera);
+        quad.material = blur;
+        const blurReady = renderer.compileAsync(scene, camera);
+        renderer.setRenderTarget(null);
+        quad.material = composite;
+        const compositeReady = renderer.compileAsync(scene, camera);
+        return Promise.all([extractReady, blurReady, compositeReady]);
+      } finally {
+        quad.material = material;
+        renderer.setRenderTarget(previous);
+      }
+    },
+    begin(width: number, height: number, starEmission?: Vector3, multisample = true) {
+      const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
+      if (capture.samples !== samples) {
+        capture.dispose();
+        capture.samples = samples;
+      }
+      capture.setSize(width, height);
+      pixel.value.set(1 / width, 1 / height);
+      if (starEmission) {
+        const peak = Math.max(starEmission.x, starEmission.y, starEmission.z, 1);
+        emission.value.copy(starEmission).multiplyScalar(Math.min(.40, 5 / peak));
+      }
+      else emission.value.set(0, 0, 0);
+      const downsample = 4 * renderer.getPixelRatio();
+      const blurWidth = Math.max(1, Math.ceil(width / downsample));
+      const blurHeight = Math.max(1, Math.ceil(height / downsample));
+      for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
+      renderer.setRenderTarget(capture);
+    },
+    present() {
+      renderPass(extract, highlights);
+      blur.uniforms.source.value = highlights.texture;
+      blur.uniforms.axis.value.set(1 / highlights.width, 0);
+      renderPass(blur, horizontal);
+      blur.uniforms.source.value = horizontal.texture;
+      blur.uniforms.axis.value.set(0, 1 / horizontal.height);
+      renderPass(blur, glow);
+      renderPass(composite, null);
+    },
+    dispose() {
+      for (const target of [capture, highlights, horizontal, glow]) target.dispose();
+      geometry.dispose();
+      extract.dispose();
+      blur.dispose();
+      composite.dispose();
+    },
+  };
+}

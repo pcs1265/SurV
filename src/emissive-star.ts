@@ -5,7 +5,7 @@ import { createSpinTransform } from './render-rotation';
 const skyDistance = 40;
 const diskOverscan = 2;
 
-export function createEmissiveStar(world: Scene, sky: Scene) {
+export function createEmissiveStar(world: Scene, sky: Scene, radianceScale: { value: number }) {
   const geometry = new PlaneGeometry(2, 2);
   const emission = new Vector3();
   const diskToStar = new Matrix3();
@@ -14,7 +14,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
   const matrix = new Matrix4();
   const material = new ShaderMaterial({
     uniforms: {
-      emission: { value: emission }, diskToStar: { value: diskToStar },
+      emission: { value: emission }, diskToStar: { value: diskToStar }, radianceScale,
       limbDarkening: { value: .45 }, surfaceContrast: { value: 0 },
     },
     vertexShader: /* glsl */ `
@@ -26,6 +26,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 emission;
+      uniform float radianceScale;
       uniform mat3 diskToStar;
       uniform float limbDarkening;
       uniform float surfaceContrast;
@@ -51,13 +52,18 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       float granulation(vec3 point) {
         vec3 cell = floor(point);
         vec3 local = fract(point);
-        float nearest = 4.0;
+        vec3 randomCenter = cellHash(cell);
+        vec3 centerOffset = mix(vec3(0.12), vec3(0.88), randomCenter) - local;
+        float nearest = dot(centerOffset, centerOffset);
         float second = 4.0;
-        float cellTone = 0.0;
+        float cellTone = randomCenter.z;
         for (int z = -1; z <= 1; z++) {
           for (int y = -1; y <= 1; y++) {
             for (int x = -1; x <= 1; x++) {
               vec3 neighbor = vec3(float(x), float(y), float(z));
+              if (x == 0 && y == 0 && z == 0) continue;
+              vec3 boxDistance = max(abs(neighbor + 0.5 - local) - 0.38, vec3(0.0));
+              if (dot(boxDistance, boxDistance) > second) continue;
               vec3 random = cellHash(cell + neighbor);
               vec3 offset = neighbor + mix(vec3(0.12), vec3(0.88), random) - local;
               float distanceSquared = dot(offset, offset);
@@ -88,8 +94,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
           textureContrast = (granulation(granulePoint) + 0.72 * broadVariation) * surfaceContrast * detail;
         }
         float brightness = (1.0 - limbDarkening * (1.0 - cosine)) * (1.0 + textureContrast);
-        vec3 surface = pow(1.0 - exp(-emission * brightness * 0.24), vec3(1.0 / 2.2));
-        gl_FragColor = vec4(surface, disk);
+        gl_FragColor = vec4(emission * brightness * radianceScale, disk);
       }
     `,
     transparent: true,
@@ -104,6 +109,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
 
   return {
     emission,
+    mesh: disk,
     update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
@@ -121,7 +127,8 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       const inWorld = camera instanceof PerspectiveCamera && depth >= camera.near && depth <= camera.far;
       const scene = inWorld ? world : sky;
       if (disk.parent !== scene) scene.add(disk);
-      disk.renderOrder = inWorld ? 0 : 1;
+      // Sky disks share the same sphere, so draw nearer stars after farther ones.
+      disk.renderOrder = inWorld ? 0 : 1 + 1 / (1 + distance);
       disk.position.copy(inWorld ? position : offset.setLength(skyDistance));
       disk.scale.setScalar(angularScale * (inWorld ? distance : skyDistance) * diskOverscan);
       disk.lookAt(inWorld ? camera.position : skyOrigin);
@@ -134,7 +141,7 @@ export function createEmissiveStar(world: Scene, sky: Scene) {
       }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 1.9 * Math.log1p(exposure * light.irradiance / (light.radius * light.radius));
+      const radiance = 0.24 * exposure * light.irradiance / (light.radius * light.radius);
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;

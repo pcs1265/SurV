@@ -1,0 +1,90 @@
+import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
+import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
+import { hash, mix, TAU } from './spherical-noise';
+import { auroraBandOffsets, auroraBandStrengths, auroraLatitudeRange } from './aurora-profile';
+
+export const layerTextureWidth = 768;
+export const layerTextureHeight = 384;
+export const layerTextureChannels = 3;
+
+export function orderedAtmosphereLayers(atmosphere?: Pick<AtmosphereOptics, 'layers'>) {
+  return [...(atmosphere?.layers ?? [])].sort((a, b) => b.altitude - a.altitude);
+}
+
+export function createAtmosphereTexture(
+  layers: readonly AtmosphereLayer[], planet: PlanetAppearance, width = layerTextureWidth, height = layerTextureHeight,
+) {
+  const { seed } = planet;
+  const mask = new Uint8Array(width * height * layers.length * layerTextureChannels);
+  const longitude = Array.from({ length: width }, (_, column) => {
+    const angle = column * TAU / width;
+    return { cos: Math.cos(angle), sin: Math.sin(angle) };
+  });
+  for (const [index, layer] of layers.entries()) {
+    const layerSeed = seed + (index + 1) * 31337;
+    const hydrogen = layer.kind === 'aurora' && layer.spectrum === 'hydrogen';
+    const arcs = layer.kind === 'aurora' ? initialAuroraState(layerSeed, hydrogen) : undefined;
+    const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
+    const tilt = .12 + .12 * hash(11, 0, 0, seed);
+    const azimuth = TAU * hash(12, 0, 0, seed);
+    const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
+    for (let row = 0; row < height; row++) {
+      const weatherRow = clouds ? row / (height - 1) * (clouds.height - 1) : 0;
+      const top = Math.floor(weatherRow);
+      const bottom = clouds ? Math.min(top + 1, clouds.height - 1) : 0;
+      const latitude = (row / (height - 1) - .5) * Math.PI;
+      const y = Math.sin(latitude);
+      const horizontal = Math.cos(latitude);
+      for (let column = 0; column < width; column++) {
+        const { cos, sin } = longitude[column];
+        const x = horizontal * cos;
+        const z = horizontal * sin;
+        const pixel = ((index * height + row) * width + column) * layerTextureChannels;
+        let density = 0, diffuse = 0, nitrogen = 0;
+        if (clouds) {
+          const weatherColumn = column / width * clouds.width;
+          const left = Math.floor(weatherColumn);
+          const right = (left + 1) % clouds.width;
+          const u = weatherColumn - left;
+          const above = mix(clouds.data[(top * clouds.width + left) * 4], clouds.data[(top * clouds.width + right) * 4], u);
+          const below = mix(clouds.data[(bottom * clouds.width + left) * 4], clouds.data[(bottom * clouds.width + right) * 4], u);
+          density = mix(above, below, weatherRow - top) / 255;
+        } else if (layer.kind === 'aurora') {
+          // Convert the surface map's longitude and south-positive latitude to magnetic coordinates.
+          const mx = ca * z - sa * x;
+          const rotatedZ = sa * z + ca * x;
+          const my = -ct * y + st * rotatedZ;
+          const mz = st * y + ct * rotatedZ;
+          const lon = Math.atan2(mx, mz);
+          const lat = Math.asin(Math.min(1, Math.abs(my))) * 180 / Math.PI;
+          if (arcs && Math.abs(lat - layer.latitude) < 16) {
+            const u = ((lon / TAU + 1) % 1) * auroraWidth;
+            const cell = Math.floor(u);
+            const next = (cell + 1) % auroraWidth;
+            for (let curtain = 0; curtain < auroraCurtainCount; curtain++) {
+              const start = (curtain * 2 + Number(my >= 0)) * auroraWidth;
+              const sample = (channel: number) => mix(arcs[(start + cell) * 4 + channel], arcs[(start + next) * 4 + channel], u - cell) / 255;
+              const offset = lat - layer.latitude - auroraBandOffsets[curtain] - (sample(0) * 2 - 1) * auroraLatitudeRange;
+              const activity = sample(2);
+              const width = (hydrogen ? .23 : .15) + .12 * activity;
+              const strength = auroraBandStrengths[curtain];
+              const sheet = previewSheet(offset, width, height);
+              density += strength * activity * sheet;
+              diffuse += strength * sample(1) * previewSheet(offset, width * 2.8, height);
+              nitrogen += strength * sample(3) ** 2 * activity * sheet;
+            }
+          }
+        }
+        mask[pixel] = Math.round(Math.min(1, Math.max(0, density)) * 255);
+        mask[pixel + 1] = Math.round(Math.min(1, diffuse) * 255);
+        mask[pixel + 2] = Math.round(Math.min(1, nitrogen) * 255);
+      }
+    }
+  }
+  return mask;
+}
+
+function previewSheet(offset: number, width: number, height: number) {
+  const filtered = Math.hypot(width, 180 / (height - 1) / Math.sqrt(6));
+  return Math.exp(-((offset / filtered) ** 2)) * width / filtered;
+}

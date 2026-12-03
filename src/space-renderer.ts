@@ -1,289 +1,340 @@
-import {
-  BufferGeometry, Color, CustomBlending, DataTexture, Euler, Group, LinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RepeatWrapping, Scene,
-  ShaderMaterial, SphereGeometry, SrcAlphaFactor, Vector2, Vector3, WebGLRenderer, ZeroFactor,
-} from 'three';
-import { rgbWavelengths, type AtmosphereOptics, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
-import { atmosphereShader, surfaceShader, vertexShader } from './planet-shaders';
-import { createTexture, textureHeight, textureWidth } from './terrain';
-import { createStarField } from './star-field';
-import { createEmissiveStar } from './emissive-star';
-import { createStellarBloom } from './stellar-bloom';
-import { createSpinTransform } from './render-rotation';
+import { Color, Vector3, WebGLRenderer } from 'three';
+import { smoothStep } from './camera-motion';
+import { createFrameQuality } from './frame-quality';
+import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
+import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
+import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
+import type { StarSystem } from './galaxy';
+import { clamp } from './planets';
+import { createHdrPipeline } from './hdr-pipeline';
+import type { SpaceCamera, SpaceScene } from './space-scene';
+import { createSystemLayer } from './system-layer';
 
-function spectralCoefficient(depth: number, height: number, exponent: number) {
-  return new Vector3(...rgbWavelengths.map(wavelength => depth / height * (550 / wavelength) ** exponent) as [number, number, number]);
+const scaleFlightDuration = 1800;
+
+export type SpaceDestination = 'galaxy' | StarSystem | null;
+const galaxyOverviewBrightness = 1.5;
+
+interface FlightMarker {
+  x: number;
+  y: number;
+  opacity: number;
+  ringOpacity: number;
 }
 
-function setOptics(uniforms: ReturnType<typeof opticalUniforms>, optics?: AtmosphereOptics) {
-  const { molecules, aerosols, absorption, airglow } = optics ?? {};
-  uniforms.atmosphereRadius.value = 1 + (optics?.height ?? 0);
-  uniforms.scaleHeights.value.set(molecules?.scaleHeight ?? 1, aerosols?.scaleHeight ?? 1, absorption?.scaleHeight ?? 1);
-  uniforms.molecularCoefficient.value.copy(spectralCoefficient(molecules?.opticalDepth550 ?? 0, molecules?.scaleHeight ?? 1, 4));
-  uniforms.aerosolExtinction.value.copy(spectralCoefficient(aerosols?.opticalDepth550 ?? 0, aerosols?.scaleHeight ?? 1, aerosols?.angstromExponent ?? 0));
-  uniforms.aerosolScattering.value.set(...(aerosols?.singleScatteringAlbedo ?? [0, 0, 0])).multiply(uniforms.aerosolExtinction.value);
-  uniforms.aerosolAsymmetry.value.set(...(aerosols?.asymmetry ?? [0, 0, 0]));
-  uniforms.absorptionCoefficient.value.set(...(absorption?.opticalDepth ?? [0, 0, 0])).divideScalar(absorption?.scaleHeight ?? 1);
-  uniforms.emission.value.set(...(airglow?.emission ?? [0, 0, 0]));
-  uniforms.emissionLayer.value.set(airglow?.altitude ?? 0, airglow?.width ?? 1);
-}
-
-function opticalUniforms() {
-  return {
-    bodyRadius: { value: 1 },
-    exposure: { value: 1 },
-    centerInView: { value: new Vector3() },
-    perspective: { value: false },
-    atmosphereRadius: { value: 1 },
-    sunDirection: { value: new Vector3() },
-    sunlight: { value: new Vector3() },
-    solarAngularRadius: { value: 0.005 },
-    scaleHeights: { value: new Vector3() },
-    molecularCoefficient: { value: new Vector3() },
-    aerosolExtinction: { value: new Vector3() },
-    aerosolScattering: { value: new Vector3() },
-    aerosolAsymmetry: { value: new Vector3() },
-    absorptionCoefficient: { value: new Vector3() },
-    emission: { value: new Vector3() },
-    emissionLayer: { value: new Vector2() },
-  };
-}
-
-function createPlanetMesh(geometry: SphereGeometry, captureStellarCoverage: { value: boolean }) {
-  const optics = opticalUniforms();
-  const terrain = { value: null as DataTexture | null };
-  const cloudAltitude = { value: 0 };
-  const viewToBody = { value: new Matrix3() };
-  const surfaceMaterial = new ShaderMaterial({
-    uniforms: { ...optics, terrain, cloudAltitude, viewToBody, captureStellarCoverage },
-    vertexShader,
-    fragmentShader: surfaceShader,
+export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
+  onFlight: (flying: boolean) => void;
+  onFlightMarker: (marker?: FlightMarker) => void;
+  onFrame: (scene: NonNullable<SpaceDestination>) => void;
+  onError: (error: unknown) => void;
+}) {
+  const renderer = new WebGLRenderer({
+    canvas, alpha: false, antialias: false, premultipliedAlpha: false, powerPreference: 'high-performance',
   });
-  const atmosphereMaterial = new ShaderMaterial({
-    uniforms: optics,
-    vertexShader,
-    fragmentShader: atmosphereShader,
-    transparent: true,
-    depthWrite: false,
-    blending: CustomBlending,
-    blendSrc: OneFactor,
-    blendDst: OneMinusSrcAlphaFactor,
-    blendSrcAlpha: OneFactor,
-    blendDstAlpha: OneMinusSrcAlphaFactor,
-  });
-  const atmosphere = new Mesh(geometry, atmosphereMaterial);
-  const group = new Group();
-  group.add(new Mesh(geometry, surfaceMaterial), atmosphere);
-  const rotation = new Euler();
-  const transform = new Matrix4();
-  const spinTransform = createSpinTransform();
-  let spin: ScenePlanet['spin'];
-
-  return {
-    group,
-    update(planet: ScenePlanet, texture: DataTexture) {
-      group.position.set(...planet.position);
-      group.scale.setScalar(planet.radius);
-      const angles: Vec3 = planet.rotation ?? [0, 0, 0];
-      group.setRotationFromEuler(rotation.set(...angles));
-      spin = planet.spin;
-      optics.bodyRadius.value = planet.radius;
-      terrain.value = texture;
-      cloudAltitude.value = planet.appearance.cloudAltitude ?? 0;
-      setOptics(optics, planet.appearance.atmosphere);
-      atmosphere.visible = Boolean(planet.appearance.atmosphere);
-      atmosphere.scale.setScalar(optics.atmosphereRadius.value);
-    },
-    prepareView(camera: OrthographicCamera | PerspectiveCamera, light: SceneLight, perspective: boolean, elapsedHours: number, exposure: number) {
-      if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
-      group.updateMatrixWorld(true);
-      // Atmospheric opacity attenuates the star mask only in the offscreen pass.
-      atmosphereMaterial.blendSrcAlpha = captureStellarCoverage.value ? ZeroFactor : OneFactor;
-      const direction = optics.sunDirection.value.set(...light.position).sub(group.position);
-      const distance = Math.max(direction.length(), 0.0001);
-      optics.sunlight.value.set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
-      optics.solarAngularRadius.value = Math.max(0.0001, Math.asin(Math.min(1, light.radius / distance)));
-      direction.transformDirection(camera.matrixWorldInverse);
-      optics.perspective.value = perspective;
-      optics.exposure.value = exposure;
-      optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
-      transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
-      viewToBody.value.setFromMatrix4(transform);
-    },
-    dispose() {
-      surfaceMaterial.dispose();
-      atmosphereMaterial.dispose();
-      group.removeFromParent();
-    },
-  };
-}
-
-export function createSpaceRenderer(canvas: HTMLCanvasElement) {
-  const renderer = new WebGLRenderer({ canvas, antialias: true, premultipliedAlpha: false, powerPreference: 'low-power' });
   renderer.autoClear = false;
-  const background = new Color(0x080b17);
-  const captureBackground = background.clone().convertLinearToSRGB();
-  renderer.setClearColor(background, 1);
-  const bloom = createStellarBloom(renderer);
-  const captureStellarCoverage = { value: false };
-  const scene = new Scene();
-  const orbitGroup = new Group();
-  orbitGroup.visible = false;
-  scene.add(orbitGroup);
-  const orbitMaterial = new LineBasicMaterial({
-    color: 0xa3baf1, opacity: .55, transparent: true, depthWrite: false,
-    blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
-    // Map paths annotate the scene without changing the stellar coverage mask.
-    blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+  let shaderFailed = false;
+  renderer.debug.onShaderError = () => { shaderFailed = true; };
+  const hdr = createHdrPipeline(renderer);
+  const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
+  const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate);
+  const quality = createFrameQuality(renderer.getContext() as WebGL2RenderingContext, redraw => {
+    if (frame) return false;
+    if (redraw) invalidate();
+    return true;
   });
-  const selectedOrbitMaterial = orbitMaterial.clone();
-  selectedOrbitMaterial.color.setHex(0xcafa89);
-  selectedOrbitMaterial.opacity = .75;
-  const orbits = new Map<string, LineLoop<BufferGeometry, LineBasicMaterial>>();
-  function clearOrbits() {
-    for (const line of orbits.values()) line.geometry.dispose();
-    orbitGroup.clear();
-    orbits.clear();
-  }
-  const sky = createStarField();
-  const star = createEmissiveStar(scene, sky.scene);
-  const geometry = new SphereGeometry(1, 80, 56);
-  const orthographicCamera = new OrthographicCamera();
-  const perspectiveCamera = new PerspectiveCamera();
-  const target = new Vector3();
-  const projected = new Vector3();
-  let activeCamera: OrthographicCamera | PerspectiveCamera;
-  const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
-  const textures = new Map<string, DataTexture>();
-  let light: SceneLight | undefined;
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let destination: SpaceDestination = null;
+  let sceneSystem: StarSystem | undefined;
+  let stellarRadius = 0;
+  let galaxy: GalaxyFrame | undefined;
+  let local: { camera: SpaceCamera; hours: number } | undefined;
+  let progress: number | undefined;
+  let previousTime: number | undefined;
+  let flying = false;
+  let contextLost = false;
+  let failed = false;
+  let presented: SpaceDestination = null;
+  let verifyFrame = true;
+  const parallelShaders = renderer.extensions.has('KHR_parallel_shader_compile');
+  let contextRevision = 0;
+  let systemRevision = 0;
+  let sharedShadersReady = !parallelShaders;
+  let systemShadersReady = !parallelShaders;
+  let frame = 0;
+  let updateSystem: FrameRequestCallback | undefined;
   let width = 0, height = 0, density = 0;
 
-  return {
-    setScene(world: SpaceScene) {
-      light = world.light;
-      clearOrbits();
-      orbitGroup.visible = false;
-      for (const { planetId, points } of world.orbits ?? []) {
-        const geometry = new BufferGeometry().setFromPoints(points.map(point => new Vector3(...point)));
-        const line = new LineLoop(geometry, orbitMaterial);
-        orbitGroup.add(line);
-        orbits.set(planetId, line);
+  function invalidate() {
+    if (destination && !failed && !contextLost && !document.hidden && !frame) {
+      frame = requestAnimationFrame(draw);
+    }
+  }
+
+  function setFlying(next: boolean) {
+    if (flying === next) return;
+    flying = next;
+    if (!next) events.onFlightMarker();
+    events.onFlight(next);
+  }
+
+  function resizeViewport() {
+    const nextWidth = Math.max(1, canvas.clientWidth);
+    const nextHeight = Math.max(1, canvas.clientHeight);
+    if (width === nextWidth && height === nextHeight) return;
+    width = nextWidth;
+    height = nextHeight;
+    systemLayer.resize(width, height);
+  }
+
+  function resizeBuffer() {
+    const budget = flying ? 700_000 : progress === 1 && !sceneSystem?.blackHole ? 2_250_000 : 1_450_000;
+    const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height)));
+    if (density === nextDensity && canvas.width === Math.floor(width * density)
+      && canvas.height === Math.floor(height * density)) return;
+    density = nextDensity;
+    renderer.setDrawingBufferSize(width, height, density);
+  }
+
+  function begin(emission?: Vector3, multisample = true) {
+    hdr.begin(canvas.width, canvas.height, emission, multisample);
+    renderer.setClearColor(background, 0);
+    renderer.clear();
+  }
+
+  function reportRenderError(error: unknown) {
+    if (renderer.getContext().isContextLost()) return;
+    failed = true;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    setFlying(false);
+    events.onError(error);
+  }
+
+  function waitForShaders(work: Promise<unknown>, ready: () => void) {
+    const revision = contextRevision;
+    void work.then(() => {
+      if (revision !== contextRevision) return;
+      ready();
+      invalidate();
+    }).catch(error => {
+      if (revision === contextRevision) reportRenderError(error);
+    });
+  }
+
+  function prepareSharedShaders() {
+    if (!parallelShaders) return;
+    sharedShadersReady = false;
+    waitForShaders(Promise.all([hdr.prepareShaders(), hdr.prepareCaptureShaders(galaxyLayer.prepareShaders)]),
+      () => { sharedShadersReady = true; });
+  }
+
+  function prepareSystemShaders() {
+    if (!parallelShaders || contextLost) return;
+    systemShadersReady = false;
+    const revision = ++systemRevision;
+    waitForShaders(hdr.prepareCaptureShaders(systemLayer.prepareShaders), () => {
+      if (revision === systemRevision) systemShadersReady = true;
+    });
+  }
+
+  function draw(time: number) {
+    frame = 0;
+    try {
+      renderFrame(time);
+    } catch (error) {
+      reportRenderError(error);
+    }
+  }
+
+  function renderFrame(time: number) {
+    if (!destination || !sharedShadersReady) return;
+    const enteringGalaxy = destination === 'galaxy';
+    if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
+      const update = updateSystem;
+      updateSystem = undefined;
+      update(time);
+    }
+    const end = enteringGalaxy ? 0 : 1;
+    if (enteringGalaxy ? !galaxy : !local || sceneSystem !== destination) return;
+
+    // Galaxy coordinates are in light-years. The local camera stays in system units
+    // so its clip planes retain enough precision for surfaces and atmospheres.
+    const canFly = !motion.matches && galaxy && local && sceneSystem;
+    // Leave enough frames for the camera handoff when a slow GPU stalls a frame.
+    const delta = Math.min(80, time - (previousTime ?? time - 16));
+    const nextProgress = progress === undefined || !canFly ? end
+      : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
+        : Math.min(end, progress + delta / scaleFlightDuration);
+    resizeViewport();
+    const overview = nextProgress !== 1 && galaxy ? fitGalaxyFrame(galaxy, width, height) : undefined;
+    const sample = overview && nextProgress > 0 && local && sceneSystem
+      ? sampleScaleFlight(overview, sceneSystem.position, local.camera, nextProgress) : undefined;
+    if (!systemShadersReady && (!enteringGalaxy || nextProgress !== 0)) {
+      // Keep the last presented frame until the whole flight can render without a pause.
+      previousTime = undefined;
+      return;
+    }
+    progress = nextProgress;
+    previousTime = progress === end ? undefined : time;
+    setFlying(progress !== end);
+    const timing = quality.begin(time);
+    try {
+      resizeBuffer();
+      drawScene(flying ? Math.min(timing.detail, .48) : timing.detail, overview, sample);
+      hdr.present();
+    } finally {
+      timing.end();
+    }
+
+    const gl = renderer.getContext();
+    if (gl.isContextLost()) return;
+    if (shaderFailed) throw new Error('A WebGL shader failed to compile or link');
+    if (verifyFrame) {
+      verifyFrame = false;
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
+    }
+    if (progress === end && presented !== destination) {
+      presented = destination;
+      events.onFrame(destination);
+    }
+    if (progress !== end) invalidate();
+  }
+
+  function drawScene(detail: number, overview?: GalaxyFrame, flight?: ReturnType<typeof sampleScaleFlight>) {
+    if (progress === 0 && overview) {
+      begin(undefined, false);
+      galaxyLayer.draw(overview, density, galaxyOverviewBrightness, true);
+    } else if (local && sceneSystem) {
+      const { camera, hours } = local;
+      const system = sceneSystem;
+      const sample = flight ?? { view: camera, drawSystem: true };
+      if (flying) {
+        const marker = sample.marker;
+        if (marker && sample.focal) {
+          const arrival = smoothStep(Math.max(0, ((progress ?? 1) - .75) / .25));
+          const apparentRadius = stellarRadius * sample.focal / marker.depth;
+          const diskBlend = smoothStep(clamp((apparentRadius - 1.25) / 2, 0, 1));
+          const opacity = 1 - (system.blackHole ? arrival : diskBlend);
+          events.onFlightMarker({ x: marker.x, y: marker.y, opacity, ringOpacity: .65 * (1 - arrival) });
+        } else events.onFlightMarker();
       }
-      const active = new Set<string>();
-      const inUse = new Set<string>();
-      for (const planet of world.planets) {
-        active.add(planet.id);
-        const key = `${planet.appearance.terrain}:${planet.appearance.seed}:${planet.appearance.surfaceVariant ?? 0}`;
-        inUse.add(key);
-        let texture = textures.get(key);
-        if (!texture) {
-          texture = new DataTexture(createTexture(planet.appearance), textureWidth, textureHeight);
-          texture.wrapS = RepeatWrapping;
-          texture.magFilter = LinearFilter;
-          texture.minFilter = LinearFilter;
-          texture.needsUpdate = true;
-          textures.set(key, texture);
-        }
-        let body = bodies.get(planet.id);
-        if (!body) {
-          body = createPlanetMesh(geometry, captureStellarCoverage);
-          bodies.set(planet.id, body);
-          scene.add(body.group);
-        }
-        body.update(planet, texture);
-      }
-      for (const [id, body] of bodies) {
-        if (active.has(id)) continue;
-        body.dispose();
-        bodies.delete(id);
-      }
-      for (const [key, texture] of textures) {
-        if (inUse.has(key)) continue;
-        texture.dispose();
-        textures.delete(key);
-      }
-    },
-    resize(pixelWidth: number, pixelHeight: number) {
-      const nextWidth = Math.max(1, Math.round(pixelWidth));
-      const nextHeight = Math.max(1, Math.round(pixelHeight));
-      const nextDensity = Math.min(window.devicePixelRatio || 1, 1.5);
-      if (width === nextWidth && height === nextHeight && density === nextDensity) return;
-      width = nextWidth;
-      height = nextHeight;
-      density = nextDensity;
-      renderer.setPixelRatio(density);
-      renderer.setSize(width, height, false);
-      sky.resize(width, height, density);
-    },
-    setPlanetPosition(id: string, position: Vec3) {
-      bodies.get(id)?.group.position.set(...position);
-    },
-    showOrbits(selectedId: string, opacity: number) {
-      orbitGroup.visible = opacity > 0;
-      if (!orbitGroup.visible) return;
-      orbitMaterial.opacity = .55 * opacity;
-      selectedOrbitMaterial.opacity = .75 * opacity;
-      for (const [planetId, line] of orbits) {
-        line.material = planetId === selectedId ? selectedOrbitMaterial : orbitMaterial;
-      }
-    },
-    project(position: Vec3) {
-      projected.set(...position).applyMatrix4(activeCamera.matrixWorldInverse);
-      if (-projected.z < activeCamera.near || -projected.z > activeCamera.far) return;
-      projected.applyMatrix4(activeCamera.projectionMatrix);
-      return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
-    },
-    draw(view: SpaceCamera, elapsedHours = 0, frameLight = light) {
-      const camera = view.projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
-      activeCamera = camera;
-      camera.near = view.near;
-      camera.far = view.far;
-      let centerX: number, centerY: number;
-      if (view.projection === 'orthographic') {
-        const { left, right, top, bottom } = view.bounds;
-        Object.assign(orthographicCamera, view.bounds);
-        orthographicCamera.updateProjectionMatrix();
-        centerX = -left / (right - left);
-        centerY = top / (top - bottom);
+      // Finish dimming before the black hole switches to its baked sky.
+      const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, (progress ?? 1) * 2));
+      const skyBrightness = galaxyOverviewBrightness
+        + (systemGalaxyVolumeBrightness - galaxyOverviewBrightness) * skyFade;
+      const drawSky = () => {
+        const sky = systemGalaxyFrame(sample.view, system.position, width, height);
+        galaxyLayer.draw(sky, density, skyBrightness);
+      };
+      if (sample.drawSystem) {
+        systemLayer.draw(sample.view, hours, system.position, emission => {
+          begin(emission, !flying && !system.blackHole);
+          if (!system.blackHole) drawSky();
+        }, detail);
       } else {
-        [centerX, centerY] = view.center ?? [.5, .5];
-        const w = Math.max(1, width);
-        const h = Math.max(1, height);
-        perspectiveCamera.fov = view.verticalFov;
-        perspectiveCamera.setViewOffset(w, h, (.5 - centerX) * w, (.5 - centerY) * h, w, h);
+        begin(undefined, false);
+        drawSky();
       }
-      camera.position.set(...view.position);
-      camera.up.set(...(view.up ?? [0, 1, 0]));
-      camera.lookAt(target.set(...view.target));
-      camera.updateMatrixWorld();
-      sky.camera.quaternion.copy(camera.quaternion);
-      sky.setProjection(view.projection === 'perspective' ? view.verticalFov : undefined, centerX, centerY);
-      sky.camera.updateMatrixWorld();
-      const exposure = view.exposure ?? 1;
-      const starBounds = star.update(frameLight, camera, sky.camera, elapsedHours, exposure);
-      captureStellarCoverage.value = Boolean(starBounds);
-      if (frameLight) {
-        for (const body of bodies.values()) body.prepareView(camera, frameLight, view.projection === 'perspective', elapsedHours, exposure);
+    }
+  }
+
+  const observer = new ResizeObserver(invalidate);
+  observer.observe(canvas);
+  motion.addEventListener('change', invalidate, { signal });
+  document.addEventListener('visibilitychange', () => {
+    previousTime = undefined;
+    if (document.hidden) {
+      quality.reset(contextLost);
+      cancelAnimationFrame(frame);
+      frame = 0;
+    } else invalidate();
+  }, { signal });
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    contextLost = true;
+    quality.reset(true);
+    contextRevision++;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    progress = undefined;
+    previousTime = undefined;
+    setFlying(false);
+  }, { signal });
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    quality.reset();
+    failed = false;
+    shaderFailed = false;
+    presented = null;
+    verifyFrame = true;
+    galaxyLayer.invalidate();
+    try {
+      prepareSharedShaders();
+      if (sceneSystem) prepareSystemShaders();
+      invalidate();
+    } catch (error) {
+      reportRenderError(error);
+    }
+  }, { signal });
+
+  prepareSharedShaders();
+
+  return {
+    setDestination(next: SpaceDestination) {
+      if (destination === next) return;
+      destination = next;
+      if (!next) {
+        quality.reset(contextLost);
+        presented = null;
+        progress = undefined;
+        previousTime = undefined;
+        setFlying(false);
       }
-      if (starBounds) bloom.begin(canvas.width, canvas.height, starBounds, star.emission);
-      renderer.setClearColor(starBounds ? captureBackground : background, starBounds ? 0 : 1);
-      renderer.clear();
-      renderer.render(sky.scene, sky.camera);
-      renderer.clearDepth();
-      renderer.render(scene, camera);
-      if (starBounds) bloom.present();
+      invalidate();
+    },
+    setGalaxy(next: GalaxyFrame) {
+      galaxy = next;
+      invalidate();
+    },
+    setSystem(system: StarSystem, world: SpaceScene) {
+      sceneSystem = system;
+      stellarRadius = Math.max(0, ...(world.lights ?? []).map(light => light.radius));
+      local = undefined;
+      systemLayer.setScene(world);
+      prepareSystemShaders();
+    },
+    setPlanetPosition: systemLayer.setPlanetPosition,
+    prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
+    showOrbits: systemLayer.showOrbits,
+    project: systemLayer.project,
+    requestSystemUpdate(update: FrameRequestCallback) {
+      updateSystem = update;
+      invalidate();
+    },
+    cancelSystemUpdate(update: FrameRequestCallback) {
+      if (updateSystem === update) updateSystem = undefined;
+    },
+    setCamera(camera: SpaceCamera, hours: number) {
+      resizeViewport();
+      systemLayer.prepareCamera(camera);
+      local = { camera, hours };
     },
     dispose() {
-      for (const body of bodies.values()) body.dispose();
-      for (const texture of textures.values()) texture.dispose();
-      geometry.dispose();
-      clearOrbits();
-      orbitMaterial.dispose();
-      selectedOrbitMaterial.dispose();
-      star.dispose();
-      bloom.dispose();
-      sky.dispose();
+      contextRevision++;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      listeners.abort();
+      quality.reset(contextLost);
+      systemLayer.dispose();
+      galaxyLayer.dispose();
+      hdr.dispose();
       renderer.dispose();
     },
   };
 }
+
+export type SpaceRenderer = ReturnType<typeof createSpaceRenderer>;

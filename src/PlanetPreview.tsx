@@ -1,22 +1,20 @@
 import { useEffect, useState } from 'react';
-import type { Planet } from './planets';
-import { thumbnails } from './thumbnails';
+import { loadPlanetPreview, planetPreviewSize } from './planet-preview-source';
+import { planetAppearance, type Planet } from './planets';
 
-export function PlanetPreview({ planet, className, alt = '' }: { planet: Planet; className?: string; alt?: string }) {
-  const image = thumbnails[planet.id];
-  const [preview, setPreview] = useState<{ planet: Planet; image: string }>();
-  const source = image ?? (preview?.planet === planet ? preview.image : undefined);
+export function PlanetPreview({ planet, className, alt = '', size = planetPreviewSize }: {
+  planet: Planet; className?: string; alt?: string; size?: number;
+}) {
+  const [preview, setPreview] = useState<{ planet: Planet; size: number; image: string }>();
+  const source = preview?.planet === planet && preview.size === size ? preview.image : undefined;
 
   useEffect(() => {
-    if (image) return;
     let active = true;
-    void import('./planet-preview').then(({ generatedPlanetPreview }) => {
-      if (!active) return;
-      const generated = generatedPlanetPreview(planet.appearance);
-      if (generated) setPreview({ planet, image: generated });
+    void loadPlanetPreview(planetAppearance(planet), size).then(generated => {
+      if (active && generated) setPreview({ planet, size, image: generated });
     });
     return () => { active = false; };
-  }, [image, planet]);
+  }, [planet, size]);
 
   return source ? <img className={className} src={source} alt={alt} width="124" height="124" />
     : <span className={`generated-preview generated-preview--${planet.appearance.terrain}${className ? ` ${className}` : ''}`}

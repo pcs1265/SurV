@@ -1,0 +1,96 @@
+import {
+  Camera, HalfFloatType, Matrix3, Matrix4, Mesh, PerspectiveCamera, PlaneGeometry, RepeatWrapping,
+  Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
+} from 'three';
+import { galaxyFocalLength } from './galaxy-camera';
+import { navigationFov } from './map-motion';
+import type { Vec3 } from './space-scene';
+
+const screenVertex = /* glsl */ `
+  varying vec2 screenPoint;
+  void main() {
+    screenPoint = position.xy;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+export const sampleBlackHoleSky = /* glsl */ `
+  uniform sampler2D skyMap;
+  const float pi = 3.14159265359;
+
+  vec3 skyLight(vec3 direction) {
+    float longitude = atan(direction.z, direction.x);
+    float latitude = asin(clamp(direction.y, -1.0, 1.0));
+    return texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb;
+  }
+`;
+
+export function createBlackHoleSky(
+  renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
+) {
+  const geometry = new PlaneGeometry(2, 2);
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  const texture = new WebGLRenderTarget(1, 1, {
+    depthBuffer: false, wrapS: RepeatWrapping, ...(halfFloat ? { type: HalfFloatType } : {}),
+  });
+  const viewportSize = new Vector2();
+  const maxSkyWidth = Math.min(4096, renderer.capabilities.maxTextureSize);
+  const projectionToView = new Matrix4();
+  const viewToSky = new Matrix3();
+  const perspective = { value: true };
+  const backgroundMaterial = new ShaderMaterial({
+    uniforms: { skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
+    vertexShader: screenVertex,
+    fragmentShader: /* glsl */ `
+      ${sampleBlackHoleSky}
+      uniform mat4 projectionToView;
+      uniform mat3 viewToSky;
+      uniform bool perspective;
+      uniform float radianceScale;
+      varying vec2 screenPoint;
+
+      void main() {
+        vec3 ray = perspective ? normalize((projectionToView * vec4(screenPoint, 0.0, 1.0)).xyz) : vec3(0.0, 0.0, -1.0);
+        gl_FragColor = vec4(skyLight(viewToSky * ray) * radianceScale, 0.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const background = new Mesh(geometry, backgroundMaterial);
+  background.frustumCulled = false;
+  background.visible = false;
+  scene.add(background);
+
+  let bakedAt: Vec3 | undefined;
+
+  return {
+    texture: texture.texture,
+    viewToSky,
+    update(camera: Camera, position: Vec3) {
+      // Match the normal view's angular pixel size near its center. Quantize the
+      // capture size so a small resize doesn't force a fresh all-sky render.
+      const focal = galaxyFocalLength(renderer.getSize(viewportSize).y, navigationFov);
+      const width = Math.min(maxSkyWidth, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
+      if (bakedAt !== position || texture.width !== width) {
+        texture.setSize(width, width / 2);
+        const previousTarget = renderer.getRenderTarget();
+        renderer.setRenderTarget(texture);
+        drawPanorama(position);
+        renderer.setRenderTarget(previousTarget);
+        bakedAt = position;
+      }
+      background.visible = true;
+      perspective.value = camera instanceof PerspectiveCamera;
+      projectionToView.copy(camera.projectionMatrixInverse);
+      viewToSky.setFromMatrix4(camera.matrixWorld);
+    },
+    invalidate() { bakedAt = undefined; },
+    dispose() {
+      background.removeFromParent();
+      backgroundMaterial.dispose();
+      geometry.dispose();
+      texture.dispose();
+    },
+  };
+}

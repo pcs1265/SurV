@@ -1,54 +1,163 @@
-import { createTexture } from './terrain';
-import type { PlanetAppearance } from './space-scene';
+import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
+import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
+import { createTexture, terrainRelief } from './terrain';
+import { mix, TAU } from './spherical-noise';
+import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
+import { linearToDisplay, srgbToLinear } from './hdr-color';
 
-const previews = new Map<string, string>();
-const size = 124;
-const textureWidth = 256;
-const textureHeight = 128;
+function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
+  const longitude = Math.atan2(x, z) / TAU + .23;
+  const latitude = Math.asin(Math.max(-1, Math.min(1, -y))) / Math.PI + .5;
+  const u = (longitude * width + width) % width;
+  const v = latitude * (height - 1);
+  const left = Math.floor(u), top = Math.floor(v);
+  const right = (left + 1) % width, bottom = Math.min(height - 1, top + 1);
+  const du = u - left, dv = v - top;
+  return (channel: number) => mix(
+    mix(data[(top * width + left) * stride + channel], data[(top * width + right) * stride + channel], du),
+    mix(data[(bottom * width + left) * stride + channel], data[(bottom * width + right) * stride + channel], du),
+    dv,
+  ) / 255;
+}
 
-export function generatedPlanetPreview(appearance: PlanetAppearance) {
-  const key = `${appearance.terrain}:${appearance.seed}:${appearance.surfaceVariant ?? 0}:${appearance.cloudAltitude ?? 0}`;
-  const cached = previews.get(key);
-  if (cached) return cached;
+const sun = [-.59, .44, .67] as const;
+const solarElevation = (x: number, y: number, z: number) => sun[0] * x + sun[1] * y + sun[2] * z;
 
-  const canvas = document.createElement('canvas');
+function terrainLighting(texture: Uint8Array, width: number, height: number, x: number, y: number, z: number,
+  elevation: number) {
+  const angle = solarElevation(x, y, z);
+  if (angle <= 0) return 0;
+  const { heightScale, shadowSteps, shadowStart, shadowStepScale, shadowBias } = terrainRelief;
+  function heightAt(px: number, py: number, pz: number, radius: number) {
+    return textureSample(texture, width, height, 4, px / radius, py / radius, pz / radius)(3) * heightScale;
+  }
+
+  const stepSize = TAU / width;
+  const tx = sun[0] - angle * x, ty = sun[1] - angle * y, tz = sun[2] - angle * z;
+  const front = [x + tx * stepSize, y + ty * stepSize, z + tz * stepSize] as const;
+  const back = [x - tx * stepSize, y - ty * stepSize, z - tz * stepSize] as const;
+  const slope = (heightAt(...front, Math.hypot(...front)) - heightAt(...back, Math.hypot(...back))) / (2 * stepSize);
+  const direct = Math.max(0, angle - slope) / Math.hypot(1, slope);
+  if (direct <= 0) return 0;
+
+  const origin = 1 + elevation * heightScale;
+  let visibility = 1;
+  for (let step = 0; step < shadowSteps; step++) {
+    const distance = shadowStart + shadowStepScale * step * step;
+    const px = x * origin + sun[0] * distance;
+    const py = y * origin + sun[1] * distance;
+    const pz = z * origin + sun[2] * distance;
+    const radius = Math.hypot(px, py, pz);
+    const rayHeight = radius - 1;
+    if (rayHeight > heightScale) break;
+    const blocker = heightAt(px, py, pz, radius);
+    const penumbra = shadowBias + distance * .005;
+    const clearance = Math.min(1, Math.max(0, .5 + (rayHeight - blocker + shadowBias) / (2 * penumbra)));
+    visibility = Math.min(visibility, clearance * clearance * (3 - 2 * clearance));
+    if (visibility <= 0) break;
+  }
+  return direct * visibility;
+}
+
+export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCanvasElement | OffscreenCanvas, size: number) {
+  const layers = orderedAtmosphereLayers(appearance.atmosphere);
   canvas.width = canvas.height = size;
   const context = canvas.getContext('2d');
   if (!context) return;
   const image = context.createImageData(size, size);
+  const textureWidth = size * 2, textureHeight = size;
+  const layerTextureWidth = size, layerTextureHeight = size / 2;
   const texture = createTexture(appearance, textureWidth, textureHeight);
-  for (let row = 0; row < size; row++) {
-    const y = (.5 - (row + .5) / size) * 2.14;
-    for (let column = 0; column < size; column++) {
-      const x = ((column + .5) / size - .5) * 2.14;
-      const radiusSquared = x * x + y * y;
-      if (radiusSquared >= 1) continue;
-      const z = Math.sqrt(1 - radiusSquared);
-      const longitude = Math.atan2(x, z) / (2 * Math.PI) + .23;
-      const latitude = Math.asin(-y) / Math.PI + .5;
-      const u = (longitude * textureWidth + textureWidth) % textureWidth;
-      const v = latitude * (textureHeight - 1);
-      const columnStart = Math.floor(u), rowStart = Math.floor(v);
-      const columnEnd = (columnStart + 1) % textureWidth;
-      const rowEnd = Math.min(textureHeight - 1, rowStart + 1);
-      const du = u - columnStart, dv = v - rowStart;
-      const top = rowStart * textureWidth, bottom = rowEnd * textureWidth;
-      const sample = (channel: number) =>
-        (texture[(top + columnStart) * 4 + channel] * (1 - du) + texture[(top + columnEnd) * 4 + channel] * du) * (1 - dv)
-        + (texture[(bottom + columnStart) * 4 + channel] * (1 - du) + texture[(bottom + columnEnd) * 4 + channel] * du) * dv;
-      const pixel = (row * size + column) * 4;
-      const clouds = appearance.cloudAltitude ? sample(3) / 255 * .75 : 0;
-      const sunlight = Math.max(0, -.59 * x + .44 * y + .67 * z);
-      const shade = Math.sqrt(.028 + sunlight * .9);
-      for (let channel = 0; channel < 3; channel++) {
-        image.data[pixel + channel] = (sample(channel) * (1 - clouds) + 236 * clouds) * shade;
+  const gasGiant = appearance.terrain === 'gas';
+  const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
+  const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
+  const shells = layers.flatMap((layer, index) => {
+    const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);
+    const slices = layer.kind === 'aurora' ? 12 : 1;
+    return Array.from({ length: slices }, (_, slice) => {
+      const height = (slice + .5) / slices;
+      const thickness = atmosphereLayerThickness(layer);
+      const radius = 1 + layer.altitude + thickness * height;
+      const halfSlice = layer.kind === 'aurora' ? thickness / (2 * slices) : 0;
+      let bands: { tint: number[]; peak: number }[] = [];
+      if (layer.kind === 'aurora') {
+        const scale = layer.intensity / slices;
+        const emission = (band: keyof typeof auroraBands, color: readonly number[]) => {
+          const strength = scale * auroraBandScales[band] * auroraBand(height, auroraBands[band]);
+          return { tint: color.map(value => value * strength), peak: Math.max(...color) * strength };
+        };
+        bands = layer.spectrum === 'hydrogen'
+          ? [emission('hydrogen', layer.color)]
+          : [
+            emission('oxygenGreen', layer.color),
+            emission('oxygenRed', layer.upperColor ?? layer.color),
+            emission('nitrogen', nitrogenColor),
+          ];
       }
-      image.data[pixel + 3] = Math.min(1, (1 - radiusSquared) * 64) * 255;
+      return { layer, mask, radius, halfSlice, bands };
+    });
+  }).sort((a, b) => a.radius - b.radius);
+  for (let row = 0; row < size; row++) {
+    const y = (.5 - (row + .5) / size) * 2.24;
+    for (let column = 0; column < size; column++) {
+      const x = ((column + .5) / size - .5) * 2.24;
+      const radiusSquared = x * x + y * y;
+      let alpha = Math.min(1, Math.max(0, .5 + (1 - radiusSquared) * size / 4.48));
+      if (gasGiant) {
+        const radial = Math.sqrt(radiusSquared);
+        const tangentColumn = Math.sqrt(TAU / cloudDeckScaleHeight) * Math.exp((1 - radial) / cloudDeckScaleHeight);
+        alpha = 1 - Math.exp(-tangentColumn);
+      }
+      const color = [0, 0, 0];
+      if (alpha > 0) {
+        const surfaceRadius = Math.max(gasGiant ? 1.025 : 1, Math.sqrt(radiusSquared));
+        const z = Math.sqrt(Math.max(0, surfaceRadius ** 2 - radiusSquared)) / surfaceRadius;
+        const normalX = x / surfaceRadius, normalY = y / surfaceRadius;
+        const sample = textureSample(texture, textureWidth, textureHeight, 4, normalX, normalY, z);
+        const direct = gasGiant
+          ? Math.max(0, solarElevation(normalX, normalY, z))
+          : terrainLighting(texture, textureWidth, textureHeight, normalX, normalY, z, sample(3));
+        const shade = .028 + direct * .9;
+        for (let channel = 0; channel < 3; channel++) color[channel] = srgbToLinear(sample(channel)) * shade * alpha;
+      }
+      // The thumbnail uses the same surface and layer masks with simplified lighting.
+      for (const { layer, radius, halfSlice, mask, bands } of shells) {
+        const depthSquared = (radius + halfSlice) ** 2 - radiusSquared;
+        if (depthSquared <= 0) continue;
+        const front = Math.sqrt(depthSquared);
+        const back = halfSlice > 0 ? Math.sqrt(Math.max(0, (radius - halfSlice) ** 2 - radiusSquared)) : front;
+        const z = (front + back) * .5;
+        const sampleRadius = Math.sqrt(radiusSquared + z * z);
+        const sample = textureSample(mask, layerTextureWidth, layerTextureHeight, layerTextureChannels, x / sampleRadius, y / sampleRadius, z / sampleRadius);
+        const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
+        if (layer.kind === 'cloud') {
+          const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.3, z / radius));
+          const shade = .005 + Math.max(0, sun);
+          for (let channel = 0; channel < 3; channel++) {
+            color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
+          }
+          alpha = mix(alpha, 1, opacity);
+        } else {
+          const slant = Math.min(1 / .3, (front - back) / (2 * halfSlice));
+          const night = layer.spectrum === 'hydrogen' ? 1 : 1 - .84 * Math.min(1, Math.max(0, (sun + .25) / .55));
+          for (let band = 0; band < bands.length; band++) {
+            const { tint, peak } = bands[band];
+            const glow = sample(band) * slant * night;
+            for (let channel = 0; channel < 3; channel++) color[channel] += tint[channel] * glow;
+            alpha = Math.max(alpha, Math.min(1, (glow * peak) ** (1 / 2.2)));
+          }
+        }
+      }
+      if (alpha <= 0) continue;
+      const pixel = (row * size + column) * 4;
+      for (let channel = 0; channel < 3; channel++) color[channel] /= alpha;
+      linearToDisplay(color);
+      for (let channel = 0; channel < 3; channel++) {
+        image.data[pixel + channel] = 255 * color[channel];
+      }
+      image.data[pixel + 3] = alpha * 255;
     }
   }
   context.putImageData(image, 0, 0);
-  const preview = canvas.toDataURL();
-  if (previews.size >= 40) previews.delete(previews.keys().next().value!);
-  previews.set(key, preview);
-  return preview;
+  return true;
 }

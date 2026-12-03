@@ -1,6 +1,7 @@
 import type { PlanetAppearance } from './space-scene';
 import type { CelestialRotation } from './celestial-rotation';
 import { atmosphereOptics, type PlanetAtmosphere } from './atmosphere';
+import { condensateClouds } from './cloud-climate';
 import { earthGravityParameter, standardGravity, stellarLuminosity, type Orbit } from './stellar-system';
 
 export interface Planet {
@@ -16,6 +17,7 @@ export interface Planet {
   bondAlbedo: number;
   spin: CelestialRotation;
   orbit: Orbit;
+  orbitCenter?: 'primary';
   atmosphere: PlanetAtmosphere;
   resources: string[];
 }
@@ -26,7 +28,7 @@ export const planets: Planet[] = [
     radiusKm: 6130, massEarth: .869, bondAlbedo: .29, temperatureC: 16,
     spin: { tiltDegrees: 24.6, azimuthDegrees: 54, primeMeridianDegrees: 12, periodHours: 26 },
     orbit: { semiMajorAxisAu: .74, eccentricity: .027, inclinationDegrees: 1.4, ascendingNodeDegrees: 14, periapsisDegrees: 12, epochMeanAnomalyDegrees: 12 },
-    appearance: { terrain: 'ocean', seed: 18, cloudAltitude: .009 },
+    appearance: { terrain: 'ocean', seed: 18 },
     atmosphere: {
       pressureBar: .84,
       composition: [{ gas: 'nitrogen', percent: 77.91 }, { gas: 'oxygen', percent: 21.1 }, { gas: 'argon', percent: .94 }, { gas: 'carbonDioxide', percent: .046 }, { gas: 'ozone', percent: .004 }],
@@ -36,6 +38,10 @@ export const planets: Planet[] = [
         aerosols: { scaleHeight: .013, opticalDepth550: .034, angstromExponent: 1.1, singleScatteringAlbedo: [.97, .97, .97], asymmetry: [.48, .53, .56] },
         absorptionScaleHeight: .038,
         airglow: { altitude: .044, width: .016, emission: [.001, .008, .017] },
+        layers: [
+          { kind: 'aurora', altitude: 90 / 6130, thickness: 335 / 6130, latitude: 69,
+            color: [.24, 1, .26], upperColor: [1, .035, .024], intensity: .27 },
+        ],
       },
     },
     description: '넓은 바다 사이로 숲이 덮인 대륙이 이어집니다. 극지의 만년설과 계절풍을 저궤도에서 관측할 수 있습니다.',
@@ -67,12 +73,17 @@ export const planets: Planet[] = [
     appearance: { terrain: 'gas', seed: 77 },
     atmosphere: {
       pressureBar: .62,
-      composition: [{ gas: 'hydrogen', percent: 87 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }],
+      composition: [{ gas: 'hydrogen', percent: 86.88 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }, { gas: 'ammonia', percent: .12 }],
       optics: {
         height: .16,
         molecularScaleHeight: .041,
         aerosols: { scaleHeight: .019, opticalDepth550: .095, angstromExponent: .2, singleScatteringAlbedo: [.94, .95, .96], asymmetry: [.57, .59, .61] },
         absorptionScaleHeight: .033,
+        layers: [
+          // Galileo saw visible hydrogen emission as red. The published blue image is tinted.
+          { kind: 'aurora', spectrum: 'hydrogen', altitude: .026, thickness: .023, latitude: 72,
+            color: [1, .17, .12], intensity: .13 },
+        ],
       },
     },
     description: '두꺼운 대기의 구름 띠가 서로 다른 속도로 흐릅니다. 띠가 만나는 곳에서는 소용돌이가 길게 늘어납니다.',
@@ -104,7 +115,10 @@ export function surfaceGravity(planet: Planet) {
 }
 
 export function planetAppearance(planet: Planet): PlanetAppearance {
-  return { ...planet.appearance, atmosphere: atmosphereOptics(planet.atmosphere, surfaceGravity(planet)) };
+  const optics = atmosphereOptics(planet.atmosphere, surfaceGravity(planet));
+  const layers = optics.layers ?? [];
+  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain);
+  return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
 }
 
 export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLuminosity) {
@@ -117,11 +131,7 @@ export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLumino
   };
 }
 
-export const minZoom = 0.7;
+export const minZoom = 0.25;
 export const maxZoom = 1.8;
 
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-export function zoomBy(zoom: number, difference: number) {
-  return clamp(Math.round((zoom + difference) * 100) / 100, minZoom, maxZoom);
-}

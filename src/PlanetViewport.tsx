@@ -1,71 +1,80 @@
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { maxZoom, minZoom } from './planets';
-import { mapMaxZoom, mapMinZoom } from './map-motion';
+import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref, type RefObject } from 'react';
 import type { StarSystem } from './galaxy';
-import { systemHref } from './navigation';
-import { PlanetPreview } from './PlanetPreview';
-import { MapGestureHelp } from './MapGestureHelp';
-import type { mountViewport, ObservationView, SkyMarker } from './viewport-controls';
+import type { CameraStatus } from './ExplorerHud';
+import type { SpaceRenderer } from './space-renderer';
+import type { BlackHolePose, mountViewport, ObservationView, SkyMarker, ZoomLimit } from './viewport-controls';
 
-export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
+export interface ViewportActions {
+  zoom: (direction: -1 | 1) => void;
+  reset: () => void;
+  togglePlaying: () => void;
+  toggleTimeAcceleration: () => void;
+  setDiskInclination: (inclination: number) => void;
+}
+
+export interface ViewportStatus extends CameraStatus {
+  timeEnabled: boolean;
+  playing: boolean;
+  timeAccelerated: boolean;
+  flying: boolean;
+  blackHolePose?: BlackHolePose;
+}
+
+export function PlanetViewport({ ref, system, view, canvas, active, renderer, frameReady, travelling, onSelectBody, onError, onCameraStatus }: {
+  ref: Ref<ViewportActions>;
+  onCameraStatus: (status: ViewportStatus) => void;
   system: StarSystem;
   view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
   onSelectBody: (id: string) => void;
+  onError: (error: unknown) => void;
   active: boolean;
+  renderer?: SpaceRenderer;
+  frameReady: boolean;
+  travelling: boolean;
 }) {
-  const { star, planets } = system;
+  const { star, blackHole, planets } = system;
+  const central = blackHole ?? star;
   const input = useRef<HTMLDivElement>(null);
-  const dock = useRef<HTMLElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
-  const [zoom, setZoom] = useState(1);
-  const [available, setAvailable] = useState(true);
+  const [zoomLimit, setZoomLimit] = useState<ZoomLimit>(null);
   const [mounted, setMounted] = useState(false);
   const [shown, setShown] = useState(view);
   const [flight, setFlight] = useState<ObservationView | null>(null);
+  const [blackHolePose, setBlackHolePose] = useState<BlackHolePose>();
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
   const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const controlsEnabled = mounted && available;
+  const [timeAccelerated, setTimeAccelerated] = useState(false);
+  const controlsEnabled = mounted && frameReady && (!blackHole || blackHolePose !== undefined);
   const mapVisible = shown.kind === 'map' && controlsEnabled;
-  const orbitEnabled = controlsEnabled && !flight;
-  const mapControls = view.kind === 'map';
-  const lowerZoom = mapControls ? mapMinZoom : minZoom;
-  const upperZoom = mapControls ? mapMaxZoom : maxZoom;
-  const body = view.kind === 'planet' ? view.planet : star;
-  const shownBody = shown.kind === 'planet' ? shown.planet : star;
-  const subtitle = flight && controlsEnabled ? '비행 중' : view.kind === 'map' ? '' : body.type;
+  const orbitEnabled = controlsEnabled && !flight && !travelling;
+  const shownBody = shown.kind === 'planet' ? shown.planet
+    : shown.kind === 'central' && system.binary && shown.bodyId === system.binary.companion.id ? system.binary.companion : central;
+  const flying = Boolean(flight && !travelling && controlsEnabled);
 
   useEffect(() => {
     const target = canvas.current!;
     const listeners = new AbortController();
     const { signal } = listeners;
-    const onContextLost = (event: Event) => {
-      event.preventDefault();
-      setAvailable(false);
-    };
-    const onContextRestored = () => setAvailable(true);
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     motion.addEventListener('change', event => {
       if (event.matches) setPlaying(false);
     }, { signal });
 
-    target.addEventListener('webglcontextlost', onContextLost, { signal });
-    target.addEventListener('webglcontextrestored', onContextRestored, { signal });
+    target.addEventListener('webglcontextlost', () => setBlackHolePose(undefined), { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
-      if (signal.aborted) return;
-      viewport.current = mountViewport(target, input.current!, system, setZoom, setMarkers, setShown, setFlight);
+      if (signal.aborted || !renderer) return;
+      viewport.current = mountViewport(renderer, target, input.current!, system, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose);
       setMounted(true);
     }).catch(error => {
-      if (signal.aborted) return;
-      console.warn('Planet renderer is unavailable', error);
-      setAvailable(false);
+      if (!signal.aborted) onError(error);
     });
     return () => {
       listeners.abort();
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, [canvas, system]);
+  }, [renderer, canvas, system, onError]);
 
   useEffect(() => {
     if (mounted) viewport.current?.requestView(view);
@@ -76,100 +85,55 @@ export function PlanetViewport({ system, view, canvas, active, onSelectBody }: {
   }, [mounted, active]);
 
   useEffect(() => {
-    if (mounted) viewport.current?.setPlaying(playing);
-  }, [mounted, playing]);
+    if (mounted) viewport.current?.setTravelling(travelling);
+  }, [mounted, travelling]);
 
   useEffect(() => {
-    if (active) dock.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [active, view]);
+    if (mounted) viewport.current?.setClock(playing, timeAccelerated ? 86_400 : 1);
+  }, [mounted, playing, timeAccelerated]);
+
+  useImperativeHandle(ref, () => ({
+    zoom: direction => viewport.current?.adjustZoom(direction),
+    reset: () => viewport.current?.reset(),
+    togglePlaying: () => setPlaying(value => !value),
+    toggleTimeAcceleration: () => setTimeAccelerated(value => !value),
+    setDiskInclination: inclination => viewport.current?.setDiskInclination(inclination),
+  }), []);
+
+  useEffect(() => {
+    onCameraStatus({
+      enabled: orbitEnabled, atMin: zoomLimit === 'minimum', atMax: zoomLimit === 'maximum',
+      timeEnabled: controlsEnabled, playing, timeAccelerated, flying, blackHolePose,
+    });
+  }, [blackHolePose, controlsEnabled, flying, onCameraStatus, orbitEnabled, playing, timeAccelerated, zoomLimit]);
 
   return (
-    <section className="viewer" aria-labelledby="viewer-title">
-      <div className="viewer-heading">
-        <div className="view-caption">
-          <div className={`viewer-kicker ${view.kind === 'planet' ? 'planet-code' : 'eyebrow'}`}>
-            {view.kind === 'planet' ? view.planet.code : view.kind === 'star' ? '중심 항성' : system.architecture}
-          </div>
-          <h1 id="viewer-title" data-page-heading tabIndex={-1}>{view.kind === 'map' ? '궤도 지도' : body.name}</h1>
-          <p aria-live="polite">{subtitle}</p>
+    <>
+      <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
+        aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? '행성 지형' : blackHole ? '강착원반' : '광구'}`}
+        aria-describedby="explorer-help" hidden={!orbitEnabled} />
+      {controlsEnabled && !travelling && (
+        <div className="sky-markers">
+          {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
+            const entry = planets.find(candidate => candidate.id === id);
+            const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
+            const destination = flight?.kind === 'planet' ? flight.planet.id === id
+              : flight?.kind === 'central' && id === (flight.bodyId ?? central.id);
+            return (
+              <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
+                style={{
+                  left: `${x * 100}%`, top: `${y * 100}%`, opacity,
+                  '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
+                } as CSSProperties}>
+                <span className="marker-dot" aria-hidden="true" onClick={() => onSelectBody(id)} />
+                <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
+                  aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
+                  onClick={() => onSelectBody(id)}>{name}</button>
+              </div>
+            );
+          })}
         </div>
-        {view.kind === 'planet' && <a className="details-link" href={systemHref(system, `planet/${view.planet.id}/details`)}>행성 정보</a>}
-        {view.kind === 'star' && <a className="details-link" href={systemHref(system, 'star')}>항성 정보</a>}
-      </div>
-      <div className="stage" id="planet-view">
-        <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
-          aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'star' ? '광구' : '행성 지형'}`} aria-describedby="viewer-help" hidden={!orbitEnabled} />
-        {controlsEnabled && (
-          <div className="sky-markers">
-            {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
-              const entry = planets.find(candidate => candidate.id === id);
-              const left = entry && planets.indexOf(entry) % 2 === 0;
-              const destination = flight?.kind === 'planet' ? flight.planet.id === id
-                : flight?.kind === 'star' && id === star.id;
-              return (
-                <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
-                  style={{
-                    left: `${x * 100}%`, top: `${y * 100}%`, opacity,
-                    '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
-                  } as CSSProperties}>
-                  <span className="marker-dot" aria-hidden="true" onClick={() => onSelectBody(id)} />
-                  <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
-                    aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
-                    onClick={() => onSelectBody(id)}>{name}</button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!controlsEnabled && (
-          <div className="planet-fallback">
-            {view.kind === 'map' ? (
-              <ul className="fallback-list">
-                <li><a href={systemHref(system, 'star/observe')}>{star.name}</a></li>
-                {planets.map(entry => (
-                  <li key={entry.id}><a href={systemHref(system, `planet/${entry.id}`)}>{entry.name}</a></li>
-                ))}
-              </ul>
-            ) : view.kind === 'star' ? (
-              <div className="star-preview" role="img" aria-label={`${star.name} 미리보기`} />
-            ) : <PlanetPreview planet={view.planet} alt={`${view.planet.name} 행성`} />}
-            {!available && <p role="status">이 브라우저에서 3D 관측을 사용할 수 없습니다.</p>}
-          </div>
-        )}
-      </div>
-      <div className="viewer-footer">
-        <div className="viewer-tools">
-          <div className="controls" role="group" aria-label="관측 화면 조작">
-            <button type="button" aria-label={playing ? '시간 일시정지' : '시간 재생'}
-              title={playing ? '시간 일시정지' : '시간 재생 · 초당 30분'} disabled={!controlsEnabled}
-              onClick={() => setPlaying(value => !value)}>
-              <span key={String(playing)} className={playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
-            </button>
-            <button type="button" aria-label="축소" title="축소" disabled={!orbitEnabled || zoom <= lowerZoom}
-              onClick={() => viewport.current?.adjustZoom(-.1)}>−</button>
-            <button type="button" aria-label="확대" title="확대" disabled={!orbitEnabled || zoom >= upperZoom}
-              onClick={() => viewport.current?.adjustZoom(.1)}>+</button>
-            <button type="button" className="icon-button" aria-label="시점 초기화" title="시점 초기화"
-              disabled={!orbitEnabled} onClick={() => viewport.current?.reset()}>
-              <span className="reset-icon" aria-hidden="true" />
-            </button>
-          </div>
-          <p id="viewer-help" className="viewer-help">
-            {mapControls ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
-          </p>
-        </div>
-        <nav ref={dock} className="body-dock" aria-label="관측 대상">
-          <a href={systemHref(system, 'star/observe')} aria-current={view.kind === 'star' ? 'page' : undefined}>
-            <span className="star-icon" aria-hidden="true" />{star.name}
-          </a>
-          {planets.map(planet => (
-            <a key={planet.id} href={systemHref(system, `planet/${planet.id}`)}
-              aria-current={view.kind === 'planet' && view.planet === planet ? 'page' : undefined}>
-              <PlanetPreview planet={planet} />{planet.name}
-            </a>
-          ))}
-        </nav>
-      </div>
-    </section>
+      )}
+    </>
   );
 }

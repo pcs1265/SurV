@@ -1,16 +1,12 @@
 import { clamp } from './planets';
+import type { Vec3 } from './space-scene';
 
+export const navigationFov = 48;
+export const zoomStep = 1.2;
 export const mapMinZoom = .28;
 export const mapMaxZoom = 32;
-export const initialMapFraming = { panX: 0, panY: 0, zoom: 1 };
 
-interface MapFraming {
-  panX: number;
-  panY: number;
-  zoom: number;
-}
-
-interface MapPoint {
+export interface MapPoint {
   x: number;
   y: number;
 }
@@ -31,16 +27,23 @@ export function mapPinch(element: HTMLElement, touches: Iterable<MapPoint>) {
   };
 }
 
-export function transformMap<T extends MapFraming>(
-  camera: T, factor: number, from: MapPoint = { x: 0, y: 0 }, to = from,
-): T {
-  const zoom = clamp(camera.zoom * factor, mapMinZoom, mapMaxZoom);
-  const ratio = zoom / camera.zoom;
-  return {
-    ...camera, zoom,
-    panX: to.x + (camera.panX - from.x) * ratio,
-    panY: to.y + (camera.panY - from.y) * ratio,
-  };
+export function shiftMapPivot(
+  pivot: Vec3, forward: Vec3, up: Vec3, previousDistance: number, nextDistance: number,
+  width: number, height: number, focalLength: number, from: MapPoint = { x: 0, y: 0 }, to = from,
+): Vec3 {
+  // Keep the point on the plane through the pivot at the same pointer or pinch position.
+  const right: Vec3 = [
+    forward[1] * up[2] - forward[2] * up[1],
+    forward[2] * up[0] - forward[0] * up[2],
+    forward[0] * up[1] - forward[1] * up[0],
+  ];
+  const dx = (from.x * previousDistance - to.x * nextDistance) * width / focalLength;
+  const dy = (to.y * nextDistance - from.y * previousDistance) * height / focalLength;
+  return [
+    pivot[0] + right[0] * dx + up[0] * dy,
+    pivot[1] + right[1] * dx + up[1] * dy,
+    pivot[2] + right[2] * dx + up[2] * dy,
+  ];
 }
 
 export function mapWheelFactor(event: WheelEvent, height: number) {
