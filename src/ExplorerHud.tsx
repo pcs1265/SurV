@@ -130,9 +130,9 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           <div>
             <p className="planet-code">{target.code}</p>
             <h2 id="explorer-target-title" ref={targetHeading} tabIndex={-1}>{target.name}</h2>
+            <p className="target-meta" title={target.metadata}>{target.metadata}</p>
           </div>
         </div>
-        <p className="target-meta" title={target.metadata}>{target.metadata}</p>
         <div className="explorer-actions" inert={busy}>
           <a className="explorer-primary" href={target.primary.href}>{target.primary.label}</a>
           <a className="details-link" href={target.secondary.href}>{target.secondary.label}</a>
