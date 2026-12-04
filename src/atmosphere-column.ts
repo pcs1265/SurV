@@ -49,6 +49,9 @@ export function createAtmosphereColumnData(key: string) {
   // quadrature on every cell. These profiles depend only on the radius.
   function accumulate(b2: number, z: number, weight: number, out: Float64Array) {
     const r = Math.sqrt(Math.max(0, b2 + z * z));
+    // No observable ray traverses the opaque interior. Avoid integrating
+    // unphysical dense material there and overflowing half-float columns.
+    if (r < (giant ? innerRadius : 1)) return;
     const h = Math.max(0, r - 1);
     out[0] += weight * Math.exp(-h / hx) / hx;
     out[1] += weight * Math.exp(-h / hy) / hy;
