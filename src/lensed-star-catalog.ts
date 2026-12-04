@@ -148,6 +148,31 @@ export const encodeStarRadiance = /* glsl */ `
   }
 `;
 
+// Decode shared-exponent samples before interpolation to preserve faint radiance.
+export const samplePackedRadiance = /* glsl */ `
+  vec3 decodePackedRadiance(vec4 encoded) {
+    return encoded.rgb * exp2(round(encoded.a * 255.0) - 128.0);
+  }
+
+  vec3 samplePackedSky(sampler2D source, vec2 uv, bool wrapX) {
+    ivec2 size = textureSize(source, 0);
+    vec2 coordinate = uv * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(coordinate));
+    ivec2 a = clamp(base, ivec2(0), size - ivec2(1));
+    ivec2 b = clamp(base + ivec2(1), ivec2(0), size - ivec2(1));
+    if (wrapX) {
+      a.x = (base.x + size.x) % size.x;
+      b.x = (base.x + 1 + size.x) % size.x;
+    }
+    vec2 f = fract(coordinate);
+    vec3 bottom = mix(decodePackedRadiance(texelFetch(source, a, 0)),
+      decodePackedRadiance(texelFetch(source, ivec2(b.x, a.y), 0)), f.x);
+    vec3 top = mix(decodePackedRadiance(texelFetch(source, ivec2(a.x, b.y), 0)),
+      decodePackedRadiance(texelFetch(source, b, 0)), f.x);
+    return mix(bottom, top, f.y);
+  }
+`;
+
 export const sampleLensedStars = /* glsl */ `
   uniform highp sampler2D lensedStarDirections;
   uniform highp sampler2D lensedStarColors;
