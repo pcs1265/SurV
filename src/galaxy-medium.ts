@@ -251,6 +251,8 @@ export const galacticMedium = /* glsl */ `
         transmission *= through;
       }
     }
-    return light + transmission * vec3(0.0025, 0.0032, 0.007);
+    // Empty sightlines emit no light. A decorative blue floor becomes visible
+    // as a false sky glow when camera exposure increases.
+    return light;
   }
 `;
