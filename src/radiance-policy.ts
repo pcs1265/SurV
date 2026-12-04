@@ -3,11 +3,15 @@ import type { GraphicsSettings } from './graphics-settings';
 // Radiance 1 approximates a white Lambertian surface under Earth sunlight
 // (roughly 40,000 cd/m²). A pristine night sky is around 0.0002 cd/m².
 // The procedural volume and point sprites are not calibrated measurements.
-// Give diffuse light and unresolved stars independent reference conversions:
-// a volume sample near 0.05 maps to about 5e-9, while points concentrate flux
-// into a small visible footprint. HDR/map presentation retains its own gains.
-const diffuseCalibration = 1e-7;
+// Initial display calibration, shared by all spatial scales. A full
+// photometric model of the procedural galaxy is still unavailable.
+const diffuseCalibration = 8e-7;
 const pointCalibration = 2e-6;
+
+// Approximate all-sky irradiance of the unresolved stellar background in
+// Earth-insolation units. Use the same physical reference in every mode;
+// this is not a mode-specific ambient floor.
+export const referenceSkyIrradiance = diffuseCalibration * .02;
 
 const artistic = { stellar: 1e-4, planet: 1, sky: .65, points: .65, disk: 1 } as const;
 const physical = { stellar: 1, planet: 1, sky: diffuseCalibration, points: pointCalibration, disk: 1 } as const;
