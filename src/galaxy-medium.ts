@@ -75,7 +75,7 @@ export const galacticMedium = /* glsl */ `
     float planarWidth = max(pixelWidth, planarHalfSpan);
     float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
-    float radialDisk = exp(-radius / 22500.0);
+    float radialDisk = exp(-radius / 23800.0);
     float radialYoung = exp(-radius / 36000.0);
     float flare = 1.0 + 0.60 * smoothstep(30000.0, 65000.0, radius);
     // Modest outer-disk warp, continuous in Cartesian coordinates.
@@ -92,13 +92,13 @@ export const galacticMedium = /* glsl */ `
       float thin = verticalDensity(altitude, halfSpan, 920.0 * flare);
       float thick = verticalDensity(altitude, halfSpan, 2900.0 * flare);
       result.oldDisk = radialDisk * arms.a
-        * (4.2 * thin / flare + 0.55 * thick / flare);
+        * (5.4 * thin / flare + 0.48 * thick / flare);
       // Triaxial bar connects the inner ends of the existing main arms.
       vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
       float boxy = pow(pow(abs(bar.x), 4.0) + pow(abs(bar.y), 4.0)
         + pow(abs(bar.z), 4.0), 0.25);
       vec3 nucleus = vec3(point.xz / 1900.0, point.y / 1150.0);
-      result.bulge = 6.2 * exp(-1.7 * boxy) + 12.0 * exp(-1.35 * length(nucleus));
+      result.bulge = 7.2 * exp(-1.7 * boxy) + 15.0 * exp(-1.35 * length(nucleus));
     }
 
     if (abs(altitude) - halfSpan > 10500.0) return result;
@@ -124,9 +124,13 @@ export const galacticMedium = /* glsl */ `
     float laneOffset = (barPlane.y - 900.0 * tanh(barPlane.x / 2300.0)) / 440.0;
     float laneLength = barPlane.x / 9300.0;
     float barLane = exp(-laneOffset * laneOffset - laneLength * laneLength * laneLength * laneLength);
-    float laneColumn = arms.g * (32.0 + 82.0 * arms.g) * molecular;
-    result.dust = edge * radialYoung * (0.20 * arms.a + laneColumn + 15.0 * barLane + 1.7 * tracer)
-      * verticalDensity(altitude + 85.0 * (cloud - 0.5), halfSpan, dustHeight) / flare;
+    float laneColumn = arms.g * (38.0 + 92.0 * arms.g) * molecular;
+    // A continuous, thin diffuse dust disk attenuates long in-plane paths.
+    // A vertical crossing is only a few hundred light years; a midplane
+    // sightline can cross tens of thousands. No observer-dependent sky gain.
+    float diffuseDust = 7.0 * exp(-radius / 28500.0) * (0.65 + .70 * broad);
+    result.dust = edge * (radialYoung * (laneColumn + 15.0 * barLane + 1.7 * tracer)
+      + diffuseDust) * verticalDensity(altitude + 85.0 * (cloud - 0.5), halfSpan, dustHeight) / flare;
 
     if (!dustOnly) {
       // Separate hot stellar associations from hydrogen recombination light.
@@ -242,9 +246,10 @@ export const galacticMedium = /* glsl */ `
         // transport solution; this bounded local term is an approximation.
         vec3 localField = vec3(0.91, 0.76, 0.56) * (0.08 * density.oldDisk + 0.04 * density.bulge)
           + vec3(0.55, 0.81, 1.25) * (0.045 * density.young);
-        emission += localField * (1.0 - exp(-0.20 * density.dust)) * 0.24;
+        emission += localField * (1.0 - exp(-0.20 * density.dust)) * 0.10;
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);
         transmission *= through;
+        if (max(transmission.r, max(transmission.g, transmission.b)) < 0.0001) break;
       }
     }
     // Empty sightlines emit no light. A decorative blue floor becomes visible
