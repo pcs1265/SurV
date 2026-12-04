@@ -5,6 +5,7 @@ import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
 import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
+import { referenceSkyIrradiance } from './radiance-policy';
 import { auroraMorphologies } from './aurora-profile';
 
 export const vertexShader = /* glsl */ `
@@ -495,8 +496,9 @@ export const surfaceShader = /* glsl */ `
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
-    // No arbitrary night-side ambient light: only modeled incident radiance.
-    vec3 illumination = vec3(0.0);
+    // Approximate diffuse stellar sky irradiation, independent of camera mode.
+    vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
+    if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
     vec3 radialNormal = normalize(point);
     vec2 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).rg : vec2(0.0);
     float liquid = liquidMaterial.r;
