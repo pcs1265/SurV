@@ -1,8 +1,13 @@
 import { HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { cloudDeckScaleHeight } from './space-scene';
 
-const width = 128, height = 64;
-export const opaqueDeckRadius = .95;
+const width = 256, height = 128;
+
+// Shared by the gas-deck mask and radiative transfer. The pressure reference
+// radius has unit optical depth; five scale heights below it is opaque.
+export const gasDeckGeometry = /* glsl */ `
+  float cloudDeckScaleHeight() { return max(1e-6, scaleHeights.x); }
+  float opaqueDeckRadius() { return max(0.5, 1.0 - 5.0 * cloudDeckScaleHeight()); }
+`;
 
 export const solarOptics = /* glsl */ `
   uniform float atmosphereRadius;
@@ -15,8 +20,7 @@ export const solarOptics = /* glsl */ `
   uniform vec3 molecularCoefficient;
   uniform vec3 aerosolExtinction;
   uniform vec3 absorptionCoefficient;
-  const float cloudDeckScaleHeight = ${cloudDeckScaleHeight};
-  const float opaqueDeckRadius = ${opaqueDeckRadius};
+  ${gasDeckGeometry}
   const vec2 solarTableSize = vec2(${width}.0, ${height}.0);
 
   vec3 densities(float radius) {
@@ -28,27 +32,31 @@ export const solarOptics = /* glsl */ `
   }
 
   float deckDensity(float radius) {
-    return exp(clamp((1.0 - radius) / cloudDeckScaleHeight, -20.0, 5.0)) / cloudDeckScaleHeight;
+    float height = cloudDeckScaleHeight();
+    return exp(clamp((1.0 - radius) / height, -20.0, 5.0)) / height;
   }
 
   bool blockedByDeck(float radiusSquared, float alongSun) {
-    return gasGiant && alongSun < 0.0 && radiusSquared - alongSun * alongSun < opaqueDeckRadius * opaqueDeckRadius;
+    return gasGiant && alongSun < 0.0 && radiusSquared - alongSun * alongSun < opaqueDeckRadius() * opaqueDeckRadius();
   }
 
   float minimumLookupRadius() {
-    return gasGiant ? opaqueDeckRadius : 0.99;
+    return gasGiant ? opaqueDeckRadius() : 1.0;
   }
 
   vec3 integrateSolarTransmission(float radiusSquared, float alongSun) {
     if (blockedByDeck(radiusSquared, alongSun)) return vec3(0.0);
+    // For a partially visible stellar disk, use the tangent ray rather than
+    // integrating a fictitious column through solid ground.
+    if (!gasGiant) alongSun = max(alongSun, -sqrt(max(0.0, radiusSquared - 1.0)));
     float impactSquared = max(0.0, radiusSquared - alongSun * alongSun);
     float distance = max(0.0, sqrt(max(0.0, atmosphereRadius * atmosphereRadius - impactSquared)) - alongSun);
     float tangent = clamp(-alongSun, 0.0, distance);
     float outside = distance - tangent;
     vec3 column = vec3(0.0);
     float deckColumn = 0.0;
-    const float lightSteps = 8.0;
-    for (int index = 0; index < 8; index++) {
+    const float lightSteps = 32.0;
+    for (int index = 0; index < 32; index++) {
       float u = (float(index) + 0.5) / lightSteps;
       // Integrate along the ray using the conserved impact parameter.
       float right = alongSun + tangent + outside * u * u;
