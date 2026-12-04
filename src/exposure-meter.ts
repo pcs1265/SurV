@@ -6,6 +6,8 @@ import type { GraphicsSettings } from './graphics-settings';
 
 const width = 48, height = 27;
 const minEV = -24, maxEV = 24;
+// Scene luminance is not an exposure value. The sky needs additional low bins.
+const minLogLuminance = -32, maxLogLuminance = 24;
 const maxAutoEV = 18;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
@@ -61,7 +63,7 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
       cumulative += histogram[i];
       if (cumulative >= total * percentile) { bin = i; break; }
     }
-    const logLuminance = minEV + (maxEV - minEV) * bin / 255;
+    const logLuminance = minLogLuminance + (maxLogLuminance - minLogLuminance) * bin / 255;
     return visualTargetEV(logLuminance);
   }
 
@@ -94,7 +96,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       void main() {
         vec3 light = max(vec3(0.0), texture2D(source, screenUv).rgb) * (radianceRange / captureExposure);
         float luminance = dot(light, vec3(.2126, .7152, .0722));
-        float encoded = clamp((log2(max(exp2(-24.0), luminance)) + 24.0) / 48.0, 0.0, 1.0);
+        float encoded = clamp((log2(max(exp2(${minLogLuminance}.0), luminance)) - (${minLogLuminance}.0)) / ${maxLogLuminance - minLogLuminance}.0, 0.0, 1.0);
         gl_FragColor = vec4(vec3(encoded), 1.0);
       }
     `,
