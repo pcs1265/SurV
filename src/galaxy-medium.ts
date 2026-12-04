@@ -43,14 +43,19 @@ export const galacticMedium = /* glsl */ `
     return mix(cloudDensity(point), 0.5, smoothstep(0.5, 1.5, width));
   }
 
+  // Stable evaluation of 1-exp(-x), including tiny columns.
+  float oneMinusExp(float x) {
+    return x < 0.01 ? x * (1.0 - x * (0.5 - x / 6.0)) : 1.0 - exp(-x);
+  }
+
   float verticalDensity(float height, float halfSpan, float scaleHeight) {
-    if (halfSpan < 0.01 * scaleHeight) return exp(-abs(height) / scaleHeight);
-    // Integrate the exponential along the whole step, splitting at the midplane if crossed.
-    float low = (height - halfSpan) / scaleHeight;
-    float high = (height + halfSpan) / scaleHeight;
-    float lowerColumn = sign(low) * (1.0 - exp(-abs(low)));
-    float upperColumn = sign(high) * (1.0 - exp(-abs(high)));
-    return (upperColumn - lowerColumn) * (0.5 * scaleHeight / halfSpan);
+    float h = abs(height) / scaleHeight;
+    float w = halfSpan / scaleHeight;
+    if (w < 0.00001) return exp(-h);
+    // Integrate the exponential exactly on either side of the disk.
+    // Avoid subtracting two nearly equal, saturated column primitives.
+    if (h >= w) return exp(-(h - w)) * oneMinusExp(2.0 * w) / (2.0 * w);
+    return (oneMinusExp(w + h) + oneMinusExp(w - h)) / (2.0 * w);
   }
 
   // Each component is a volume emissivity or extinction density, in
@@ -214,8 +219,10 @@ export const galacticMedium = /* glsl */ `
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle) {
-    // Refine oblique disk crossings based on ray geometry, not UI view type.
-    int steps = 28 + int(floor(12.0 * smoothstep(0.06, 0.24, abs(ray.y))));
+    // A fixed quadrature grid avoids horizontal bands at the integer
+    // sample-count boundaries. Keep the continuous altitude mapping to
+    // concentrate samples in the disk, without changing the grid topology.
+    const int steps = 40;
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
@@ -233,8 +240,11 @@ export const galacticMedium = /* glsl */ `
         GalaxyDensity density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, false);
         vec3 opticalDepth = dustExtinction * (density.dust * stepLength * inverseReferenceLength);
         vec3 through = exp(-opticalDepth);
-        vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
-        meanThrough = mix(vec3(1.0), meanThrough, step(vec3(0.00010), opticalDepth));
+        // Continuous optical-depth integral, even for extremely thin cells.
+        vec3 meanThrough = vec3(
+          oneMinusExp(opticalDepth.r), oneMinusExp(opticalDepth.g), oneMinusExp(opticalDepth.b))
+          / max(opticalDepth, vec3(1e-12));
+        meanThrough = mix(vec3(1.0), meanThrough, step(vec3(1e-12), opticalDepth));
         // Broad RGB approximations to old stellar continua, hot OB stars and
         // hydrogen-line emission. Dust removes blue light preferentially.
         vec3 emission = density.oldDisk * vec3(0.91, 0.76, 0.56)
