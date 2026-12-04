@@ -47,6 +47,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const captureExposure = { value: 1 };
   let effectiveMode: GraphicsSettings['exposureMode'] = 'auto';
   const postExposure = { value: 1 };
+  const visualAdaptation = { value: false };
   const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
     ...materialOptions,
@@ -103,13 +104,15 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const composite = new ShaderMaterial({
     ...materialOptions,
     uniforms: {
-      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange, postExposure,
+      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange, postExposure, captureExposure, visualAdaptation,
     },
     fragmentShader: /* glsl */ `
       ${hdrToneMapping}
       uniform sampler2D source;
       uniform sampler2D glow;
       uniform bool bloomEnabled;
+      uniform bool visualAdaptation;
+      uniform float captureExposure;
       uniform float postExposure;
       uniform float radianceRange;
       varying vec2 screenUv;
@@ -117,7 +120,20 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       void main() {
         vec3 light = texture2D(source, screenUv).rgb * postExposure;
         if (bloomEnabled) light += 0.15 * texture2D(glow, screenUv).rgb;
-        vec3 display = toneMapRadiance(radianceRange * light);
+        vec3 radiance = max(vec3(0.0), radianceRange * light);
+        if (visualAdaptation) {
+          // Approximate cone/rod response in the CIE mesopic range
+          // (0.005–5 cd/m²). The scene is normalized to ~40,000 cd/m².
+          // Adaptation is global; bright local emitters can retain color.
+          float sceneLuminance = dot(radiance, vec3(.2126, .7152, .0722)) * 40000.0
+            / max(1e-8, captureExposure * postExposure);
+          float coneLocal = smoothstep(log2(.005), log2(5.0), log2(max(1e-12, sceneLuminance)));
+          float coneAdapted = 1.0 - smoothstep(7.0, 17.0, log2(captureExposure * postExposure));
+          float cone = max(coneLocal, coneAdapted);
+          float rod = dot(radiance, vec3(.06, .64, .30));
+          radiance = mix(vec3(rod), radiance, cone);
+        }
+        vec3 display = toneMapRadiance(radiance);
         vec3 outputColor = linearToOutputTexel(vec4(display, 1.0)).rgb;
         // Dither only at the final display quantization, not in scene radiance.
         float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -154,6 +170,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     get annotationScale() { return 1 / (radianceRange.value * postExposure.value); },
     configure(settings: GraphicsSettings, time: number) {
       effectiveMode = settings.exposureMode;
+      visualAdaptation.value = effectiveMode === 'auto';
       const ev = meter.advance(settings.exposureMode, time);
       const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
       // Pre-expose in both buffer formats to keep faint sky above the
