@@ -31,6 +31,25 @@ export interface AtmosphereOptics {
   layers?: readonly AtmosphereLayer[];
 }
 
+// Share the exact segmentation between shader warm-up and live rendering.
+export function atmosphereBoundaries(atmosphere?: AtmosphereOptics) {
+  if (!atmosphere) return [];
+  const boundaries = (atmosphere.layers ?? []).flatMap(layer =>
+    [1 + layer.altitude, 1 + layer.altitude + atmosphereLayerThickness(layer)]);
+  const radius = Math.max(1 + atmosphere.height, ...boundaries);
+  const profile = [atmosphere.molecules.scaleHeight, 4 * atmosphere.molecules.scaleHeight,
+    2 * atmosphere.aerosols.scaleHeight];
+  if (atmosphere.airglow) {
+    const { altitude, width } = atmosphere.airglow;
+    profile.push(altitude - 2 * width, altitude + 2 * width);
+  }
+  for (const altitude of profile) {
+    const boundary = 1 + altitude;
+    if (boundary > 1 && boundary < radius && !boundaries.some(value => Math.abs(value - boundary) < 1e-6)) boundaries.push(boundary);
+  }
+  return boundaries.sort((a, b) => b - a);
+}
+
 export interface PlanetAppearance {
   terrain: Terrain;
   seed: number;
