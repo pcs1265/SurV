@@ -3,7 +3,7 @@ import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
-import { opaqueDeckRadius, solarOptics } from './solar-transmission';
+import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { auroraMorphologies } from './aurora-profile';
 
@@ -78,6 +78,8 @@ const optics = /* glsl */ `
     uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
+  #endif
+  #if ATMOSPHERE_BOUNDARIES > 0
     uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
   #endif
 
@@ -269,7 +271,7 @@ const optics = /* glsl */ `
         }
       }
     #endif
-    viewSteps = max(1.0, ceil(viewSteps * sampleQuality));
+    viewSteps = max(3.0, ceil(viewSteps * sampleQuality));
     float stepSize = (front - back) / viewSteps;
     // Body coordinates are affine along the ray. Reuse the two transformed
     // vectors for all volume samples rather than multiplying a matrix per step.
@@ -363,9 +365,9 @@ const optics = /* glsl */ `
       if (illuminated && deckDepth > 0.0002) {
         vec2 uv = cloudUv(normalize(bodyClosest + z * bodySlope), atmosphereMotion.x, atmosphereMotion.y);
         vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
-        intervalLight += deckDepth * color * (0.012 + deckIllumination);
+        intervalLight += deckDepth * color * deckIllumination;
       }
-      if (cloudDepth > 0.0001) intervalLight += 0.006 * cloudLight[0] + cloudIllumination;
+      if (cloudDepth > 0.0001) intervalLight += cloudIllumination;
       result.light += result.transmission * meanThrough * intervalLight;
       result.transmission *= through;
       // A small residual can still show a bright HDR star through an opaque column.
@@ -392,7 +394,7 @@ const optics = /* glsl */ `
     float front = sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
     float sampleLength = front - back;
     if (gasGiant && back < 0.0) {
-      float outsideDeck = smoothstep(opaqueDeckRadius * opaqueDeckRadius, 1.04 * 1.04, ray.radialSquared);
+      float outsideDeck = smoothstep(opaqueDeckRadius() * opaqueDeckRadius(), pow(1.0 + 3.0 * cloudDeckScaleHeight(), 2.0), ray.radialSquared);
       sampleLength = mix(front, sampleLength, outsideDeck);
     }
     sampleLength = max(0.00001, sampleLength);
@@ -406,7 +408,7 @@ const optics = /* glsl */ `
     float limbEnd = gasGiant ? 0.82 : 0.97;
     float raySampleScale = mix(gasGiant ? 0.56 : 0.42, 0.88, smoothstep(limbStart, limbEnd, ray.radialSquared));
 
-    #if ATMOSPHERE_LAYERS > 0
+    #if ATMOSPHERE_BOUNDARIES > 0
       // Visit the near side from outside in, then the far side from inside out.
       for (int event = 0; event < ATMOSPHERE_BOUNDARIES * 2; event++) {
         bool nearSide = event < ATMOSPHERE_BOUNDARIES;
@@ -493,7 +495,8 @@ export const surfaceShader = /* glsl */ `
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
-    vec3 illumination = vec3(0.008);
+    // No arbitrary night-side ambient light: only modeled incident radiance.
+    vec3 illumination = vec3(0.0);
     vec3 radialNormal = normalize(point);
     vec2 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).rg : vec2(0.0);
     float liquid = liquidMaterial.r;
@@ -585,10 +588,12 @@ export const surfaceShader = /* glsl */ `
 
 export const gasDeckShader = /* glsl */ `
   ${planetViewRay}
+  uniform vec3 scaleHeights;
+  ${gasDeckGeometry}
 
   void main() {
     ViewRay ray = viewRay();
-    if (ray.radialSquared >= ${opaqueDeckRadius} * ${opaqueDeckRadius}) discard;
+    if (ray.radialSquared >= opaqueDeckRadius() * opaqueDeckRadius()) discard;
     gl_FragColor = vec4(0.0);
   }
 `;
@@ -607,7 +612,7 @@ export const atmosphereShader = /* glsl */ `
       return;
     }
 
-    float deckIntersection = opaqueDeckRadius * opaqueDeckRadius - ray.radialSquared;
+    float deckIntersection = opaqueDeckRadius() * opaqueDeckRadius() - ray.radialSquared;
     float back = gasGiant && deckIntersection > 0.0
       ? sqrt(deckIntersection)
       : -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
