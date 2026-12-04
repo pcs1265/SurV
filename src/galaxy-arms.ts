@@ -72,8 +72,9 @@ export function spiralDensity(radius: number, angle: number) {
   return [Math.min(1, young), Math.min(1, dust), Math.min(1, old)] as const;
 }
 
-export function spiralDensityMap() {
-  const data = new Uint8Array(armMapSize * armMapSize * 4);
+export function spiralDensityMap(highPrecision = false) {
+  const data = highPrecision ? new Float32Array(armMapSize * armMapSize * 4)
+    : new Uint8Array(armMapSize * armMapSize * 4);
   const cellSize = (2 * armMapRadius) / armMapSize;
   for (let row = 0; row < armMapSize; row++) {
     const z = (row + .5) * cellSize - armMapRadius;
@@ -100,14 +101,17 @@ export function spiralDensityMap() {
       const edge = 1 - smoothFalloff((radius - 61000) / 8500);
       const armMask = smoothFalloff(1.65 * young);
       const index = 4 * (row * armMapSize + column);
-      const byte = (value: number) => Math.round(255 * Math.max(0, Math.min(1, value)));
+      const encode = (value: number) => {
+        const clamped = Math.max(0, Math.min(1, value));
+        return highPrecision ? clamped : Math.round(255 * clamped);
+      };
       // R: young stars and associations, G: dust/molecular cloud surface density,
       // B: compact ionized gas, A: old stellar disk envelope.
-      data[index] = byte(edge * young * (.19 + .30 * broad + 1.02 * birth));
+      data[index] = encode(edge * young * (.19 + .30 * broad + 1.02 * birth));
       const filaments = .055 + 1.45 * smoothFalloff((turbulent - .32) / .48);
-      data[index + 1] = byte(edge * (dust * filaments + .085 * armMask * turbulent ** 3));
-      data[index + 2] = byte(edge * ionized * Math.min(1, 1.7 * young));
-      data[index + 3] = byte(edge * (.90 + .10 * broad)
+      data[index + 1] = encode(edge * (dust * filaments + .085 * armMask * turbulent ** 3));
+      data[index + 2] = encode(edge * ionized * Math.min(1, 1.7 * young));
+      data[index + 3] = encode(edge * (.90 + .10 * broad)
         * (.42 * envelope + .58 * old * (.55 + .45 * envelope)));
     }
   }
