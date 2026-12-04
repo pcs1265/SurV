@@ -345,10 +345,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const volumeGeometry = new PlaneGeometry(2, 2);
-  const mapView = { value: false };
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, mapView },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -363,7 +362,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
       uniform bool panorama;
-      uniform bool mapView;
       varying vec2 screenPoint;
       ${galacticMedium}
       #if PACKED_SKY == 1
@@ -381,7 +379,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray.xz)), length(dFdy(ray.xz)));
-        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle, mapView);
+        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle);
         #if PACKED_SKY == 1
           gl_FragColor = encodeStarColor(radiance);
         #else
@@ -437,7 +435,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     const scale = overview
       ? Math.min(1, Math.sqrt(1_100_000 / (width * height)))
       : Math.min(.52, Math.sqrt(125000 / (width * height)));
-    mapView.value = overview;
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
