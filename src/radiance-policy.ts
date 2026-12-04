@@ -10,10 +10,10 @@ const physical = { stellar: 1, planet: 1, sky: skyCalibration, disk: 1 } as cons
 // These uniforms affect emitted/reflected radiance, never incident stellar
 // irradiance, atmospheric optical depths, shadows or gravitational lens paths.
 export function createRadiancePolicy() {
-  const stellarGain = { value: physical.stellar };
-  const planetGain = { value: physical.planet };
-  const skyGain = { value: physical.sky };
-  const diskGain = { value: physical.disk };
+  const stellarGain: { value: number } = { value: physical.stellar };
+  const planetGain: { value: number } = { value: physical.planet };
+  const skyGain: { value: number } = { value: physical.sky };
+  const diskGain: { value: number } = { value: physical.disk };
   return {
     stellarGain, planetGain, skyGain, diskGain,
     setMode(mode: GraphicsSettings['exposureMode']) {
