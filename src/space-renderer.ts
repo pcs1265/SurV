@@ -2,7 +2,7 @@ import { Color, Vector3, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameQuality } from './frame-quality';
 import { createFrameCompletion } from './frame-completion';
-import { createGalaxyLayer, systemGalaxyVolumeBrightness } from './galaxy-layer';
+import { createGalaxyLayer } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import { systems, type StarSystem } from './galaxy';
@@ -10,6 +10,7 @@ import { clamp, planetAppearance } from './planets';
 import { createStartupAssets, type StartupProgress } from './startup-assets';
 import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
+import { createRadiancePolicy } from './radiance-policy';
 import type { SpaceCamera, SpaceScene } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
@@ -54,7 +55,6 @@ type ContextLossDiagnostics = {
   geometries: number;
   compatibilityMode: boolean;
 };
-const galaxyOverviewBrightness = 1.5;
 const frameCheckInterval = 120;
 const recoveryPendingKey = 'space-renderer-recovery-pending';
 
@@ -108,10 +108,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment));
   };
   const hdr = createHdrPipeline(renderer, { compatibilityMode });
-  const background = new Color(0x080b17).multiplyScalar(hdr.radianceScale.value);
-  const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale);
+  const background = new Color(0x000000);
+  const policy = createRadiancePolicy();
+  const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, policy.skyGain);
   const startupAssets = createStartupAssets();
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, galaxyLayer.drawPanorama, invalidate, startupAssets, galaxyLayer.lensedStars);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidate, startupAssets, galaxyLayer.lensedStars);
   const quality = createFrameQuality(gl, coarsePointer);
   const completion = createFrameCompletion(gl);
   if (recoveryPending) {
@@ -349,11 +350,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const started = profile ? performance.now() : 0;
     try {
       resizeBuffer();
+      policy.setMode(settings.exposureMode);
+      hdr.configure(settings, time);
       drawScene(detail, overview, sample);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       if (profile) timing.beginPost();
-      hdr.present(settings.bloom);
+      if (hdr.present(settings.bloom, time, invalidate)) invalidate();
       if (profile) {
         const postEnded = performance.now();
         const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
@@ -419,7 +422,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(detail: number, overview?: GalaxyFrame, flight?: ReturnType<typeof sampleScaleFlight>) {
     if (progress === 0 && overview) {
       begin(undefined, false);
-      galaxyLayer.draw(overview, density, galaxyOverviewBrightness, true);
+      galaxyLayer.draw(overview, density, true);
     } else if (local && sceneSystem) {
       const { camera, hours } = local;
       const system = sceneSystem;
@@ -434,20 +437,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           events.onFlightMarker({ x: marker.x, y: marker.y, opacity, ringOpacity: .65 * (1 - arrival) });
         } else events.onFlightMarker();
       }
-      // Finish dimming before the black hole switches to its baked sky.
-      const skyFade = sample.drawSystem ? 1 : smoothStep(Math.min(1, (progress ?? 1) * 2));
-      const skyBrightness = galaxyOverviewBrightness
-        + (systemGalaxyVolumeBrightness - galaxyOverviewBrightness) * skyFade;
       const drawSky = () => {
         const sky = systemGalaxyFrame(sample.view, system.position, width, height, flying);
-        galaxyLayer.draw(sky, density, skyBrightness);
+        galaxyLayer.draw(sky, density);
       };
       if (sample.drawSystem) {
         systemLayer.draw(sample.view, hours, system.position, emission => {
           const multisample = settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82);
           begin(emission, !flying && !system.blackHole && multisample);
           if (!system.blackHole) drawSky();
-        }, detail, settings.cloudDetail);
+        }, detail, settings.cloudDetail, hdr.annotationScale);
       } else {
         begin(undefined, false);
         drawSky();
