@@ -9,6 +9,7 @@ const minEV = -24, maxEV = 24;
 // Scene luminance is not an exposure value. The sky needs additional low bins.
 const minLogLuminance = -32, maxLogLuminance = 24;
 const maxAutoEV = 18;
+const motionHoldMs = 550;
 // A fully dark-adapted camera has a stable sensitivity. Do not keep
 // normalizing faint astronomical scenes to different display greys.
 const darkAdaptedEV = 16;
@@ -95,6 +96,26 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
   return clampEV(Math.min(darkAdaptedEV, spotEV, highlightEV + 2, peripheralEV + 3, glareEV));
 }
 
+// Hysteresis and slew limits keep low-light sensitivity stable even after
+// navigation stops, without delaying the response to genuinely bright light.
+export function exposureDeadband(current: number, next: number) {
+  return Math.min(current, next) >= 12 ? .75 : .35;
+}
+
+export function advanceExposureEV(ev: number, desired: number, dt: number) {
+  const difference = desired - ev;
+  if (Math.abs(difference) <= .035) return desired;
+  const dark = Math.min(ev, desired) >= 12;
+  const response = difference * (1 - Math.exp(-dt / (dark ? 3.5 : difference < 0 ? .18 : 2.4)));
+  const step = dark ? Math.sign(response) * Math.min(Math.abs(response), .45 * dt) : response;
+  return ev + step;
+}
+
+// A new bright source can demand protection even while the camera moves.
+export function navigationExposureTarget(ev: number, desired: number, reading: number, next: number) {
+  return reading < 6 && next < ev - 2 ? Math.min(desired, next) : desired;
+}
+
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   radianceRange: { value: number }, captureExposure: { value: number },
   vertexShader: string, halfFloat: boolean) {
@@ -138,24 +159,28 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   let mode: GraphicsSettings['exposureMode'] | undefined;
   let trailingTimer: ReturnType<typeof setTimeout> | undefined;
   let resample = false;
+  let lastMotionTime = -Infinity, motionRevision = 0;
+  const holding = (time: number) => time - lastMotionTime < motionHoldMs;
 
   function cancelTrailing() {
     if (trailingTimer !== undefined) clearTimeout(trailingTimer);
     trailingTimer = undefined;
   }
 
-  function scheduleTrailing(invalidate: () => void) {
+  function scheduleTrailing(invalidate: () => void, minimumDelay = 0) {
     if (trailingTimer !== undefined) return;
     trailingTimer = setTimeout(() => {
       trailingTimer = undefined;
       if (mode === 'auto' && !failed) invalidate();
-    }, Math.max(0, 150 - (performance.now() - lastMeterTime)));
+    }, Math.max(minimumDelay, 150 - (performance.now() - lastMeterTime)));
   }
 
   function reset() {
     generation++;
     cancelTrailing();
     resample = false;
+    lastMotionTime = -Infinity;
+    motionRevision++;
     pending = initialized = failed = false;
     lastTime = 0;
     lastMeterTime = -Infinity;
@@ -172,22 +197,19 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       try { return renderer.compileAsync(scene, camera); }
       finally { renderer.setRenderTarget(previous); }
     },
-    advance(nextMode: GraphicsSettings['exposureMode'], time: number) {
+    advance(nextMode: GraphicsSettings['exposureMode'], time: number, cameraMoving = false) {
       if (mode !== nextMode) { reset(); mode = nextMode; }
       if (mode !== 'auto') return 0;
       const dt = Math.min(.1, Math.max(0, (time - (lastTime || time)) / 1000));
       lastTime = time;
-      const difference = desired - ev;
-      if (Math.abs(difference) <= .035) ev = desired;
-      else {
-        // Slow small changes in dark-adapted scenes, but retain rapid
-        // protection when a genuinely bright source enters the field.
-        const dimTransition = ev >= 12 && desired >= 12;
-        const tau = dimTransition ? 3.5 : difference < 0 ? .18 : 2.4;
-        const step = difference * (1 - Math.exp(-dt / tau));
-        const limit = dimTransition ? .65 * dt : Infinity;
-        ev += Math.max(-limit, Math.min(limit, step));
+      if (cameraMoving) {
+        if (!holding(time) && initialized) desired = ev;
+        lastMotionTime = time;
+        motionRevision++;
       }
+      // During navigation, only emergency bright-source protection may
+      // reduce exposure; ordinary dark adaptation waits for a settled view.
+      if (!holding(time) || desired < ev) ev = advanceExposureEV(ev, desired, dt);
       return ev;
     },
     sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5]) {
@@ -201,6 +223,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         lastMeterTime = time;
         const revision = generation;
         const sampledEV = ev;
+        const sampledMotion = motionRevision;
         renderer.setRenderTarget(target);
         renderer.render(scene, camera);
         const pixels = new Uint8Array(width * height * 4);
@@ -211,10 +234,14 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           // RGBA8 captures have limited range. Change their pre-exposure in
           // steps so clipping and quantization are corrected by new readings.
           const nextEV = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
-          // A single histogram bin is about 0.22 EV; hold within that band
-          // rather than visibly chasing quantization noise in a static scene.
-          const deadband = nextEV >= 12 && desired >= 12 ? .50 : .25;
-          if (!initialized || Math.abs(nextEV - desired) > deadband) desired = nextEV;
+          const now = performance.now();
+          const unsettled = holding(now) || sampledMotion !== motionRevision;
+          // Ignore ordinary measurements from unsettled or stale views.
+          if (!initialized) desired = nextEV;
+          else if (unsettled) {
+            desired = navigationExposureTarget(ev, desired, reading, nextEV);
+            scheduleTrailing(invalidate, Math.max(0, lastMotionTime + motionHoldMs - now));
+          } else if (Math.abs(nextEV - desired) > exposureDeadband(desired, nextEV)) desired = nextEV;
           if (!initialized) {
             initialized = true;
             if (halfFloat) ev = desired;
@@ -234,7 +261,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           console.warn('Automatic exposure metering failed', error);
         });
       }
-      return Math.abs(desired - ev) > .035;
+      return (!holding(time) || desired < ev) && Math.abs(desired - ev) > .035;
     },
     releaseTargets() { reset(); target.dispose(); },
     dispose() { reset(); target.dispose(); geometry.dispose(); material.dispose(); },
