@@ -69,15 +69,20 @@ export const galacticMedium = /* glsl */ `
     float dust;
   };
 
-  GalaxyDensity galaxyDensity(vec3 point, vec3 segment, float planarHalfSpan,
+  GalaxyDensity galaxyDensity(vec3 point, vec3 segment, vec3 ray,
     float pixelWidth, bool dustOnly) {
     GalaxyDensity result = GalaxyDensity(0.0, 0.0, 0.0, 0.0, 0.0);
     float halfSpan = 0.5 * abs(segment.y);
     float radius = length(point.xz);
     if (radius >= 0.5 / inverseArmSpan) return result;
-    // Include the footprint of both a finite pixel and an integration step.
-    // The mip chain preserves average luminosity of unresolved associations.
-    float planarWidth = max(pixelWidth, planarHalfSpan);
+    // Keep the underlying filtered field independent of quadrature spacing.
+    // A finite longitudinal reconstruction bandwidth regularizes unresolved
+    // cloud structure on long, nearly in-plane rays. The pixel cone is a
+    // separate transverse filter. Increasing steps now converges to the same
+    // field, instead of changing the field by selecting a different mip.
+    float bandwidth = mix(1000.0, 300.0, smoothstep(0.12, 0.70, abs(ray.y)));
+    float longitudinalWidth = bandwidth * length(ray.xz);
+    float planarWidth = length(vec2(pixelWidth, longitudinalWidth));
     float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
     float radialDisk = exp(-radius / 23800.0);
@@ -114,7 +119,8 @@ export const galacticMedium = /* glsl */ `
     }
     // Hierarchical molecular cloud turbulence, attenuated by the actual
     // ray footprint. No screen-dependent or observer-dependent noise phase.
-    vec3 footprint = max(abs(segment), vec3(pixelWidth, 0.0, pixelWidth));
+    vec3 footprint = sqrt(pow(abs(ray) * (2.0 * bandwidth), vec3(2.0))
+      + vec3(pixelWidth * pixelWidth));
     vec3 broadFrequency = vec3(0.00043, 0.0018, 0.00043);
     vec3 cloudFrequency = vec3(0.0016, 0.0040, 0.0016);
     vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
@@ -149,51 +155,67 @@ export const galacticMedium = /* glsl */ `
     return result;
   }
 
-  // Compress altitude away from the midplane so the thin disk gets tighter
-  // samples. Nearly horizontal rays use uniform distance through the disk.
+  // A continuous two-centre quadrature concentrates samples near the thin
+  // disk and dense central bar. Its topology is fixed across adjacent rays.
+  // The asinh mapping tends to uniform spacing as its scale grows.
   const float diskSampleHeight = 330.0;
 
-  vec2 altitudeRange(vec3 observer, vec3 ray, vec2 span) {
-    return asinh((observer.y + ray.y * span) / diskSampleHeight);
-  }
-
-  // These depend on the ray, not the integration sample. Keep the original
-  // hyperbolic sampling positions without re-evaluating the slope and blend.
   struct GalaxyRaySampling {
-    float diskBlend;
+    vec2 diskAltitudes;
     float inverseSlope;
-    float planarHalfScale;
+    float diskBlend;
+    vec2 centerCoordinates;
+    float centerDistance;
+    float centerScale;
+    float centerBlend;
   };
 
-  GalaxyRaySampling galaxyRaySampling(vec3 ray) {
+  GalaxyRaySampling galaxyRaySampling(vec3 observer, vec3 ray, vec2 span) {
     float slope = abs(ray.y);
-    return GalaxyRaySampling(smoothstep(0.006, 0.065, slope),
-      slope > 0.006 ? 1.0 / ray.y : 0.0, 0.5 * length(ray.xz));
+    float inverseSlope = slope > 0.00005 ? 1.0 / ray.y : 0.0;
+    float diskBlend = smoothstep(0.00005, 0.0002, slope);
+    vec2 altitudes = asinh((observer.y + ray.y * span) / diskSampleHeight);
+    float planarSpeed = max(0.0001, length(ray.xz));
+    float closest = -dot(observer.xz, ray.xz) / (planarSpeed * planarSpeed);
+    float impact = length(observer.xz + ray.xz * closest);
+    float centerScale = length(vec2(2400.0, impact)) / planarSpeed;
+    vec2 centerCoordinates = asinh((span - closest) / centerScale);
+    float centerBlend = 0.35 * (1.0 - smoothstep(0.015, 0.13, slope))
+      * (1.0 - smoothstep(4000.0, 18000.0, impact));
+    return GalaxyRaySampling(altitudes, inverseSlope, diskBlend,
+      centerCoordinates, closest, centerScale, centerBlend);
   }
 
-  float sampleDistance(float observerHeight, vec2 span, vec2 altitudes,
-    GalaxyRaySampling sampling, float fraction) {
+  float sampleDistance(float observerHeight, vec2 span, GalaxyRaySampling sampling, float fraction) {
+    if (fraction <= 0.0) return span.x;
     if (fraction >= 1.0) return span.y;
-    float uniformDistance = mix(span.x, span.y, fraction);
-    if (sampling.diskBlend <= 0.0) return uniformDistance;
-    float altitude = sinh(mix(altitudes.x, altitudes.y, fraction)) * diskSampleHeight;
-    float diskDistance = clamp((altitude - observerHeight) * sampling.inverseSlope, span.x, span.y);
-    return mix(uniformDistance, diskDistance, sampling.diskBlend);
+    float distance = mix(span.x, span.y, fraction);
+    if (sampling.diskBlend > 0.0) {
+      float altitude = sinh(mix(sampling.diskAltitudes.x, sampling.diskAltitudes.y, fraction))
+        * diskSampleHeight;
+      float diskDistance = clamp((altitude - observerHeight) * sampling.inverseSlope, span.x, span.y);
+      distance = mix(distance, diskDistance, sampling.diskBlend);
+    }
+    if (sampling.centerBlend > 0.0) {
+      float centerDistance = sampling.centerDistance + sampling.centerScale
+        * sinh(mix(sampling.centerCoordinates.x, sampling.centerCoordinates.y, fraction));
+      distance = mix(distance, clamp(centerDistance, span.x, span.y), sampling.centerBlend);
+    }
+    return distance;
   }
 
   float dustColumnToStar(vec3 observer, vec3 ray, float distance) {
-    const int steps = 12;
+    const int steps = 32;
     vec2 span = galaxyInterval(observer, ray, distance);
     float dust = 0.0;
     if (span.y > span.x) {
-      vec2 altitudes = altitudeRange(observer, ray, span);
-      GalaxyRaySampling sampling = galaxyRaySampling(ray);
+      GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       float start = span.x;
       for (int i = 0; i < steps; i++) {
-        float end = sampleDistance(observer.y, span, altitudes, sampling, float(i + 1) / float(steps));
+        float end = sampleDistance(observer.y, span, sampling, float(i + 1) / float(steps));
         float segment = end - start;
         vec3 point = observer + ray * (0.5 * (start + end));
-        dust += galaxyDensity(point, ray * segment, abs(segment) * sampling.planarHalfScale, 0.0, true).dust * segment;
+        dust += galaxyDensity(point, ray * segment, ray, 0.0, true).dust * segment;
         start = end;
       }
     }
@@ -222,22 +244,21 @@ export const galacticMedium = /* glsl */ `
     // A fixed quadrature grid avoids horizontal bands at the integer
     // sample-count boundaries. Keep the continuous altitude mapping to
     // concentrate samples in the disk, without changing the grid topology.
-    const int steps = 40;
+    const int steps = 96;
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (span.y > span.x) {
-      vec2 altitudes = altitudeRange(observer, ray, span);
-      GalaxyRaySampling sampling = galaxyRaySampling(ray);
+      GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       float start = span.x;
       for (int i = 0; i < steps; i++) {
-        float end = sampleDistance(observer.y, span, altitudes, sampling, float(i + 1) / float(steps));
+        float end = sampleDistance(observer.y, span, sampling, float(i + 1) / float(steps));
         float stepLength = end - start;
         float midpoint = 0.5 * (start + end);
         start = end;
         if (stepLength <= 0.0) continue;
         vec3 point = observer + ray * midpoint;
-        GalaxyDensity density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, false);
+        GalaxyDensity density = galaxyDensity(point, ray * stepLength, ray, midpoint * pixelAngle, false);
         vec3 opticalDepth = dustExtinction * (density.dust * stepLength * inverseReferenceLength);
         vec3 through = exp(-opticalDepth);
         // Continuous optical-depth integral, even for extremely thin cells.
@@ -259,7 +280,7 @@ export const galacticMedium = /* glsl */ `
         emission += localField * (1.0 - exp(-0.20 * density.dust)) * 0.10;
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);
         transmission *= through;
-        if (max(transmission.r, max(transmission.g, transmission.b)) < 0.0001) break;
+        if (max(transmission.r, max(transmission.g, transmission.b)) < 0.000001) break;
       }
     }
     // Empty sightlines emit no light. A decorative blue floor becomes visible
