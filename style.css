@@ -189,6 +189,7 @@ h1, h2, h3, p { margin: 0; }
 .marker-dot {
   position: absolute; left: 0; top: 0; width: 16px; height: 16px;
   transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer;
+  border: 0; background: transparent; padding: 0; color: inherit;
 }
 .marker-dot::before {
   content: ''; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px;
@@ -196,7 +197,8 @@ h1, h2, h3, p { margin: 0; }
   opacity: var(--point-opacity, 1);
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
-.sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); }
+.sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); z-index: 2; }
+.sky-marker:is(.marker-selected, .marker-destination) .marker-label { border-color: currentColor; }
 .marker-label:focus-visible { outline-offset: 2px; }
 .marker-label {
   position: absolute; inset: 0 auto auto 0; display: block; pointer-events: auto;
@@ -384,6 +386,7 @@ h1, h2, h3, p { margin: 0; }
 }
 .galaxy-marker[aria-pressed="true"] { z-index: 2; color: var(--accent); }
 .galaxy-marker[aria-pressed="true"]::after { opacity: .65; }
+.galaxy-marker[aria-pressed="true"] span { border-color: currentColor; color: var(--accent); }
 @media (hover: hover) {
   .galaxy-marker:hover { z-index: 2; }
   .galaxy-marker:hover::after { opacity: 1; }
@@ -466,15 +469,17 @@ h1, h2, h3, p { margin: 0; }
   .explorer-bar button { gap: 5px; }
   .performance-overlay dl { gap: 2px; }
 }
-.explorer-target { min-width: 0; padding: 10px 12px; }
+.explorer-target { min-width: 0; padding: 8px 10px; display: grid; gap: 7px; }
+.explorer-target[hidden] { display: none; }
 .explorer-target-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.explorer-target-heading > div { min-width: 0; }
+.explorer-target-heading > div { min-width: 0; flex: 1; }
+.explorer-target-heading .planet-code { font-size: .6875rem; line-height: 1.2; }
 .explorer-target-heading h2 {
-  font-size: 1.125rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 1rem; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .explorer-target-heading img, .explorer-target-heading .generated-preview { width: 32px; height: 32px; flex: none; }
 .target-meta {
-  margin-block: 6px; color: #b4c0d5; font-size: .8125rem;
+  margin-block: 2px 0; color: #b4c0d5; font-size: .75rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .explorer-tools { padding: 10px 12px; }
@@ -502,6 +507,10 @@ h1, h2, h3, p { margin: 0; }
 }
 .explorer-primary:focus-visible { outline-offset: 2px; }
 .explorer-actions { display: grid; grid-template-columns: 1.15fr 1fr; gap: 6px; }
+@media (min-width: 680px) {
+  .explorer-target:not([hidden]) { grid-template-columns: minmax(0, 1fr) minmax(210px, .9fr); align-items: center; }
+}
+.explorer-actions :is(.explorer-primary, .details-link) { min-height: 40px; margin: 0; padding-block: 5px; }
 .explorer-directory:not([hidden]) {
   display: flex; flex-direction: column; padding: 10px; overflow: hidden;
 }
