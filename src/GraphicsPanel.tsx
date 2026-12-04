@@ -110,7 +110,12 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
   const buffer = snapshot ? `${snapshot.width} × ${snapshot.height}px · DPR ${snapshot.pixelRatio.toFixed(2)}` : '—';
   const appliedScale = snapshot === undefined ? '—' : `${snapshot.renderScale}% 선택 · ${snapshot.appliedScale}% 적용`;
   const gpuTotal = snapshot && !snapshot.gpu.supported ? '측정 미지원' : milliseconds(gpu?.total);
+  const exposure = snapshot?.exposure;
+  const evLabel = (ev: number | undefined) => ev === undefined ? '—' : `${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV`;
   const rows = [
+    ['노출 모드 / 버퍼', exposure ? `${exposure.mode.toUpperCase()} / ${exposure.buffer}` : '—'],
+    ['현재 / 목표 노출', `${evLabel(exposure?.appliedEV)} / ${evLabel(exposure?.targetEV)}`],
+    ['측광 상태', exposure ? ({ failed: '실패', sampling: '측정 중', ready: '정상', waiting: '대기', fixed: '고정' }[exposure.status]) : '—'],
     ['프레임 제출', fps],
     ['프레임 간격 P95', milliseconds(cadence?.p95)],
     ['GPU 완료 감지', completionFps],
