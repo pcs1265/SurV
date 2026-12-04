@@ -13,10 +13,8 @@ import type { Vec3 } from './space-scene';
 import { createLensedStarCatalog, encodeStarRadiance } from './lensed-star-catalog';
 
 const pi = '3.141592653589793';
-// Initial scene-unit conversion; the procedural sky is not yet photometrically calibrated.
-export const skyRadianceCalibration = 1e-4;
 
-export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }) {
+export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }) {
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
   const scene = new Scene();
   const volumeScene = new Scene();
@@ -201,7 +199,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const catalogSize = { value: new Vector2(1024, Math.max(1, Math.ceil(positions.length / (3 * 1024)))) };
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
-      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference,
+      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, skyGain, reference,
       referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize, catalogBake, catalogSize,
     },
     depthTest: false,
@@ -288,6 +286,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     fragmentShader: /* glsl */ `
       uniform float radianceScale;
       uniform bool catalogBake;
+      uniform float skyGain;
       ${encodeStarRadiance}
       varying vec3 pointStyle;
       varying vec3 transmission;
@@ -313,7 +312,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           light = 1.10 * pointStyle.x / area;
         }
         vec3 radiance = transmission * color * light * fluxScale;
-        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * ${skyRadianceCalibration} * radianceScale, falloff);
+        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * skyGain * radianceScale, falloff);
       }
     `,
   });
@@ -347,7 +346,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const volumeGeometry = new PlaneGeometry(2, 2);
   const mapView = { value: false };
   const volumeMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale, mapView },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, mapView },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -361,7 +360,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 origin;
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
-      uniform float radianceScale;
       uniform bool panorama;
       uniform bool mapView;
       varying vec2 screenPoint;
@@ -378,8 +376,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray.xz)), length(dFdy(ray.xz)));
-        float scale = panorama ? 1.0 : radianceScale * ${skyRadianceCalibration};
-        gl_FragColor = vec4(galaxyRadiance(origin, ray, pixelAngle, mapView) * scale, 0.0);
+        gl_FragColor = vec4(galaxyRadiance(origin, ray, pixelAngle, mapView), 0.0);
       }
     `,
   });
@@ -390,15 +387,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const volumeTarget = new WebGLRenderTarget(1, 1, { depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : {}) });
   const skyMaterial = new ShaderMaterial({
-    uniforms: { source: { value: volumeTarget.texture } },
+    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama },
     depthTest: false,
     depthWrite: false,
     vertexShader: volumeMaterial.vertexShader,
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
+      uniform float radianceScale;
+      uniform float skyGain;
+      uniform bool panorama;
       varying vec2 screenPoint;
       void main() {
-        gl_FragColor = vec4(texture2D(source, 0.5 + 0.5 * screenPoint).rgb, 0.0);
+        float scale = panorama ? 1.0 : radianceScale * skyGain;
+        gl_FragColor = vec4(texture2D(source, 0.5 + 0.5 * screenPoint).rgb * scale, 0.0);
       }
     `,
   });
