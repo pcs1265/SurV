@@ -48,43 +48,24 @@ export function spiralDensity(radius: number, angle: number) {
     const taper = smoothFalloff((radius - arm.start) / 7500) * smoothFalloff((arm.end - radius) / 10500);
     const gap = 1 - .78 * Math.exp(-.5 * ((radius - arm.gap) / 3000) ** 2);
     const strength = arm.strength * taper * gap * (.82 + .18 * Math.sin(radius / 3700 + arm.angle));
-    young += strength * Math.exp(-.5 * (offset / width) ** 2);
+    // Main arm, downstream stellar feathers and a weaker bifurcating branch.
+    // Keep the original arm centre so existing catalogue targets stay aligned.
+    const main = Math.exp(-.5 * (offset / (.77 * width)) ** 2);
+    const feather = .28 * Math.exp(-.5 * ((offset + .9 * width) / (.65 * width)) ** 2);
+    const branchOffset = width * (1.3 + .7 * Math.sin(radius / 6200 + arm.angle));
+    const branch = .26 * smoothFalloff((radius - 12500) / 11000)
+      * Math.exp(-.5 * ((offset - branchOffset) / (.43 * width)) ** 2);
+    young += strength * (main + feather + branch);
     // Dust spreads inward from the luminous arm, with intermittent narrow filaments.
     const laneCenter = .062 * radius + 490 * Math.sin(radius / 1730 + arm.angle);
     const separation = 450 + 400 * Math.cos(radius / 1850 - arm.angle);
     const across = offset * radius - laneCenter;
-    const laneWidth = 340 + .083 * width * radius;
+    const laneWidth = 180 + .052 * width * radius;
     const mainLane = Math.exp(-.5 * (across / laneWidth) ** 2);
     const spur = Math.exp(-.5 * ((across - separation) / (.80 * laneWidth)) ** 2);
-    dust += strength * (.58 * mainLane + (.10 + .085 * Math.sin(radius / 1280)) * spur);
+    dust += strength * (.86 * mainLane + (.24 + .16 * Math.sin(radius / 1280)) * spur);
   }
   return [Math.min(1, young), Math.min(1, dust)] as const;
-}
-
-function averageClouds(source: Uint8Array, target: Uint8Array, lineStride: number, sampleStride: number) {
-  const radius = 2;
-  const last = armMapSize - 1;
-  const count = 2 * radius + 1;
-  const step = 4 * sampleStride;
-  for (let line = 0; line < armMapSize; line++) {
-    const start = 4 * line * lineStride + 1;
-    let dust = radius * source[start];
-    let light = radius * source[start + 1];
-    for (let i = 0; i <= radius; i++) {
-      const index = start + i * step;
-      dust += source[index];
-      light += source[index + 1];
-    }
-    for (let i = 0; i < armMapSize; i++) {
-      const index = start + i * step;
-      target[index] = Math.round(dust / count);
-      target[index + 1] = Math.round(light / count);
-      const entering = start + Math.min(last, i + radius + 1) * step;
-      const leaving = start + Math.max(0, i - radius) * step;
-      dust += source[entering] - source[leaving];
-      light += source[entering + 1] - source[leaving + 1];
-    }
-  }
 }
 
 export function spiralDensityMap() {
@@ -97,37 +78,36 @@ export function spiralDensityMap() {
       const radius = Math.hypot(x, z);
       if (radius >= armMapRadius) continue;
       const angle = Math.atan2(z, x);
-      const clouds = noise(x / 4800, 0, z / 4800, 653);
-      const bend = noise(x / 2200, 0, z / 2200, 879) - .5;
-      const [young, dust] = spiralDensity(radius, angle + bend * 570 / Math.max(3500, radius));
-      const wx = x + 620 * bend;
-      const wz = z + 620 * (noise(x / 1750, 0, z / 1750, 1777) - .5);
-      // Use differently oriented scales so knots don't inherit the noise grid.
-      const complexes = noise(wx / 1370, 0, wz / 1370, 1249);
-      const knots = noise((.8 * wx + .6 * wz) / 420, 0, (.8 * wz - .6 * wx) / 420, 2903);
-      const flecks = noise((.6 * wx - .8 * wz) / 270, 0, (.6 * wz + .8 * wx) / 270, 3413);
-      // Interarm light fades before the spiral ends, leaving the arms to define the visible outline.
-      const outerDistance = Math.max(0, radius - 29000) / 14600;
-      const diffuse = Math.exp(-outerDistance * outerDistance);
-      const outerArm = .7 * smoothFalloff(2.4 * young);
+      // Correlated structure across three spatial scales. All fields are in
+      // galactic coordinates, never screen coordinates. A texture texel is
+      // ~137 light-years; mipmaps average unresolved star-forming complexes.
+      const broad = noise(x / 5200, 0, z / 5200, 653);
+      const bend = noise(x / 2400, 0, z / 2400, 879) - .5;
+      const [young, dust] = spiralDensity(radius, angle + bend * 1150 / Math.max(3500, radius));
+      const wx = x + 760 * bend;
+      const wz = z + 760 * (noise(x / 1750, 0, z / 1750, 1777) - .5);
+      const complexes = noise(wx / 1500, 0, wz / 1500, 1249);
+      const knots = noise((.8 * wx + .6 * wz) / 470, 0, (.8 * wz - .6 * wx) / 470, 2903);
+      const flecks = noise((.6 * wx - .8 * wz) / 235, 0, (.6 * wz + .8 * wx) / 235, 3413);
+      const turbulent = .46 * complexes + .34 * knots + .20 * flecks;
+      const birth = smoothFalloff((.62 * knots + .38 * complexes - .43) / .41);
+      const ionized = birth * smoothFalloff((flecks - .37) / .46);
+      const envelope = Math.exp(-((Math.max(0, radius - 34000) / 14700) ** 2));
+      const edge = 1 - smoothFalloff((radius - 61000) / 8500);
+      const armMask = smoothFalloff(1.65 * young);
       const index = 4 * (row * armMapSize + column);
-      data[index] = Math.round(255 * young * (.53 + .47 * clouds) * (.78 + .22 * complexes));
-      const dustColumn = .18 + .82 * smoothFalloff((.72 * complexes + .28 * flecks - .12) / .72);
-      data[index + 1] = Math.round(255 * dust * dustColumn);
-      const clusterShape = .76 * knots + .24 * flecks;
-      const clusterLight = smoothFalloff((clusterShape - .43) / .48);
-      const clusters = smoothFalloff((complexes - .33) / .55) * clusterLight;
-      data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
-      data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
+      const byte = (value: number) => Math.round(255 * Math.max(0, Math.min(1, value)));
+      // R: young stars and associations, G: dust/molecular cloud surface density,
+      // B: compact ionized gas, A: old stellar disk envelope.
+      data[index] = byte(edge * young * (.24 + .44 * broad + .78 * birth));
+      const filaments = .10 + 1.25 * smoothFalloff((turbulent - .28) / .50);
+      data[index + 1] = byte(edge * (dust * filaments + .085 * armMask * turbulent ** 3));
+      data[index + 2] = byte(edge * ionized * Math.min(1, 1.7 * young));
+      data[index + 3] = byte(edge * (.84 + .16 * broad) * (envelope + (1 - envelope) * .55 * armMask));
     }
   }
 
-  // A single narrow prefilter retains dust lanes and star-forming knots.
-  // The texture mip chain supplies scale-dependent filtering on the GPU.
-  const scratch = new Uint8Array(data.length);
-  for (let pass = 0; pass < 1; pass++) {
-    averageClouds(data, scratch, armMapSize, 1);
-    averageClouds(scratch, data, 1, armMapSize);
-  }
+  // No image-space smoothing: the mip chain performs footprint filtering
+  // without erasing resolved molecular filaments and compact H II regions.
   return data;
 }
