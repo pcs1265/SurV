@@ -17,6 +17,7 @@ import { createTerrainHorizonBaker } from './terrain-horizon';
 import { appearanceColumnKey, createAtmosphereColumnTables } from './atmosphere-column';
 import { surfaceAssetKey, type createStartupAssets } from './startup-assets';
 import { hash, TAU } from './spherical-noise';
+import type { RadiancePolicy } from './radiance-policy';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
@@ -125,7 +126,7 @@ function opticalUniforms() {
 }
 
 function createPlanetMesh(
-  geometry: SphereGeometry, radianceScale: { value: number }, solarBaker: ReturnType<typeof createSolarTransmissionBaker>,
+  geometry: SphereGeometry, radianceScale: { value: number }, planetGain: { value: number }, solarBaker: ReturnType<typeof createSolarTransmissionBaker>,
   renderer: WebGLRenderer, atmosphereUpdates: ReturnType<typeof createAtmosphereUpdates>,
   cloudNoise: ReturnType<typeof createCloudNoiseTable>,
   horizonBaker: ReturnType<typeof createTerrainHorizonBaker>, invalidate: () => void,
@@ -133,7 +134,7 @@ function createPlanetMesh(
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
 ) {
   const optics = {
-    ...opticalUniforms(), radianceScale, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
+    ...opticalUniforms(), radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
     auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
   };
   const surfaceMaterial = new ShaderMaterial({
@@ -387,7 +388,7 @@ function createPlanetMesh(
 }
 
 export function createSystemLayer(
-  renderer: WebGLRenderer, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
+  renderer: WebGLRenderer, radianceScale: { value: number }, policy: RadiancePolicy, drawPanorama: (position: Vec3) => void,
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const scene = new Scene();
@@ -419,7 +420,7 @@ export function createSystemLayer(
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
   const stellarSurfaceMap = createStellarSurfaceMap(renderer);
-  const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap));
+  const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap, policy.stellarGain));
   const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
   const cloudNoise = createCloudNoiseTable(renderer);
@@ -550,8 +551,8 @@ export function createSystemLayer(
 
   function getBlackHoleSky() {
     if (!blackHoleSky) {
-      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama, lensedStars);
-      blackHole = createBlackHoleRenderer(renderer, scene, blackHoleSky, radianceScale);
+      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama, lensedStars, policy.skyGain);
+      blackHole = createBlackHoleRenderer(renderer, scene, blackHoleSky, radianceScale, policy.diskGain);
     }
     return blackHoleSky;
   }
@@ -651,7 +652,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral);
+          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -756,9 +757,11 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true,
+      quality = 1, cloudDetail = true, annotationScale = radianceScale.value,
     ) {
       const camera = prepareCamera(view);
+      orbitMaterial.color.setHex(0xa3baf1).multiplyScalar(annotationScale);
+      selectedOrbitMaterial.color.setHex(0xcafa89).multiplyScalar(annotationScale);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
         for (const { line, positionAt, pointsAt } of orbits.values()) {
           // Keep the body's vertex at the origin in close-up views.
