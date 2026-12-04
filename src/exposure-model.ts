@@ -42,28 +42,57 @@ export interface ExposureReading {
   support: number;
 }
 
-// Normalized log luminance is packed into R/G (16-bit, high byte first).
-// Accumulate one centre-weighted histogram. The bounded dark vote lets a
-// visible object win over empty space, without making a single hot pixel
-// an exposure target. Very bright regions receive at most a 4x vote.
+// Soft spatial support rather than binary flood-fill labels: an abrupt
+// connected-component merge at a threshold would create another EV jump.
+// Neighbours with similar log luminance reinforce each other continuously.
+// This favours extended surfaces over isolated bright stars or noisy pixels.
 export function meterDominantLuminance(
   pixels: Uint8Array, center: readonly [number, number] = [.5, .5],
   previousLog?: number, moving = false,
 ): ExposureReading {
   const histogram = new Float64Array(bins);
+  const logs = new Float64Array(width * height);
   const cx = Math.max(0, Math.min(1, center[0]));
   const cy = 1 - Math.max(0, Math.min(1, center[1]));
+  for (let i = 0; i < logs.length; i++) {
+    const code = 256 * pixels[4 * i] + pixels[4 * i + 1];
+    logs[i] = Math.max(darkLimit, minLogLuminance + (maxLogLuminance - minLogLuminance) * code / 65535);
+  }
+  const offsets = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+  const affinity = (a: number, b: number) => Math.exp(-.5 * ((a - b) / 1.5) ** 2);
+  const local = new Float64Array(logs.length);
+  // First-ring coherence estimates connected area; a second ring propagates
+  // that support only along similar-luminance neighbours.
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = x + y * width;
+    let sum = 0, count = 0;
+    for (const [dx, dy] of offsets) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      sum += affinity(logs[i], logs[nx + ny * width]);
+      count++;
+    }
+    local[i] = sum / Math.max(1, count);
+  }
   let total = 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const i = 4 * (x + y * width);
-    const code = 256 * pixels[i] + pixels[i + 1];
-    const log = minLogLuminance + (maxLogLuminance - minLogLuminance) * code / 65535;
+    const i = x + y * width;
+    const log = logs[i];
+    let support = 0, count = 0;
+    for (const [dx, dy] of offsets) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const j = nx + ny * width;
+      support += affinity(log, logs[j]) * local[j];
+      count++;
+    }
+    const coherence = .6 * local[i] + .4 * support / Math.max(1, count);
     const dx = ((x + .5) / width - cx) / .26;
     const dy = ((y + .5) / height - cy) / .26;
     const spatial = .15 + .85 * Math.exp(-.5 * (dx * dx + dy * dy));
-    // All sub-threshold signals correspond to the same dark adaptation.
     const visible = smoothUnit((log - darkLimit) / 4);
-    const weight = spatial * (.025 + .975 * visible) * (1 + 3 * smoothUnit((log + 1) / 6));
+    const weight = spatial * (.008 + .992 * visible)
+      * (1 + 1.5 * smoothUnit((log + 1) / 6)) * (.003 + .997 * coherence ** 2);
     const position = Math.max(darkBin, (log - minLogLuminance) / binWidth);
     const lower = Math.min(bins - 1, Math.floor(position));
     const fraction = position - lower;
@@ -72,41 +101,35 @@ export function meterDominantLuminance(
     total += weight;
   }
 
-  // A Gaussian window integrates nearby brightness levels into a cluster;
-  // isolated extrema are not privileged by their absolute luminance.
+  // Integrate ALL luminance clusters, not just the largest local maximum.
+  // Histogram density reinforces large coherent regions without creating
+  // a winner-takes-all switch when two regions have similar areas.
   const radius = 8;
   const sigma = .75 / binWidth;
   const kernel = Array.from({ length: radius + 1 }, (_, d) => Math.exp(-.5 * (d / sigma) ** 2));
-  const scores = new Float64Array(bins);
-  let peak = darkBin;
+  let weightedEV = 0, mass = 0, brightnessMoment = 0;
   for (let b = darkBin; b < bins; b++) {
-    let score = 0;
+    if (histogram[b] <= 0) continue;
+    let density = 0;
     for (let k = Math.max(darkBin, b - radius); k <= Math.min(bins - 1, b + radius); k++) {
-      score += histogram[k] * kernel[Math.abs(k - b)];
+      density += histogram[k] * kernel[Math.abs(k - b)];
     }
-    scores[b] = score;
-    if (score > scores[peak]) peak = b;
+    const log = minLogLuminance + b * binWidth;
+    // Mild, continuous temporal preference; never freeze or select a peak.
+    const history = previousLog === undefined || !Number.isFinite(previousLog)
+      ? 1 : 1 + (moving ? .20 : .10) * Math.exp(-.5 * ((log - previousLog) / 2) ** 2);
+    const vote = histogram[b] * Math.pow(density / Math.max(total, 1e-12), 1.2) * history;
+    const ev = visualTargetEV(log);
+    mass += vote;
+    weightedEV += vote * ev;
+    // Soft highlight protection over coherent area, not a maximum pixel.
+    brightnessMoment += vote * 2 ** (-.25 * ev);
   }
-
-  // Hysteresis keeps the previous brightness cluster if it is still a
-  // credible competitor. No exposure lock, scene category, or view switch.
-  if (previousLog !== undefined && Number.isFinite(previousLog)) {
-    const oldBin = Math.max(darkBin, Math.min(bins - 1, Math.round((previousLog - minLogLuminance) / binWidth)));
-    let candidate = oldBin;
-    for (let b = Math.max(darkBin, oldBin - 6); b <= Math.min(bins - 1, oldBin + 6); b++) {
-      if (scores[b] > scores[candidate]) candidate = b;
-    }
-    if (scores[candidate] >= scores[peak] * (moving ? .72 : .80)) peak = candidate;
-  }
-
-  let sum = 0, mass = 0;
-  for (let k = Math.max(darkBin, peak - radius); k <= Math.min(bins - 1, peak + radius); k++) {
-    const weight = histogram[k] * kernel[Math.abs(k - peak)];
-    sum += weight * (minLogLuminance + k * binWidth);
-    mass += weight;
-  }
-  const logLuminance = mass > 0 ? sum / mass : darkLimit;
-  return { ev: visualTargetEV(logLuminance), logLuminance, support: mass / Math.max(total, 1e-12) };
+  const meanEV = mass > 0 ? weightedEV / mass : darkAdaptedEV;
+  const highlightEV = mass > 0 ? -4 * Math.log2(brightnessMoment / mass) : darkAdaptedEV;
+  const ev = clampEV(.55 * meanEV + .45 * highlightEV);
+  // Retain the effective log luminance for the weak temporal preference.
+  return { ev, logLuminance: middleGrey - ev, support: mass / Math.max(total, 1e-12) };
 }
 
 export function meteredEV(pixels: Uint8Array, center: readonly [number, number] = [.5, .5]) {
