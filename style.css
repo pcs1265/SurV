@@ -373,11 +373,14 @@ h1, h2, h3, p { margin: 0; }
   border: 0; border-radius: 50%; background: transparent; pointer-events: auto; color: var(--star-color);
 }
 .galaxy-marker::before {
-  content: ''; position: absolute; inset: 11px; border-radius: 50%;
-  background: currentColor; box-shadow: 0 0 5px currentColor;
+  content: ''; position: absolute; inset: 12px; border-radius: 50%;
+  background: currentColor; opacity: .65;
+}
+.galaxy-marker:is([aria-pressed="true"], :focus-visible)::before {
+  inset: 11px; opacity: 1; box-shadow: 0 0 4px currentColor;
 }
 .galaxy-marker[data-black-hole="true"]::before {
-  inset: 8px; border: 1px solid #ffb36e; background: #080b17; color: #ffb36e;
+  inset: 9px; border: 1px solid #ffb36e; background: #080b17; color: #ffb36e; opacity: .9;
 }
 .galaxy-marker[data-black-hole="true"] span { color: #ffbf8d; }
 .galaxy-marker::after {
@@ -390,6 +393,7 @@ h1, h2, h3, p { margin: 0; }
 @media (hover: hover) {
   .galaxy-marker:hover { z-index: 2; }
   .galaxy-marker:hover::after { opacity: 1; }
+  .galaxy-marker:hover::before { opacity: 1; }
 }
 .galaxy-marker span {
   position: absolute; inset: 50% auto auto 23px; transform: translateY(-50%);
