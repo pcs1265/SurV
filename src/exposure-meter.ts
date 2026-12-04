@@ -6,10 +6,11 @@ import type { GraphicsSettings } from './graphics-settings';
 
 const width = 48, height = 27;
 const minEV = -24, maxEV = 24;
+const maxAutoEV = 16;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
-// Logarithmic luminance bins with centre-weighted screen area. The percentile
-// prevents individual distant stars from darkening the entire view.
+// Centre-weighted highlight metering protects small resolved planets and stars.
+// A single point sample has less than 1% of the total weight.
 export function meteredEV(pixels: Uint8Array) {
   const histogram = new Float64Array(256);
   let total = 0;
@@ -25,10 +26,10 @@ export function meteredEV(pixels: Uint8Array) {
   let cumulative = 0, bin = 255;
   for (let i = 0; i < 256; i++) {
     cumulative += histogram[i];
-    if (cumulative >= total * .90) { bin = i; break; }
+    if (cumulative >= total * .99) { bin = i; break; }
   }
   const logLuminance = minEV + (maxEV - minEV) * bin / 255;
-  return clampEV(Math.log2(.5) - logLuminance);
+  return Math.min(maxAutoEV, clampEV(Math.log2(.25) - logLuminance));
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
@@ -106,7 +107,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           const reading = meteredEV(pixels);
           // RGBA8 captures have limited range. Change their pre-exposure in
           // steps so clipping and quantization are corrected by new readings.
-          desired = halfFloat ? reading : clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV)));
+          desired = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
           if (!initialized) {
             initialized = true;
             if (halfFloat) ev = desired;
