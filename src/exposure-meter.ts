@@ -4,7 +4,7 @@ import {
 } from 'three';
 import type { GraphicsSettings } from './graphics-settings';
 
-const width = 48, height = 27;
+const width = 96, height = 54;
 const minEV = -24, maxEV = 24;
 // Scene luminance is not an exposure value. The sky needs additional low bins.
 const minLogLuminance = -32, maxLogLuminance = 24;
@@ -14,9 +14,9 @@ const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 // In a dark-adapted view the perceived scene remains dim. Never normalize
 // every measured luminance to middle grey. Use a continuous low-light target
 // with a finite visual gain; manual photographic exposure is independent.
-export function visualTargetEV(logLuminance: number) {
+export function visualTargetEV(logLuminance: number, darkTarget = .024) {
   const t = Math.max(0, Math.min(1, (logLuminance + 18) / 10));
-  const target = .024 + (.18 - .024) * t * t * (3 - 2 * t);
+  const target = darkTarget + (.18 - darkTarget) * t * t * (3 - 2 * t);
   return Math.min(maxAutoEV, clampEV(Math.log2(target) - logLuminance));
 }
 
@@ -47,12 +47,12 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
 
   // The spot follows the optical axis. A broader highlight meter prevents
   // bright resolved terrain or atmosphere outside that spot from washing out.
-  function percentileEV(sigmaX: number, sigmaY: number, percentile: number) {
+  function percentileLog(sigmaX: number, sigmaY: number, percentile: number, centerX = cx, centerY = cy) {
     histogram.fill(0);
     let total = 0;
-    for (let y = Math.max(0, Math.floor(cy - 3.5 * sigmaY)); y <= Math.min(height - 1, Math.ceil(cy + 3.5 * sigmaY)); y++) {
-      for (let x = Math.max(0, Math.floor(cx - 3.5 * sigmaX)); x <= Math.min(width - 1, Math.ceil(cx + 3.5 * sigmaX)); x++) {
-        const dx = (x - cx) / sigmaX, dy = (y - cy) / sigmaY;
+    for (let y = Math.max(0, Math.floor(centerY - 3.5 * sigmaY)); y <= Math.min(height - 1, Math.ceil(centerY + 3.5 * sigmaY)); y++) {
+      for (let x = Math.max(0, Math.floor(centerX - 3.5 * sigmaX)); x <= Math.min(width - 1, Math.ceil(centerX + 3.5 * sigmaX)); x++) {
+        const dx = (x - centerX) / sigmaX, dy = (y - centerY) / sigmaY;
         const weight = Math.exp(-.5 * (dx * dx + dy * dy));
         histogram[supportedBin(x, y)] += weight;
         total += weight;
@@ -64,16 +64,33 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
       if (cumulative >= total * percentile) { bin = i; break; }
     }
     const logLuminance = minLogLuminance + (maxLogLuminance - minLogLuminance) * bin / 255;
-    return visualTargetEV(logLuminance);
+    return logLuminance;
   }
 
-  const spotEV = percentileEV(1.15, 1.15, .95);
-  const highlightEV = percentileEV(width * .12, height * .12, .98);
-  // Preserve up to two stops of local dark adaptation without completely
-  // blowing out the brighter surrounding region.
-  // A small resolved crescent outside the spot must still restrain exposure.
-  const peripheralEV = percentileEV(width * .5, height * .5, .995);
-  return Math.min(spotEV, highlightEV + 2, peripheralEV + 3);
+  // For a field filled with dim light, retain the darkness rather than
+  // turning the whole background into grey. A luminous structure surrounded
+  // by dark space can use more of the display range. This depends only on
+  // image statistics, not observer position, object type or navigation state.
+  const median = percentileLog(width, height, .5, width / 2 - .5, height / 2 - .5);
+  const bright = percentileLog(width, height, .90, width / 2 - .5, height / 2 - .5);
+  const contrast = Math.max(0, Math.min(1, (bright - median - 1) / 5));
+  const darkTarget = .007 + .043 * contrast * contrast * (3 - 2 * contrast);
+  const spotEV = visualTargetEV(percentileLog(2.3, 2.3, .95), darkTarget);
+  const highlightEV = visualTargetEV(percentileLog(width * .12, height * .12, .98), darkTarget);
+  const peripheralEV = visualTargetEV(percentileLog(width * .5, height * .5, .995), darkTarget);
+  // A small bright disk may not survive the spatial support filter but can
+  // still deliver considerable light to the eye. Estimate its area-weighted
+  // energy separately from the robust diffuse histogram. Bound each sample
+  // so a moving subpixel source cannot cause arbitrarily large EV swings.
+  let glare = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const luminance = 2 ** (minLogLuminance + (maxLogLuminance - minLogLuminance) * pixels[i] / 255);
+    const weight = Math.max(0, Math.min(1, (luminance - .03) / .27));
+    glare += Math.min(64, luminance) * weight * weight * (3 - 2 * weight);
+  }
+  glare /= width * height;
+  const glareEV = Math.log2(.06 / Math.max(1e-12, glare));
+  return clampEV(Math.min(spotEV, highlightEV + 2, peripheralEV + 3, glareEV));
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
