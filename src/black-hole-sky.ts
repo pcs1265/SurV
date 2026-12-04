@@ -1,11 +1,11 @@
 import {
-  Camera, HalfFloatType, Matrix3, Matrix4, Mesh, PerspectiveCamera, PlaneGeometry, RepeatWrapping,
+  Camera, HalfFloatType, Matrix3, Matrix4, Mesh, NearestFilter, PerspectiveCamera, PlaneGeometry, RepeatWrapping,
   Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { galaxyFocalLength } from './galaxy-camera';
 import { navigationFov } from './map-motion';
 import type { Vec3 } from './space-scene';
-import { sampleLensedStars, type createLensedStarCatalog } from './lensed-star-catalog';
+import { sampleLensedStars, samplePackedRadiance, type createLensedStarCatalog } from './lensed-star-catalog';
 
 const screenVertex = /* glsl */ `
   varying vec2 screenPoint;
@@ -18,14 +18,17 @@ const screenVertex = /* glsl */ `
 export const sampleBlackHoleSky = /* glsl */ `
   uniform sampler2D skyMap;
   uniform float skyGain;
+  uniform bool packedSky;
   ${sampleLensedStars}
+  ${samplePackedRadiance}
   const float pi = 3.14159265359;
 
   vec3 skyLight(vec3 direction) {
     float longitude = atan(direction.z, direction.x);
     float latitude = asin(clamp(direction.y, -1.0, 1.0));
-    return (texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb
-      + lensedStarLight(direction)) * skyGain;
+    vec2 uv = vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi);
+    vec3 diffuse = packedSky ? samplePackedSky(skyMap, uv, true) : texture2D(skyMap, uv).rgb;
+    return (diffuse + lensedStarLight(direction)) * skyGain;
   }
 `;
 
@@ -36,8 +39,10 @@ export function createBlackHoleSky(
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const texture = new WebGLRenderTarget(1, 1, {
-    depthBuffer: false, wrapS: RepeatWrapping, ...(halfFloat ? { type: HalfFloatType } : {}),
+    depthBuffer: false, wrapS: RepeatWrapping,
+    ...(halfFloat ? { type: HalfFloatType } : { minFilter: NearestFilter, magFilter: NearestFilter }),
   });
+  const packedSky = { value: !halfFloat };
   const viewportSize = new Vector2();
   const maxSkyWidth = Math.min(window.matchMedia('(pointer: coarse)').matches ? 2048 : 3072,
     renderer.capabilities.maxTextureSize);
@@ -45,7 +50,7 @@ export function createBlackHoleSky(
   const viewToSky = new Matrix3();
   const perspective = { value: true };
   const backgroundMaterial = new ShaderMaterial({
-    uniforms: { ...lensedStars.uniforms, skyGain, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
+    uniforms: { ...lensedStars.uniforms, skyGain, packedSky, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
     vertexShader: screenVertex,
     fragmentShader: /* glsl */ `
       ${sampleBlackHoleSky}
@@ -72,7 +77,7 @@ export function createBlackHoleSky(
 
   return {
     texture: texture.texture,
-    starUniforms: { ...lensedStars.uniforms, skyGain },
+    starUniforms: { ...lensedStars.uniforms, skyGain, packedSky },
     viewToSky,
     prepareShaders(camera: Camera) {
       const visible = background.visible;
