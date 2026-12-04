@@ -42,7 +42,6 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   geometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   geometry.setAttribute('uv', new Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
   const materialOptions = { depthTest: false, depthWrite: false, toneMapped: false, vertexShader: fullscreenVertex };
-  const emission = { value: new Vector3() };
   const pixel = { value: new Vector2() };
   const captureExposure = { value: 1 };
   let effectiveMode: GraphicsSettings['exposureMode'] = 'auto';
@@ -51,35 +50,22 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
     ...materialOptions,
-    uniforms: { source: { value: capture.texture }, pixel, radianceRange, emission, postExposure },
+    uniforms: { source: { value: capture.texture }, pixel },
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
       uniform vec2 pixel;
-      uniform float radianceRange;
-      uniform vec3 emission;
-      uniform float postExposure;
       varying vec2 screenUv;
 
       void main() {
-        vec3 bright = vec3(0.0);
-        vec3 exposedEmission = emission * postExposure;
-        float emissionPeak = max(1.0, radianceRange * max(exposedEmission.r, max(exposedEmission.g, exposedEmission.b)));
-        exposedEmission *= min(0.40, 5.0 / emissionPeak);
-        for (int y = -1; y <= 1; y++) {
-          for (int x = -1; x <= 1; x++) {
-            vec4 sampleColor = texture2D(source, screenUv + 1.1 * pixel * vec2(float(x), float(y)));
-            // Work in the capture's scaled linear units throughout. Only the
-            // threshold needs physical radiance; both max operands share the scale.
-            sampleColor.rgb *= postExposure;
-            float peak = radianceRange * max(sampleColor.r, max(sampleColor.g, sampleColor.b));
-            float inversePeak = 1.0 / max(peak, 0.001);
-            float fraction = smoothstep(0.88, 1.8, peak) * max(0.0, 1.0 - 0.6 * inversePeak);
-            float highlight = min(1.0, 8.0 * inversePeak) * fraction;
-            // Keep the depth-tested coverage contribution for distant, subpixel stellar disks.
-            bright += max(sampleColor.rgb * highlight, sampleColor.a * exposedEmission);
-          }
-        }
-        gl_FragColor = vec4(bright / 9.0, 1.0);
+        // Box-filter the actual scene, not a thresholded or boosted highlight
+        // mask. RGB already contains rasterized stellar coverage.
+        vec2 d = 0.25 * pixel;
+        vec3 light = 0.25 * (
+          texture2D(source, screenUv + vec2(-d.x, -d.y)).rgb +
+          texture2D(source, screenUv + vec2( d.x, -d.y)).rgb +
+          texture2D(source, screenUv + vec2(-d.x,  d.y)).rgb +
+          texture2D(source, screenUv + vec2( d.x,  d.y)).rgb);
+        gl_FragColor = vec4(max(vec3(0.0), light), 1.0);
       }
     `,
   });
@@ -92,11 +78,15 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       varying vec2 screenUv;
 
       void main() {
-        vec3 light = texture2D(source, screenUv).rgb * 0.227027;
-        light += (texture2D(source, screenUv + axis * 1.384615).rgb
-          + texture2D(source, screenUv - axis * 1.384615).rgb) * 0.316216;
-        light += (texture2D(source, screenUv + axis * 3.230769).rgb
-          + texture2D(source, screenUv - axis * 3.230769).rgb) * 0.070270;
+        // Normalized separable point-spread kernel: tight core and weak wings.
+        // Coefficients sum to 1 along each axis.
+        vec3 light = texture2D(source, screenUv).rgb * 0.70;
+        light += (texture2D(source, screenUv + axis).rgb
+          + texture2D(source, screenUv - axis).rgb) * 0.13;
+        light += (texture2D(source, screenUv + axis * 3.0).rgb
+          + texture2D(source, screenUv - axis * 3.0).rgb) * 0.017;
+        light += (texture2D(source, screenUv + axis * 8.0).rgb
+          + texture2D(source, screenUv - axis * 8.0).rgb) * 0.003;
         gl_FragColor = vec4(light, 1.0);
       }
     `,
@@ -119,7 +109,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
 
       void main() {
         vec3 light = texture2D(source, screenUv).rgb * postExposure;
-        if (bloomEnabled) light += 0.15 * texture2D(glow, screenUv).rgb;
+        // Scatter a small fraction of the image instead of adding energy.
+        if (bloomEnabled) light = mix(light, texture2D(glow, screenUv).rgb * postExposure, 0.055);
         vec3 radiance = max(vec3(0.0), radianceRange * light);
         if (visualAdaptation) {
           // Approximate cone/rod response in the CIE mesopic range
@@ -132,6 +123,9 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
           float cone = max(coneLocal, coneAdapted);
           float rod = dot(radiance, vec3(.06, .64, .30));
           radiance = mix(vec3(rod), radiance, cone);
+          // Gentle mesopic visibility lift, continuous and zero-preserving.
+          float displayLuminance = dot(radiance, vec3(.2126, .7152, .0722));
+          radiance *= 1.0 + 0.55 * (1.0 - coneAdapted) * (1.0 - smoothstep(.003, .04, displayLuminance));
         }
         vec3 display = toneMapRadiance(radiance);
         vec3 outputColor = linearToOutputTexel(vec4(display, 1.0)).rgb;
@@ -206,21 +200,17 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         renderer.setRenderTarget(previous);
       }
     },
-    begin(width: number, height: number, starEmission?: Vector3, multisample = true) {
+    begin(width: number, height: number, _starEmission?: Vector3, multisample = true) {
       const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
       if (capture.samples !== samples) {
         capture.dispose();
         capture.samples = samples;
       }
       capture.setSize(width, height);
-      pixel.value.set(1 / width, 1 / height);
-      if (starEmission) {
-        emission.value.copy(starEmission).multiplyScalar(radianceScale.value);
-      }
-      else emission.value.set(0, 0, 0);
-      const downsample = 4 * renderer.getPixelRatio();
+      const downsample = Math.max(1, 2 * renderer.getPixelRatio());
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
+      pixel.value.set(1 / blurWidth, 1 / blurHeight);
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
