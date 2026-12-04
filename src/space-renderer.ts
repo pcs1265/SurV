@@ -45,6 +45,7 @@ interface RenderPerformance {
   flying: boolean;
   realtimePlayback: boolean;
   cameraDistance?: number;
+  exposure: ReturnType<typeof createHdrPipeline>['exposureDiagnostics'];
 }
 
 type ContextLossDiagnostics = {
@@ -376,6 +377,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         }
         performanceFrame = {
           frameTime: time, interval,
+          exposure: hdr.exposureDiagnostics,
           cpuScene: postStarted - started, cpuPost: postEnded - postStarted, dispatchDelay,
           sceneDrawCalls, postDrawCalls: info.render.calls - sceneDrawCalls,
           triangles: info.render.triangles, points: info.render.points,
