@@ -9,6 +9,8 @@ const depthRows = 128;
 const width = 3 * branchWidth;
 const planeHeight = 3 * depthRows;
 const height = 2 * planeHeight;
+// Keep extremely dense grazing cloud-deck columns within RGBA16F range.
+const deckStorageScale = 1 / 64;
 
 type ColumnProfile = {
   atmosphereRadius: { value: number };
@@ -95,6 +97,7 @@ export function createAtmosphereColumnData(key: string) {
         accumulate(b2, 0, 1 - (interval === 2 ? u : 0), normalized);
       }
 
+      normalized[3] *= deckStorageScale;
       const a = (y * width + x) * 4;
       const b = ((y + planeHeight) * width + x) * 4;
       for (let c = 0; c < 4; c++) data[a + c] = DataUtils.toHalfFloat(normalized[c]);
@@ -210,7 +213,7 @@ export const atmosphereColumnLookup = /* glsl */ `
     vec4 optical = textureLod(viewColumnMap, uv, 0.0);
     vec4 extra = textureLod(viewColumnMap, uv + vec2(0.0, viewColumnPlane / viewColumnSize.y), 0.0);
     optical.x += extra.x;
-    optical.w += extra.y;
+    optical.w = (optical.w + extra.y) * ${1 / deckStorageScale}.0;
     return AtmosphereColumn(optical, extra.z + extra.w);
   }
 `;
