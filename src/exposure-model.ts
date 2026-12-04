@@ -119,7 +119,7 @@ export function meterDominantLuminance(
     const history = previousLog === undefined || !Number.isFinite(previousLog)
       ? 1 : 1 + (moving ? .20 : .10) * Math.exp(-.5 * ((log - previousLog) / 2) ** 2);
     const vote = histogram[b] * Math.pow(density / Math.max(total, 1e-12), 1.2) * history;
-    const ev = visualTargetEV(log);
+    const ev = b <= darkBin + 1 ? darkAdaptedEV : visualTargetEV(log);
     mass += vote;
     weightedEV += vote * ev;
     // Soft highlight protection over coherent area, not a maximum pixel.
@@ -127,7 +127,7 @@ export function meterDominantLuminance(
   }
   const meanEV = mass > 0 ? weightedEV / mass : darkAdaptedEV;
   const highlightEV = mass > 0 ? -4 * Math.log2(brightnessMoment / mass) : darkAdaptedEV;
-  const ev = clampEV(.55 * meanEV + .45 * highlightEV);
+  const ev = clampEV(.25 * meanEV + .75 * highlightEV);
   // Retain the effective log luminance for the weak temporal preference.
   return { ev, logLuminance: middleGrey - ev, support: mass / Math.max(total, 1e-12) };
 }
