@@ -75,7 +75,7 @@ export const galacticMedium = /* glsl */ `
     float planarWidth = max(pixelWidth, planarHalfSpan);
     float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
-    float radialDisk = exp(-radius / 16600.0);
+    float radialDisk = exp(-radius / 22500.0);
     float radialYoung = exp(-radius / 36000.0);
     float flare = 1.0 + 0.60 * smoothstep(30000.0, 65000.0, radius);
     // Modest outer-disk warp, continuous in Cartesian coordinates.
@@ -84,21 +84,21 @@ export const galacticMedium = /* glsl */ `
     float altitude = point.y - warp;
     float edge = 1.0 - smoothstep(61000.0, 69000.0, radius);
 
+    vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
+      dot(point.xz, vec2(-0.9755, 0.22)));
     if (!dustOnly) {
       // Separate thin and thick stellar disks. Scale heights (~0.28 and
       // 0.9 kpc) are illustrative Milky Way-like values, not fitted data.
       float thin = verticalDensity(altitude, halfSpan, 920.0 * flare);
       float thick = verticalDensity(altitude, halfSpan, 2900.0 * flare);
       result.oldDisk = radialDisk * arms.a
-        * (1.55 * thin / flare + 0.24 * thick / flare);
+        * (4.2 * thin / flare + 0.55 * thick / flare);
       // Triaxial bar connects the inner ends of the existing main arms.
-      vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
-        dot(point.xz, vec2(-0.9755, 0.22)));
       vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
       float boxy = pow(pow(abs(bar.x), 4.0) + pow(abs(bar.y), 4.0)
         + pow(abs(bar.z), 4.0), 0.25);
       vec3 nucleus = vec3(point.xz / 1900.0, point.y / 1150.0);
-      result.bulge = 4.8 * exp(-1.7 * boxy) + 3.4 * exp(-length(nucleus));
+      result.bulge = 6.2 * exp(-1.7 * boxy) + 12.0 * exp(-1.35 * length(nucleus));
     }
 
     if (abs(altitude) - halfSpan > 10500.0) return result;
@@ -119,16 +119,22 @@ export const galacticMedium = /* glsl */ `
     float turbulence = 0.48 * broad + 0.34 * cloud + 0.18 * fine;
     float molecular = 0.35 + 1.3 * smoothstep(0.25, 0.75, turbulence);
     float dustHeight = 310.0 * flare;
-    result.dust = edge * radialYoung * (0.20 * arms.a + 29.0 * arms.g * molecular + 1.7 * tracer)
+    // Dense molecular filaments must have enough optical depth to appear
+    // in absorption even in a face-on view. Low-density gas stays optically thin.
+    float laneOffset = (barPlane.y - 900.0 * tanh(barPlane.x / 2300.0)) / 440.0;
+    float laneLength = barPlane.x / 9300.0;
+    float barLane = exp(-laneOffset * laneOffset - laneLength * laneLength * laneLength * laneLength);
+    float laneColumn = arms.g * (32.0 + 82.0 * arms.g) * molecular;
+    result.dust = edge * radialYoung * (0.20 * arms.a + laneColumn + 15.0 * barLane + 1.7 * tracer)
       * verticalDensity(altitude + 85.0 * (cloud - 0.5), halfSpan, dustHeight) / flare;
 
     if (!dustOnly) {
       // Separate hot stellar associations from hydrogen recombination light.
       // The radio-tracer prior is retained rather than replacing catalog data.
-      result.young = edge * radialYoung * (0.035 * arms.a + 13.5 * arms.r
+      result.young = edge * radialYoung * (0.085 * arms.a + 15.0 * arms.r
         + 5.0 * tracer + 6.0 * arms.b)
         * verticalDensity(altitude, halfSpan, 440.0 * flare) / flare;
-      result.ionized = edge * radialYoung * (31.0 * arms.b + 4.5 * tracer)
+      result.ionized = edge * radialYoung * (57.0 * arms.b + 4.5 * tracer)
         * verticalDensity(altitude, halfSpan, 175.0 * flare) / flare;
     }
     return result;
