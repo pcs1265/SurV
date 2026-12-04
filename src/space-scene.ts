@@ -3,8 +3,6 @@ import type { CelestialRotation } from './celestial-rotation';
 export type Vec3 = readonly [number, number, number];
 export type Terrain = 'ocean' | 'desert' | 'gas' | 'ice' | 'rock';
 export const rgbWavelengths = [680, 550, 440] as const;
-// E-folding height of the gas giant's main cloud deck, in planet radii.
-export const cloudDeckScaleHeight = .012;
 
 // Layer altitude is measured in planet radii and color is linear RGB.
 export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
