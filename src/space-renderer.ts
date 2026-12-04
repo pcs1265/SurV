@@ -351,19 +351,22 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const started = profile ? performance.now() : 0;
     try {
       resizeBuffer();
-      // The galaxy overview is a navigational diagram, not a camera exposure.
-      // Keep its radiance policy stable instead of metering its empty margins.
-      const exposureSettings: GraphicsSettings = progress === 0
-        ? { ...settings, exposureMode: 'hdr' } : settings;
-      policy.setMode(exposureSettings.exposureMode);
-      hdr.configure(exposureSettings, time);
+      // One camera and one radiance policy across all spatial scales.
+      policy.setMode(settings.exposureMode);
+      hdr.configure(settings, time);
       drawScene(detail, overview, sample);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       if (profile) timing.beginPost();
       const meteringView = sample?.view ?? local?.camera;
-      const meteringCenter = meteringView?.projection === 'perspective' ? meteringView.center : undefined;
+      const meteringCenter = progress === 0 ? overview?.center
+        : meteringView?.projection === 'perspective' ? meteringView.center : undefined;
       if (hdr.present(settings.bloom, time, invalidate, meteringCenter)) invalidate();
+      // Annotations are display-space graphics, never part of the radiance
+      // capture, exposure histogram or bloom extraction.
+      if (progress !== 0 && local && (!sample || sample.drawSystem)) {
+        systemLayer.drawAnnotations(sample?.view ?? local.camera);
+      }
       if (profile) {
         const postEnded = performance.now();
         const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
@@ -454,7 +457,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           const multisample = settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82);
           begin(emission, !flying && !system.blackHole && multisample);
           if (!system.blackHole) drawSky();
-        }, detail, settings.cloudDetail, hdr.annotationScale);
+        }, detail, settings.cloudDetail);
       } else {
         begin(undefined, false);
         drawSky();
