@@ -45,6 +45,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const emission = { value: new Vector3() };
   const pixel = { value: new Vector2() };
   const captureExposure = { value: 1 };
+  let effectiveMode: GraphicsSettings['exposureMode'] = 'auto';
   const postExposure = { value: 1 };
   const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
@@ -142,8 +143,17 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   return {
     radianceScale,
     get samples() { return capture.samples; },
+    get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
+      return {
+        mode: effectiveMode, appliedEV: Math.log2(captureExposure.value * postExposure.value),
+        targetEV: effectiveMode === 'auto' ? meter.diagnostics.targetEV : undefined,
+        status: effectiveMode === 'auto' ? meter.diagnostics.status as 'failed' | 'sampling' | 'ready' | 'waiting' : 'fixed',
+        buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
+      };
+    },
     get annotationScale() { return 1 / (radianceRange.value * postExposure.value); },
     configure(settings: GraphicsSettings, time: number) {
+      effectiveMode = settings.exposureMode;
       const ev = meter.advance(settings.exposureMode, time);
       const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
       // Pre-expose in both buffer formats to keep faint sky above the
