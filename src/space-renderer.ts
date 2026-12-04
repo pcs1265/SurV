@@ -150,6 +150,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let width = 0, height = 0, density = 0;
   let nativeDensity = 1;
   let settings = defaultGraphicsSettings;
+  let exposurePose: { domain: number; values: number[] } | undefined;
   let performanceFrame: RenderPerformance | undefined;
   const frameHistory: { time: number; interval: number }[] = [];
   let gpuRenderer: string | undefined;
@@ -299,6 +300,37 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }
   }
 
+  // Detect navigation from the actual camera pose, not from the exposure
+  // mode. Local offsets are normalized by viewing distance so orbital
+  // playback that translates camera and target together is ignored.
+  function exposureCameraMoving(overview?: GalaxyFrame, view?: SpaceCamera) {
+    let pose: typeof exposurePose;
+    if (progress === 0 && overview) {
+      const length = Math.max(1, Math.hypot(...overview.position));
+      pose = { domain: 0, values: [
+        ...overview.position.map(v => v / length), Math.log(length),
+        ...overview.forward, ...overview.up, overview.verticalFov / 90,
+        ...(overview.center ?? [.5, .5]),
+      ] };
+    } else if (view) {
+      const relative = view.position.map((v, i) => v - view.target[i]);
+      const length = Math.max(1e-12, Math.hypot(...relative));
+      const lens = view.projection === 'perspective'
+        ? [view.verticalFov / 90, ...(view.center ?? [.5, .5])]
+        : [Math.log(Math.max(1e-12, view.bounds.right - view.bounds.left)), .5, .5];
+      pose = { domain: view.projection === 'perspective' ? 1 : 2, values: [
+        ...relative.map(v => v / length), Math.log(length),
+        ...(view.up ?? [0, 1, 0]), ...lens,
+      ] };
+    }
+    if (!pose) return flying;
+    const previous = exposurePose;
+    const changed = !!previous && (previous.domain !== pose.domain
+      || pose.values.some((value, i) => Math.abs(value - previous.values[i]) > .0001));
+    if (changed || !previous) exposurePose = pose;
+    return flying || changed;
+  }
+
   function renderFrame(time: number, frameRequestedAt: number) {
     if (!destination || !sharedShadersReady) return;
     const profile = settings.performanceOverlay;
@@ -353,7 +385,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       resizeBuffer();
       // One camera and one radiance policy across all spatial scales.
       policy.setMode(settings.exposureMode);
-      hdr.configure(settings, time);
+      hdr.configure(settings, time, exposureCameraMoving(overview, sample?.view ?? local?.camera));
       drawScene(detail, overview, sample);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
