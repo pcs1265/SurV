@@ -1,7 +1,7 @@
 import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, type Planet } from './planets';
-import { auInSceneUnits, createStellarLight, earthRadiusKm, luminosityOf, star as orionStar, stellarLuminosity } from './stellar-system';
+import { auInSceneUnits, createStellarLight, earthRadiusKm } from './stellar-system';
 import { createSystemSimulation } from './system-simulation';
 import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smootherStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, navigationFov, zoomStep, type MapPoint } from './map-motion';
@@ -53,7 +53,6 @@ interface ObservationTarget {
   id: string;
   name: string;
   radius: number;
-  exposure: number;
   positionAt: (hours: number) => Vec3;
 }
 
@@ -109,22 +108,17 @@ export function mountViewport(
   const systemRadius = compactObject ? compactObject.horizonRadius * 100
     : orbitSystemRadius(system);
   const catalog = planets.map(planet => {
-    const luminosity = planet.orbitCenter === 'primary' && star ? luminosityOf(star) : system.luminosity;
     return {
       ...planet,
       radius: planet.radiusKm / earthRadiusKm,
-      exposure: system.id === 'orion' ? Math.max(1, planet.orbit.semiMajorAxisAu ** 1.65)
-        : clamp(.85 * planet.orbit.semiMajorAxisAu ** 2 / luminosity, .001, 12),
       positionAt: positionOf(planet.id),
     };
   });
   const centralTargets: ObservationTarget[] = compactObject ? [{
     id: centerBody.id, name: centerBody.name, radius: compactObject.horizonRadius * compactObject.diskOuterRadius,
-    exposure: 1, positionAt: () => systemCenter,
+    positionAt: () => systemCenter,
   }] : stars.map((body, index) => ({
     id: body.id, name: body.name, radius: lights[index].radius,
-    // The close-up exposure preserves the photosphere's brightness variations.
-    exposure: .00008 * stellarLuminosity / luminosityOf(body) * (body.radiusSolar / orionStar.radiusSolar) ** 2,
     positionAt: lights[index].positionAt,
   }));
   const targets = [...catalog, ...centralTargets];
@@ -313,7 +307,7 @@ export function mountViewport(
           pivot[2] - forward[2] * distance,
         ],
         target: pivot, up, near: Math.max(distance * .001, centerDepth - systemRadius * 1.1),
-        far: Math.max(distance, centerDepth + systemRadius * 1.2), exposure: 1,
+        far: Math.max(distance, centerDepth + systemRadius * 1.2),
       };
     }
     const target = body.positionAt(elapsedHours);
@@ -330,7 +324,7 @@ export function mountViewport(
       ],
       target,
       up: orbitUp(framing.longitude, framing.latitude, framing.roll),
-      near: .1 * body.radius, far: distance + systemRadius * 2, exposure: body.exposure,
+      near: .1 * body.radius, far: distance + systemRadius * 2,
     };
   }
 

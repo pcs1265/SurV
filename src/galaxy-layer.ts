@@ -13,9 +13,8 @@ import type { Vec3 } from './space-scene';
 import { createLensedStarCatalog, encodeStarRadiance } from './lensed-star-catalog';
 
 const pi = '3.141592653589793';
-export const systemGalaxyVolumeBrightness = .5;
 
-export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }) {
+export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }) {
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
   const scene = new Scene();
   const volumeScene = new Scene();
@@ -28,7 +27,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const pixelRatio = { value: 1 };
   const pointClipMargin = { value: new Vector2() };
   const panorama = { value: false };
-  const volumeBrightness = { value: 1 };
   const grid = formationGrid;
   const formationTexture = new Data3DTexture(formationDensity(), grid.width, grid.height, grid.depth);
   formationTexture.format = RedFormat;
@@ -201,7 +199,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const catalogSize = { value: new Vector2(1024, Math.max(1, Math.ceil(positions.length / (3 * 1024)))) };
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
-      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, reference,
+      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, skyGain, reference,
       referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize, catalogBake, catalogSize,
     },
     depthTest: false,
@@ -288,6 +286,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     fragmentShader: /* glsl */ `
       uniform float radianceScale;
       uniform bool catalogBake;
+      uniform float skyGain;
       ${encodeStarRadiance}
       varying vec3 pointStyle;
       varying vec3 transmission;
@@ -313,7 +312,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           light = 1.10 * pointStyle.x / area;
         }
         vec3 radiance = transmission * color * light * fluxScale;
-        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * radianceScale, falloff);
+        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * skyGain * radianceScale, falloff);
       }
     `,
   });
@@ -347,7 +346,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const volumeGeometry = new PlaneGeometry(2, 2);
   const mapView = { value: false };
   const volumeMaterial = new ShaderMaterial({
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, radianceScale, volumeBrightness, mapView },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, mapView },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -361,8 +360,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 origin;
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
-      uniform float radianceScale;
-      uniform float volumeBrightness;
       uniform bool panorama;
       uniform bool mapView;
       varying vec2 screenPoint;
@@ -379,8 +376,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray.xz)), length(dFdy(ray.xz)));
-        float scale = panorama ? 1.0 : radianceScale;
-        gl_FragColor = vec4(galaxyRadiance(origin, ray, pixelAngle, mapView) * (scale * volumeBrightness), 0.0);
+        gl_FragColor = vec4(galaxyRadiance(origin, ray, pixelAngle, mapView), 0.0);
       }
     `,
   });
@@ -391,15 +387,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const volumeTarget = new WebGLRenderTarget(1, 1, { depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : {}) });
   const skyMaterial = new ShaderMaterial({
-    uniforms: { source: { value: volumeTarget.texture } },
+    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama },
     depthTest: false,
     depthWrite: false,
     vertexShader: volumeMaterial.vertexShader,
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
+      uniform float radianceScale;
+      uniform float skyGain;
+      uniform bool panorama;
       varying vec2 screenPoint;
       void main() {
-        gl_FragColor = vec4(texture2D(source, 0.5 + 0.5 * screenPoint).rgb, 0.0);
+        float scale = panorama ? 1.0 : radianceScale * skyGain;
+        gl_FragColor = vec4(texture2D(source, 0.5 + 0.5 * screenPoint).rgb * scale, 0.0);
       }
     `,
   });
@@ -407,7 +407,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  let cachedView: { frame: GalaxyFrame; density: number; brightness: number; overview: boolean } | undefined;
+  let cachedView: { frame: GalaxyFrame; density: number; overview: boolean } | undefined;
 
   function renderVolume(width: number, height: number, overview = false) {
     const previous = renderer.getRenderTarget();
@@ -442,7 +442,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
-    draw(frame: GalaxyFrame, density: number, brightness = 1, overview = false) {
+    draw(frame: GalaxyFrame, density: number, overview = false) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
       if (observerTarget && !observerTransmissionReady.value) {
@@ -451,7 +451,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       }
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
-      const sameView = last && last.density === density && last.brightness === brightness && last.overview === overview
+      const sameView = last && last.density === density && last.overview === overview
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -459,7 +459,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
       if (!sameView) {
         panorama.value = false;
-        volumeBrightness.value = brightness;
         pixelRatio.value = density;
         // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
         pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
@@ -473,7 +472,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
         renderVolume(frame.width * density, frame.height * density, overview);
-        cachedView = { frame, density, brightness, overview };
+        cachedView = { frame, density, overview };
       }
       renderer.render(scene, camera);
     },
@@ -481,7 +480,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       bakeReferenceTransmission();
       cachedView = undefined;
       panorama.value = true;
-      volumeBrightness.value = systemGalaxyVolumeBrightness;
       pixelRatio.value = 1;
       placeObserver(...position);
       const output = renderer.getRenderTarget();

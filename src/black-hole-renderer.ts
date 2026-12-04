@@ -6,7 +6,7 @@ import { blackHoleOrbitLookup, createBlackHoleOrbitTable } from './black-hole-or
 import type { SceneBlackHole } from './space-scene';
 
 export function createBlackHoleRenderer(
-  renderer: WebGLRenderer, scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number },
+  renderer: WebGLRenderer, scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number }, diskGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const uniforms = {
@@ -25,7 +25,7 @@ export function createBlackHoleRenderer(
     ...sky.starUniforms,
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
-    radianceScale,
+    radianceScale, diskGain,
   };
   let traces: ReturnType<typeof createBlackHoleTraces>;
   let orbits: ReturnType<typeof createBlackHoleOrbitTable>;
@@ -56,8 +56,9 @@ export function createBlackHoleRenderer(
       uniform bool useSkyTraces;
       uniform mat3 viewToSky;
       uniform float radianceScale;
+      uniform float diskGain;
       varying vec3 pixelInView;
-      const vec3 shadow = vec3(0.00004, 0.00006, 0.00012);
+      const vec3 shadow = vec3(0.0);
       const float criticalImpact = ${criticalImpact};
       const float innerRadius = ${diskInnerRadius.toFixed(1)};
 
@@ -90,7 +91,7 @@ export function createBlackHoleRenderer(
         float heat = pow(innerRadius / radius, 1.35);
         float glow = shift * shift * shift * turbulence * (0.15 + 3.7 * heat);
         vec3 tint = mix(vec3(1.0, 0.15, 0.025), vec3(1.0, 0.86, 0.64), clamp(heat * shift, 0.0, 1.0));
-        return vec4(glow * tint, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
+        return vec4(glow * tint * diskGain, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
           * smoothstep(innerRadius, innerRadius + 0.24, radius));
       }
 

@@ -93,7 +93,6 @@ interface CameraPose {
   up?: Vec3;
   near: number;
   far: number;
-  exposure?: number;
 }
 
 export type SpaceCamera = CameraPose & (

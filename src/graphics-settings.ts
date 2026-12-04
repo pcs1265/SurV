@@ -6,13 +6,15 @@ export interface GraphicsSettings {
   renderScale: typeof renderScales[number];
   atmosphere: 'auto' | keyof typeof atmosphereDetails;
   antialias: 'auto' | 'on' | 'off';
+  exposureMode: 'hdr' | 'auto' | 'manual';
+  exposureEV: number;
   bloom: boolean;
   cloudDetail: boolean;
   performanceOverlay: boolean;
 }
 
 export const defaultGraphicsSettings: GraphicsSettings = {
-  renderScale: 100, atmosphere: 'auto', antialias: 'auto', bloom: true, cloudDetail: true, performanceOverlay: false,
+  renderScale: 100, atmosphere: 'auto', antialias: 'auto', exposureMode: 'auto', exposureEV: 0, bloom: true, cloudDetail: true, performanceOverlay: false,
 };
 
 const storageKey = 'space-graphics-settings';
@@ -21,11 +23,13 @@ export function readGraphicsSettings(): GraphicsSettings {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
     if (saved && typeof saved === 'object') {
-      const { renderScale, atmosphere, antialias, bloom, cloudDetail, performanceOverlay } = saved;
+      const { renderScale, atmosphere, antialias, exposureMode, exposureEV, bloom, cloudDetail, performanceOverlay } = saved;
       return {
         renderScale: renderScales.find(scale => scale === renderScale) ?? defaultGraphicsSettings.renderScale,
         atmosphere: atmosphere === 'low' || atmosphere === 'medium' || atmosphere === 'high' ? atmosphere : 'auto',
         antialias: antialias === 'on' || antialias === 'off' ? antialias : 'auto',
+        exposureMode: exposureMode === 'hdr' || exposureMode === 'manual' ? exposureMode : 'auto',
+        exposureEV: typeof exposureEV === 'number' && Number.isFinite(exposureEV) ? Math.max(-24, Math.min(24, exposureEV)) : 0,
         bloom: typeof bloom === 'boolean' ? bloom : defaultGraphicsSettings.bloom,
         cloudDetail: typeof cloudDetail === 'boolean' ? cloudDetail : defaultGraphicsSettings.cloudDetail,
         performanceOverlay: performanceOverlay === true,

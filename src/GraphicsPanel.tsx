@@ -41,6 +41,20 @@ export function GraphicsPanel({ settings, onChange }: {
         </select>
       </label>
       <label className="graphics-option">
+        <span>노출 모드<small>천체별 밝기 보정 또는 물리 기반 노출</small></span>
+        <select value={settings.exposureMode}
+          onChange={event => onChange({ ...settings, exposureMode: event.currentTarget.value as GraphicsSettings['exposureMode'] })}>
+          <option value="hdr">HDR · 천체별 밝기 보정</option>
+          <option value="auto">Auto · 자동 노출</option>
+          <option value="manual">Manual · 수동 노출</option>
+        </select>
+      </label>
+      {settings.exposureMode === 'manual' && <label className="graphics-option">
+        <span>노출 보정<small>{settings.exposureEV > 0 ? '+' : ''}{settings.exposureEV.toFixed(1)} EV</small></span>
+        <input type="range" min={-24} max={24} step={0.5} value={settings.exposureEV}
+          onChange={event => onChange({ ...settings, exposureEV: Number(event.currentTarget.value) })} />
+      </label>}
+      <label className="graphics-option">
         <span>블룸<small>밝은 부분의 빛 번짐</small></span>
         <input type="checkbox" checked={settings.bloom}
           onChange={event => onChange({ ...settings, bloom: event.currentTarget.checked })} />
@@ -133,7 +147,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
-      `설정 — 렌더링 품질 ${settings.atmosphere}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
+      `설정 — 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
       `카메라 거리 — ${snapshot?.cameraDistance?.toPrecision(4) ?? '—'} (장면 단위)`,
       `WebGL — ${snapshot?.renderer ?? '—'}`,
     ].join('\n');

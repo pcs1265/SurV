@@ -3,6 +3,8 @@ import {
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { hdrToneMapping } from './hdr-color';
+import type { GraphicsSettings } from './graphics-settings';
+import { createExposureMeter } from './exposure-meter';
 
 const fullscreenVertex = /* glsl */ `
   varying vec2 screenUv;
@@ -14,11 +16,11 @@ const fullscreenVertex = /* glsl */ `
 
 export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true, compatibilityMode = false } = {}) {
   const gl = renderer.getContext() as WebGL2RenderingContext;
-  const halfFloat = !compatibilityMode && (renderer.extensions.has('EXT_color_buffer_float')
-    || renderer.extensions.has('EXT_color_buffer_half_float'));
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float')
+    || renderer.extensions.has('EXT_color_buffer_half_float');
   const type = halfFloat ? HalfFloatType : UnsignedByteType;
   // A linear scale keeps ordinary blending valid on devices limited to RGBA8.
-  const radianceRange = { value: halfFloat ? 1 : 4 };
+  const radianceRange = { value: halfFloat ? 8 : 4 };
   const radianceScale = { value: 1 / radianceRange.value };
   const colorSpace = halfFloat ? LinearSRGBColorSpace : SRGBColorSpace;
   const format = halfFloat ? gl.RGBA16F : gl.SRGB8_ALPHA8;
@@ -42,29 +44,37 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const materialOptions = { depthTest: false, depthWrite: false, toneMapped: false, vertexShader: fullscreenVertex };
   const emission = { value: new Vector3() };
   const pixel = { value: new Vector2() };
+  const captureExposure = { value: 1 };
+  const postExposure = { value: 1 };
+  const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
     ...materialOptions,
-    uniforms: { source: { value: capture.texture }, pixel, radianceRange, emission },
+    uniforms: { source: { value: capture.texture }, pixel, radianceRange, emission, postExposure },
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
       uniform vec2 pixel;
       uniform float radianceRange;
       uniform vec3 emission;
+      uniform float postExposure;
       varying vec2 screenUv;
 
       void main() {
         vec3 bright = vec3(0.0);
+        vec3 exposedEmission = emission * postExposure;
+        float emissionPeak = max(1.0, radianceRange * max(exposedEmission.r, max(exposedEmission.g, exposedEmission.b)));
+        exposedEmission *= min(0.40, 5.0 / emissionPeak);
         for (int y = -1; y <= 1; y++) {
           for (int x = -1; x <= 1; x++) {
             vec4 sampleColor = texture2D(source, screenUv + 1.1 * pixel * vec2(float(x), float(y)));
             // Work in the capture's scaled linear units throughout. Only the
             // threshold needs physical radiance; both max operands share the scale.
+            sampleColor.rgb *= postExposure;
             float peak = radianceRange * max(sampleColor.r, max(sampleColor.g, sampleColor.b));
             float inversePeak = 1.0 / max(peak, 0.001);
             float fraction = smoothstep(0.88, 1.8, peak) * max(0.0, 1.0 - 0.6 * inversePeak);
             float highlight = min(1.0, 8.0 * inversePeak) * fraction;
             // Keep the depth-tested coverage contribution for distant, subpixel stellar disks.
-            bright += max(sampleColor.rgb * highlight, sampleColor.a * emission);
+            bright += max(sampleColor.rgb * highlight, sampleColor.a * exposedEmission);
           }
         }
         gl_FragColor = vec4(bright / 9.0, 1.0);
@@ -92,18 +102,19 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const composite = new ShaderMaterial({
     ...materialOptions,
     uniforms: {
-      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange,
+      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange, postExposure,
     },
     fragmentShader: /* glsl */ `
       ${hdrToneMapping}
       uniform sampler2D source;
       uniform sampler2D glow;
       uniform bool bloomEnabled;
+      uniform float postExposure;
       uniform float radianceRange;
       varying vec2 screenUv;
 
       void main() {
-        vec3 light = texture2D(source, screenUv).rgb;
+        vec3 light = texture2D(source, screenUv).rgb * postExposure;
         if (bloomEnabled) light += 0.15 * texture2D(glow, screenUv).rgb;
         vec3 display = toneMapRadiance(radianceRange * light);
         gl_FragColor = linearToOutputTexel(vec4(display, 1.0));
@@ -121,12 +132,23 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   }
 
   function releaseTargets() {
+    meter.releaseTargets();
     for (const target of [capture, highlights, horizontal, glow]) target.dispose();
   }
 
   return {
     radianceScale,
     get samples() { return capture.samples; },
+    get annotationScale() { return 1 / (radianceRange.value * postExposure.value); },
+    configure(settings: GraphicsSettings, time: number) {
+      const ev = meter.advance(settings.exposureMode, time);
+      const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
+      // RGBA8 cannot hold unexposed HDR radiance. Pre-expose in this fallback;
+      // the meter compensates for the current gain and iterates as needed.
+      captureExposure.value = halfFloat ? 1 : exposure;
+      postExposure.value = halfFloat ? exposure : 1;
+      radianceScale.value = captureExposure.value / radianceRange.value;
+    },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
       const previous = renderer.getRenderTarget();
       renderer.setRenderTarget(capture);
@@ -148,7 +170,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         renderer.setRenderTarget(null);
         quad.material = composite;
         const compositeReady = renderer.compileAsync(scene, camera);
-        return Promise.all([extractReady, blurReady, compositeReady]);
+        return Promise.all([extractReady, blurReady, compositeReady, meter.prepareShaders()]);
       } finally {
         quad.material = material;
         renderer.setRenderTarget(previous);
@@ -163,8 +185,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       capture.setSize(width, height);
       pixel.value.set(1 / width, 1 / height);
       if (starEmission) {
-        const peak = Math.max(starEmission.x, starEmission.y, starEmission.z, 1);
-        emission.value.copy(starEmission).multiplyScalar(Math.min(.40, 5 / peak) * radianceScale.value);
+        emission.value.copy(starEmission).multiplyScalar(radianceScale.value);
       }
       else emission.value.set(0, 0, 0);
       const downsample = 4 * renderer.getPixelRatio();
@@ -173,7 +194,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
-    present(bloomEnabled = true) {
+    present(bloomEnabled: boolean, time: number, invalidate: () => void) {
+      const adapting = meter.sample(time, invalidate);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
       if (bloomEnabled) {
@@ -186,10 +208,12 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         renderPass(blur, glow);
       }
       renderPass(composite, null);
+      return adapting;
     },
     releaseTargets,
     dispose() {
       releaseTargets();
+      meter.dispose();
       geometry.dispose();
       extract.dispose();
       blur.dispose();
