@@ -27,7 +27,7 @@ export const formationGrid = {
   span: [100000, 6400, 100000] satisfies Vec3,
 };
 
-export function formationDensity() {
+export function formationDensity(highPrecision = false) {
   const { width, height, depth, span } = formationGrid;
   const cellX = span[0] / width, cellY = span[1] / height, cellZ = span[2] / depth;
   const density = new Float32Array(width * height * depth);
@@ -48,5 +48,6 @@ export function formationDensity() {
       }
     }
   }
-  return Uint8Array.from(density, value => Math.round(255 * (1 - Math.exp(-.58 * value))));
+  return highPrecision ? Float32Array.from(density, value => 1 - Math.exp(-.58 * value))
+    : Uint8Array.from(density, value => Math.round(255 * (1 - Math.exp(-.58 * value))));
 }
