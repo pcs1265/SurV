@@ -34,22 +34,33 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
     return Math.min(bin, second);
   }
 
-  let total = 0;
-  for (let y = Math.max(0, Math.floor(cy - 4)); y <= Math.min(height - 1, Math.ceil(cy + 4)); y++) {
-    for (let x = Math.max(0, Math.floor(cx - 4)); x <= Math.min(width - 1, Math.ceil(cx + 4)); x++) {
-      const dx = x - cx, dy = y - cy;
-      const weight = Math.exp(-(dx * dx + dy * dy) / (2 * 1.15 ** 2));
-      histogram[supportedBin(x, y)] += weight;
-      total += weight;
+  // The spot follows the optical axis. A broader highlight meter prevents
+  // bright resolved terrain or atmosphere outside that spot from washing out.
+  function percentileEV(sigmaX: number, sigmaY: number, percentile: number) {
+    histogram.fill(0);
+    let total = 0;
+    for (let y = Math.max(0, Math.floor(cy - 3.5 * sigmaY)); y <= Math.min(height - 1, Math.ceil(cy + 3.5 * sigmaY)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - 3.5 * sigmaX)); x <= Math.min(width - 1, Math.ceil(cx + 3.5 * sigmaX)); x++) {
+        const dx = (x - cx) / sigmaX, dy = (y - cy) / sigmaY;
+        const weight = Math.exp(-.5 * (dx * dx + dy * dy));
+        histogram[supportedBin(x, y)] += weight;
+        total += weight;
+      }
     }
+    let cumulative = 0, bin = 255;
+    for (let i = 0; i < 256; i++) {
+      cumulative += histogram[i];
+      if (cumulative >= total * percentile) { bin = i; break; }
+    }
+    const logLuminance = minEV + (maxEV - minEV) * bin / 255;
+    return Math.min(maxAutoEV, clampEV(Math.log2(.18) - logLuminance));
   }
-  let cumulative = 0, bin = 255;
-  for (let i = 0; i < 256; i++) {
-    cumulative += histogram[i];
-    if (cumulative >= total * .95) { bin = i; break; }
-  }
-  const logLuminance = minEV + (maxEV - minEV) * bin / 255;
-  return Math.min(maxAutoEV, clampEV(Math.log2(.18) - logLuminance));
+
+  const spotEV = percentileEV(1.15, 1.15, .95);
+  const highlightEV = percentileEV(width * .12, height * .12, .98);
+  // Preserve up to two stops of local dark adaptation without completely
+  // blowing out the brighter surrounding region.
+  return Math.min(spotEV, highlightEV + 2);
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
@@ -112,6 +123,9 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   }
 
   return {
+    get diagnostics() {
+      return { targetEV: desired, status: failed ? 'failed' : pending ? 'sampling' : initialized ? 'ready' : 'waiting' };
+    },
     prepareShaders() {
       const previous = renderer.getRenderTarget();
       renderer.setRenderTarget(target);
