@@ -146,11 +146,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     configure(settings: GraphicsSettings, time: number) {
       const ev = meter.advance(settings.exposureMode, time);
       const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
-      // Pre-expose dim scenes even in RGBA16F. Storing faint sky radiance
-      // unexposed puts it in the half-float subnormal range and amplifies
-      // quantization when displayed. Preserve headroom for bright scenes.
-      captureExposure.value = halfFloat ? Math.max(1, exposure) : exposure;
-      postExposure.value = exposure / captureExposure.value;
+      // Pre-expose in both buffer formats to keep faint sky above the
+      // quantization floor and bright stellar disks within representable range.
+      // The meter divides out the gain before estimating scene luminance.
+      captureExposure.value = exposure;
+      postExposure.value = 1;
       radianceScale.value = captureExposure.value / radianceRange.value;
     },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
