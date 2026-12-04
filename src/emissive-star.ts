@@ -206,7 +206,11 @@ export function createEmissiveStar(
           textureContrast = contrast * surfaceContrast * detail;
         }
         float brightness = (1.0 - limbDarkening * (1.0 - cosine)) * (1.0 + textureContrast);
-        gl_FragColor = vec4(emission * brightness * radianceScale, disk);
+        vec3 captured = emission * brightness * radianceScale;
+        // A bright star entering a dark-adapted view can temporarily exceed
+        // RGBA16F range. Preserve its hue rather than writing infinity.
+        captured *= min(1.0, 16000.0 / max(1.0, max(captured.r, max(captured.g, captured.b))));
+        gl_FragColor = vec4(captured, disk);
       }
     `,
     transparent: true,
