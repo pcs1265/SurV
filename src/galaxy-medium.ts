@@ -53,100 +53,90 @@ export const galacticMedium = /* glsl */ `
     return (upperColumn - lowerColumn) * (0.5 * scaleHeight / halfSpan);
   }
 
-  float dustFilaments(vec2 point, float radius, vec2 dustPath, float pixelWidth) {
-    const float referenceRadius = 23000.0;
-    vec2 radial = point / radius;
-    vec2 tangent = vec2(-radial.y, radial.x);
-    float winding = 1.85 * log(1.0 + radius / 5500.0);
-    float shear = 1.85 / (radius + 5500.0);
-    float warp = 0.0034 * sin(radius / 650.0 + 2.0 * radial.y)
-      + 0.0012 * sin(radius / 210.0 + radial.x);
-    float cosine = cos(winding + warp);
-    float sine = sin(winding + warp);
-    // Undo the winding before stretching noise along the arm. Using a unit circle keeps it continuous.
-    vec2 phase = vec2(cosine * radial.x + sine * radial.y, cosine * radial.y - sine * radial.x);
-    float radialWidth = max(pixelWidth, abs(dot(radial, dustPath)));
-    vec2 phaseGradient = tangent / radius - shear * radial;
-    float phaseWidth = referenceRadius * max(pixelWidth * length(phaseGradient), abs(dot(phaseGradient, dustPath)));
-    float strands = filteredCloud(vec3(radius / 510.0, phase * (referenceRadius / 172.0)),
-      vec3(radialWidth / 510.0, phaseWidth / 172.0, 0.0));
-    float wisps = filteredCloud(vec3(radius / 230.0, phase * (referenceRadius / 75.0)) + vec3(17.3, 23.0, -11.6),
-      vec3(radialWidth / 230.0, phaseWidth / 75.0, 0.0));
-    // Broad ramps feather the edge of each filament and go neutral at the filtered mean.
-    float dense = smoothstep(0.21, 0.79, strands) - 0.5;
-    float fringe = smoothstep(0.24, 0.76, wisps) - 0.5;
-    return 0.58 * dense + 0.24 * fringe;
-  }
+  // Each component is a volume emissivity or extinction density, in
+  // common relative units per reference path length. The arm texture stores
+  // spatial surface-density priors; vertical profiles turn them into volumes.
+  struct GalaxyDensity {
+    float oldDisk;
+    float bulge;
+    float young;
+    float ionized;
+    float dust;
+  };
 
-  float resolvedDustContrast(vec3 observer, vec3 ray, vec2 span, float pixelAngle) {
-    float slope = abs(ray.y);
-    if (slope <= 0.30) return 0.0;
-    float midplane = -observer.y / ray.y;
-    float pixelWidth = midplane * pixelAngle;
-    if (midplane < span.x || midplane > span.y || midplane >= 70000.0 || pixelWidth >= 135.0) return 0.0;
-    vec2 point = observer.xz + ray.xz * midplane;
-    float radius = length(point);
-    if (radius <= 3500.0 || radius >= 0.5 / inverseArmSpan) return 0.0;
-
-    // The fine structure occupies a thin layer. Evaluate it once where the ray meets the disk.
-    vec2 dustPath = ray.xz * (275.0 / slope);
-    float lod = log2(max(1.0, max(pixelWidth, length(dustPath)) * armTexelsPerLightYear));
-    float lane = textureLod(spiralArms, point * inverseArmSpan + 0.5, lod).g;
-    if (lane <= 0.012) return 0.0;
-    float detail = smoothstep(0.30, 0.66, slope) * smoothstep(3500.0, 6000.0, radius)
-      * (1.0 - smoothstep(42000.0, 70000.0, midplane)) * (1.0 - smoothstep(48.0, 135.0, pixelWidth));
-    return detail * smoothstep(0.012, 0.075, lane) * dustFilaments(point, radius, dustPath, pixelWidth);
-  }
-
-  // R is the stellar disk, G is the bulge, B is young populations, A is dust.
-  vec4 galaxyDensity(vec3 point, vec3 segment, float planarHalfSpan, float pixelWidth, float dustContrast, bool dustOnly) {
-    float altitude = abs(point.y);
+  GalaxyDensity galaxyDensity(vec3 point, vec3 segment, float planarHalfSpan,
+    float pixelWidth, bool dustOnly) {
+    GalaxyDensity result = GalaxyDensity(0.0, 0.0, 0.0, 0.0, 0.0);
     float halfSpan = 0.5 * abs(segment.y);
-    // Star extinction needs only dust, not stellar emission. Apply the same
-    // existing altitude cutoff before any texture fetch or emission work.
-    if (dustOnly && altitude - halfSpan > 11000.0) return vec4(0.0);
     float radius = length(point.xz);
-    if (radius >= 0.5 / inverseArmSpan) return vec4(0.0);
-    // Average the density over the part of the spiral a pixel and a ray step cover.
+    if (radius >= 0.5 / inverseArmSpan) return result;
+    // Include the footprint of both a finite pixel and an integration step.
+    // The mip chain preserves average luminosity of unresolved associations.
     float planarWidth = max(pixelWidth, planarHalfSpan);
     float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
-    float disk = exp(-radius / 28600.0);
-    vec2 oldStars = vec2(0.0);
+    float radialDisk = exp(-radius / 16600.0);
+    float radialYoung = exp(-radius / 36000.0);
+    float flare = 1.0 + 0.60 * smoothstep(30000.0, 65000.0, radius);
+    // Modest outer-disk warp, continuous in Cartesian coordinates.
+    float warp = 850.0 * smoothstep(31000.0, 66000.0, radius)
+      * point.z / max(1.0, radius);
+    float altitude = point.y - warp;
+    float edge = 1.0 - smoothstep(61000.0, 69000.0, radius);
+
     if (!dustOnly) {
-      vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
-      vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
-      oldStars = vec2(disk * arms.a * (0.64 + 0.58 * arms.r) * verticalDensity(point.y, halfSpan, 1850.0), exp(-0.5 * dot(bulge, bulge)));
+      // Separate thin and thick stellar disks. Scale heights (~0.28 and
+      // 0.9 kpc) are illustrative Milky Way-like values, not fitted data.
+      float thin = verticalDensity(altitude, halfSpan, 920.0 * flare);
+      float thick = verticalDensity(altitude, halfSpan, 2900.0 * flare);
+      result.oldDisk = radialDisk * arms.a
+        * (1.55 * thin / flare + 0.24 * thick / flare);
+      // Triaxial bar connects the inner ends of the existing main arms.
+      vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
+        dot(point.xz, vec2(-0.9755, 0.22)));
+      vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
+      float boxy = pow(pow(abs(bar.x), 4.0) + pow(abs(bar.y), 4.0)
+        + pow(abs(bar.z), 4.0), 0.25);
+      vec3 nucleus = vec3(point.xz / 1900.0, point.y / 1150.0);
+      result.bulge = 4.8 * exp(-1.7 * boxy) + 3.4 * exp(-length(nucleus));
     }
-    // These thin components are negligible several scale heights above the disk.
-    if (altitude - halfSpan > 11000.0) return vec4(oldStars, 0.0, 0.0);
-    float innerDisk = 1.0 - smoothstep(1100.0, 7300.0, radius);
+
+    if (abs(altitude) - halfSpan > 10500.0) return result;
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
     if (all(greaterThanEqual(uv, vec3(0.0))) && all(lessThanEqual(uv, vec3(1.0)))) {
-      tracer = texture(formationRegions, uv).r;
+      tracer = textureLod(formationRegions, uv, 0.0).r;
     }
-    vec3 cloudFrequency = vec3(0.00072, 0.0021, 0.00072);
-    vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
+    // Hierarchical molecular cloud turbulence, attenuated by the actual
+    // ray footprint. No screen-dependent or observer-dependent noise phase.
     vec3 footprint = max(abs(segment), vec3(pixelWidth, 0.0, pixelWidth));
+    vec3 broadFrequency = vec3(0.00043, 0.0018, 0.00043);
+    vec3 cloudFrequency = vec3(0.0016, 0.0040, 0.0016);
+    vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
+    float broad = filteredCloud(point * broadFrequency, footprint * broadFrequency);
     float cloud = filteredCloud(point * cloudFrequency, footprint * cloudFrequency);
     float fine = filteredCloud(point * fineFrequency, footprint * fineFrequency);
-    float clump = 0.68 * cloud + 0.32 * fine;
-    float young = 0.0;
+    float turbulence = 0.48 * broad + 0.34 * cloud + 0.18 * fine;
+    float molecular = 0.35 + 1.3 * smoothstep(0.25, 0.75, turbulence);
+    float dustHeight = 310.0 * flare;
+    result.dust = edge * radialYoung * (0.20 * arms.a + 29.0 * arms.g * molecular + 1.7 * tracer)
+      * verticalDensity(altitude + 85.0 * (cloud - 0.5), halfSpan, dustHeight) / flare;
+
     if (!dustOnly) {
-      young = disk * (0.075 * arms.a + innerDisk * 0.40 + arms.r * 3.4 + tracer * 1.08)
-        * verticalDensity(point.y, halfSpan, 620.0) * (0.94 + clump * 0.65);
-      young += disk * arms.b * 4.8 * verticalDensity(point.y, halfSpan, 460.0);
+      // Separate hot stellar associations from hydrogen recombination light.
+      // The radio-tracer prior is retained rather than replacing catalog data.
+      result.young = edge * radialYoung * (0.035 * arms.a + 13.5 * arms.r
+        + 5.0 * tracer + 6.0 * arms.b)
+        * verticalDensity(altitude, halfSpan, 440.0 * flare) / flare;
+      result.ionized = edge * radialYoung * (31.0 * arms.b + 4.5 * tracer)
+        * verticalDensity(altitude, halfSpan, 175.0 * flare) / flare;
     }
-    float lane = arms.g * (1.0 + dustContrast);
-    float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + lane * 4.6 + tracer * 0.48)
-      * verticalDensity(point.y + 140.0 * (cloud - 0.5), halfSpan, 385.0) * (0.62 + 1.83 * clump);
-    return vec4(oldStars, young, dust);
+    return result;
   }
 
   // Compress altitude away from the midplane so the thin disk gets tighter
   // samples. Nearly horizontal rays use uniform distance through the disk.
-  const float diskSampleHeight = 700.0;
+  const float diskSampleHeight = 330.0;
 
   vec2 altitudeRange(vec3 observer, vec3 ray, vec2 span) {
     return asinh((observer.y + ray.y * span) / diskSampleHeight);
@@ -177,7 +167,7 @@ export const galacticMedium = /* glsl */ `
   }
 
   float dustColumnToStar(vec3 observer, vec3 ray, float distance) {
-    const int steps = 8;
+    const int steps = 12;
     vec2 span = galaxyInterval(observer, ray, distance);
     float dust = 0.0;
     if (span.y > span.x) {
@@ -188,7 +178,7 @@ export const galacticMedium = /* glsl */ `
         float end = sampleDistance(observer.y, span, altitudes, sampling, float(i + 1) / float(steps));
         float segment = end - start;
         vec3 point = observer + ray * (0.5 * (start + end));
-        dust += galaxyDensity(point, ray * segment, abs(segment) * sampling.planarHalfScale, 0.0, 0.0, true).a * segment;
+        dust += galaxyDensity(point, ray * segment, abs(segment) * sampling.planarHalfScale, 0.0, true).dust * segment;
         start = end;
       }
     }
@@ -215,14 +205,12 @@ export const galacticMedium = /* glsl */ `
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle) {
     // Refine oblique disk crossings based on ray geometry, not UI view type.
-    int steps = 20 + int(floor(12.0 * smoothstep(0.06, 0.24, abs(ray.y))));
+    int steps = 28 + int(floor(12.0 * smoothstep(0.06, 0.24, abs(ray.y))));
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (span.y > span.x) {
       vec2 altitudes = altitudeRange(observer, ray, span);
-      // Resolve the same dust structure whenever the ray footprint permits.
-      float dustContrast = resolvedDustContrast(observer, ray, span, pixelAngle);
       GalaxyRaySampling sampling = galaxyRaySampling(ray);
       float start = span.x;
       for (int i = 0; i < steps; i++) {
@@ -232,14 +220,23 @@ export const galacticMedium = /* glsl */ `
         start = end;
         if (stepLength <= 0.0) continue;
         vec3 point = observer + ray * midpoint;
-        vec4 density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, dustContrast, false);
-        vec3 opticalDepth = dustExtinction * (density.a * stepLength * inverseReferenceLength);
+        GalaxyDensity density = galaxyDensity(point, ray * stepLength, stepLength * sampling.planarHalfScale, midpoint * pixelAngle, false);
+        vec3 opticalDepth = dustExtinction * (density.dust * stepLength * inverseReferenceLength);
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
         meanThrough = mix(vec3(1.0), meanThrough, step(vec3(0.00010), opticalDepth));
-        vec3 emission = density.r * vec3(0.39, 0.34, 0.29)
-          + density.g * vec3(1.34, 0.83, 0.43)
-          + density.b * vec3(0.53, 0.83, 1.75);
+        // Broad RGB approximations to old stellar continua, hot OB stars and
+        // hydrogen-line emission. Dust removes blue light preferentially.
+        vec3 emission = density.oldDisk * vec3(0.91, 0.76, 0.56)
+          + density.bulge * vec3(1.35, 0.95, 0.53)
+          + density.young * vec3(0.46, 0.79, 1.58)
+          + density.ionized * vec3(1.35, 0.23, 0.54);
+        // Approximate single scattering from the local diffuse radiation field.
+        // A full nonlocal scattering integral would require a separate light
+        // transport solution; this bounded local term is an approximation.
+        vec3 localField = vec3(0.91, 0.76, 0.56) * (0.08 * density.oldDisk + 0.04 * density.bulge)
+          + vec3(0.55, 0.81, 1.25) * (0.045 * density.young);
+        emission += localField * (1.0 - exp(-0.20 * density.dust)) * 0.24;
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);
         transmission *= through;
       }
