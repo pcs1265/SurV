@@ -350,8 +350,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const started = profile ? performance.now() : 0;
     try {
       resizeBuffer();
-      policy.setMode(settings.exposureMode);
-      hdr.configure(settings, time);
+      // The galaxy overview is a navigational diagram, not a camera exposure.
+      // Keep its radiance policy stable instead of metering its empty margins.
+      const exposureSettings: GraphicsSettings = progress === 0
+        ? { ...settings, exposureMode: 'hdr' } : settings;
+      policy.setMode(exposureSettings.exposureMode);
+      hdr.configure(exposureSettings, time);
       drawScene(detail, overview, sample);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
