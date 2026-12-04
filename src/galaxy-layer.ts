@@ -14,7 +14,7 @@ import { createLensedStarCatalog, encodeStarRadiance, samplePackedRadiance } fro
 
 const pi = '3.141592653589793';
 
-export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }) {
+export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }, pointGain: { value: number }) {
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
   const scene = new Scene();
   const volumeScene = new Scene();
@@ -199,7 +199,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const catalogSize = { value: new Vector2(1024, Math.max(1, Math.ceil(positions.length / (3 * 1024)))) };
   const pointsMaterial = new ShaderMaterial({
     uniforms: {
-      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, skyGain, reference,
+      ...medium, origin, originLow, galaxyToView, pixelRatio, pointClipMargin, panorama, radianceScale, pointGain, reference,
       referenceMap, referenceSize, observerTransmissionMap, observerTransmissionReady, observerSize, catalogBake, catalogSize,
     },
     depthTest: false,
@@ -286,7 +286,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     fragmentShader: /* glsl */ `
       uniform float radianceScale;
       uniform bool catalogBake;
-      uniform float skyGain;
+      uniform float pointGain;
       ${encodeStarRadiance}
       varying vec3 pointStyle;
       varying vec3 transmission;
@@ -312,7 +312,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           light = 1.10 * pointStyle.x / area;
         }
         vec3 radiance = transmission * color * light * fluxScale;
-        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * skyGain * radianceScale, falloff);
+        gl_FragColor = catalogBake ? encodeStarColor(radiance) : vec4(radiance * pointGain * radianceScale, falloff);
       }
     `,
   });
