@@ -12,7 +12,7 @@ const minLogLuminance = -32, maxLogLuminance = 24;
 // normalized to the apparent size, framing or contrast of faint objects.
 const darkAdaptedEV = 16;
 const maxAutoEV = darkAdaptedEV;
-const motionHoldMs = 550;
+const motionHoldMs = 180;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
 // Keep sensitivity constant below the dark-adapted reference. Transition
@@ -40,9 +40,11 @@ export function advanceExposureEV(ev: number, desired: number, dt: number) {
   const difference = desired - ev;
   if (Math.abs(difference) <= .035) return desired;
   const dimTransition = Math.min(ev, desired) >= 8;
-  const tau = dimTransition ? 3.5 : difference < 0 ? .18 : 2.4;
+  // Recover sensitivity rapidly after leaving a bright object. Small
+  // downward corrections in an already dark scene remain damped.
+  const tau = difference > 0 ? .65 : dimTransition ? 3.5 : .18;
   const step = difference * (1 - Math.exp(-dt / tau));
-  const limit = dimTransition ? .65 * dt : Infinity;
+  const limit = dimTransition && difference < 0 ? .65 * dt : Infinity;
   return ev + Math.max(-limit, Math.min(limit, step));
 }
 
@@ -206,7 +208,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
     advance(nextMode: GraphicsSettings['exposureMode'], time: number, cameraMoving = false) {
       if (mode !== nextMode) { reset(); mode = nextMode; }
       if (mode !== 'auto') return 0;
-      const dt = Math.min(.1, Math.max(0, (time - (lastTime || time)) / 1000));
+      const dt = Math.min(.25, Math.max(0, (time - (lastTime || time)) / 1000));
       lastTime = time;
       if (cameraMoving) {
         if (!holding(time) && initialized) desired = ev;
