@@ -3,7 +3,7 @@ import { auroraBand, auroraBandScales, auroraBands, auroraMorphology, nitrogenCo
 import { createTexture, terrainRelief } from './terrain';
 import { defaultLiquidOptics, liquidF0, previewLiquidReflection, liquidMaterialChannels, decodeLiquidRoughness } from './liquid-reflection';
 import { mix, TAU } from './spherical-noise';
-import { cloudDeckScaleHeight, atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
+import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
 function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
@@ -73,6 +73,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const liquidOptics = appearance.liquidOptics ?? defaultLiquidOptics;
   const f0 = liquidF0(Math.max(1, liquidOptics.refractiveIndex));
   const gasGiant = appearance.terrain === 'gas';
+  const deckHeight = Math.max(1e-6, appearance.atmosphere?.molecules.scaleHeight ?? .0004);
   const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
@@ -109,12 +110,12 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
       let alpha = Math.min(1, Math.max(0, .5 + (1 - radiusSquared) * size / 4.48));
       if (gasGiant) {
         const radial = Math.sqrt(radiusSquared);
-        const tangentColumn = Math.sqrt(TAU / cloudDeckScaleHeight) * Math.exp((1 - radial) / cloudDeckScaleHeight);
+        const tangentColumn = Math.sqrt(TAU / deckHeight) * Math.exp((1 - radial) / deckHeight);
         alpha = 1 - Math.exp(-tangentColumn);
       }
       const color = [0, 0, 0];
       if (alpha > 0) {
-        const surfaceRadius = Math.max(gasGiant ? 1.025 : 1, Math.sqrt(radiusSquared));
+        const surfaceRadius = Math.max(gasGiant ? 1 + 3 * deckHeight : 1, Math.sqrt(radiusSquared));
         const z = Math.sqrt(Math.max(0, surfaceRadius ** 2 - radiusSquared)) / surfaceRadius;
         const normalX = x / surfaceRadius, normalY = y / surfaceRadius;
         const sample = textureSample(texture, textureWidth, textureHeight, 4, normalX, normalY, z);
@@ -130,7 +131,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           diffuse = direct * mix(1, reflection.diffuse, liquid);
           specular = .9 * liquid * reflection.specular * Math.min(1, direct / Math.max(1e-6, solarElevation(normalX, normalY, z)));
         }
-        const shade = .028 + diffuse * .9;
+        const shade = diffuse * .9;
         for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular) * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
@@ -145,7 +146,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
           const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.3, z / radius));
-          const shade = .005 + Math.max(0, sun);
+          const shade = Math.max(0, sun);
           for (let channel = 0; channel < 3; channel++) {
             color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
           }
