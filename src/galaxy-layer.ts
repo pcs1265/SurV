@@ -10,7 +10,7 @@ import { galacticMedium } from './galaxy-medium';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
-import { createLensedStarCatalog, encodeStarRadiance } from './lensed-star-catalog';
+import { createLensedStarCatalog, encodeStarRadiance, samplePackedRadiance } from './lensed-star-catalog';
 
 const pi = '3.141592653589793';
 
@@ -343,9 +343,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     }
   });
 
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const volumeGeometry = new PlaneGeometry(2, 2);
   const mapView = { value: false };
   const volumeMaterial = new ShaderMaterial({
+    defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, mapView },
     depthTest: false,
     depthWrite: false,
@@ -364,6 +366,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform bool mapView;
       varying vec2 screenPoint;
       ${galacticMedium}
+      #if PACKED_SKY == 1
+        ${encodeStarRadiance}
+      #endif
 
       void main() {
         vec3 ray;
@@ -376,7 +381,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray.xz)), length(dFdy(ray.xz)));
-        gl_FragColor = vec4(galaxyRadiance(origin, ray, pixelAngle, mapView), 0.0);
+        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle, mapView);
+        #if PACKED_SKY == 1
+          gl_FragColor = encodeStarColor(radiance);
+        #else
+          gl_FragColor = vec4(radiance, 0.0);
+        #endif
       }
     `,
   });
@@ -384,9 +394,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   volume.frustumCulled = false;
   volumeScene.add(volume);
 
-  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
-  const volumeTarget = new WebGLRenderTarget(1, 1, { depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : {}) });
+  const volumeTarget = new WebGLRenderTarget(1, 1, {
+    depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : { minFilter: NearestFilter, magFilter: NearestFilter }),
+  });
   const skyMaterial = new ShaderMaterial({
+    defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama },
     depthTest: false,
     depthWrite: false,
@@ -397,9 +409,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform float skyGain;
       uniform bool panorama;
       varying vec2 screenPoint;
+      #if PACKED_SKY == 1
+        ${encodeStarRadiance}
+        ${samplePackedRadiance}
+      #endif
       void main() {
-        float scale = panorama ? 1.0 : radianceScale * skyGain;
-        gl_FragColor = vec4(texture2D(source, 0.5 + 0.5 * screenPoint).rgb * scale, 0.0);
+        vec2 uv = 0.5 + 0.5 * screenPoint;
+        #if PACKED_SKY == 1
+          vec3 radiance = samplePackedSky(source, uv, panorama);
+          gl_FragColor = panorama ? encodeStarColor(radiance) : vec4(radiance * radianceScale * skyGain, 0.0);
+        #else
+          float scale = panorama ? 1.0 : radianceScale * skyGain;
+          gl_FragColor = vec4(texture2D(source, uv).rgb * scale, 0.0);
+        #endif
       }
     `,
   });
