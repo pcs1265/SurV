@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
+  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
@@ -28,12 +28,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const pointClipMargin = { value: new Vector2() };
   const panorama = { value: false };
   const grid = formationGrid;
-  const formationTexture = new Data3DTexture(formationDensity(), grid.width, grid.height, grid.depth);
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  // Preserve low-density tails before ray integration. On WebGL2 devices
+  // without float render targets retain the supported byte-texture path.
+  const densityPixels = (data: Uint8Array | Float32Array) => data instanceof Float32Array
+    ? Uint16Array.from(data, value => DataUtils.toHalfFloat(value)) : data;
+  const formationTexture = new Data3DTexture(densityPixels(formationDensity(halfFloat)), grid.width, grid.height, grid.depth);
+  if (halfFloat) formationTexture.type = HalfFloatType;
   formationTexture.format = RedFormat;
   formationTexture.minFilter = LinearFilter;
   formationTexture.magFilter = LinearFilter;
   formationTexture.needsUpdate = true;
-  const armTexture = new DataTexture(spiralDensityMap(), armMapSize, armMapSize, RGBAFormat);
+  const armTexture = new DataTexture(densityPixels(spiralDensityMap(halfFloat)), armMapSize, armMapSize, RGBAFormat,
+    halfFloat ? HalfFloatType : undefined);
   armTexture.generateMipmaps = true;
   armTexture.minFilter = LinearMipmapLinearFilter;
   armTexture.magFilter = LinearFilter;
@@ -343,7 +350,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     }
   });
 
-  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const volumeGeometry = new PlaneGeometry(2, 2);
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
@@ -415,7 +421,24 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec2 uv = 0.5 + 0.5 * screenPoint;
         #if PACKED_SKY == 1
           vec3 radiance = samplePackedSky(source, uv, panorama);
-          gl_FragColor = panorama ? encodeStarColor(radiance) : vec4(radiance * radianceScale * skyGain, 0.0);
+          if (panorama) {
+            gl_FragColor = encodeStarColor(radiance);
+          } else {
+            // The shared-exponent sky is precise, but the compatibility
+            // scene capture is sRGB8. Dither BEFORE this quantization, not
+            // only after tone mapping. Stochastic rounding is unbiased
+            // in code space and keeps exact black at zero.
+            vec3 light = clamp(radiance * radianceScale * skyGain, 0.0, 1.0);
+            vec3 encoded = mix(light * 12.92,
+              1.055 * pow(light, vec3(1.0 / 2.4)) - 0.055,
+              step(vec3(0.0031308), light));
+            float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            vec3 quantized = floor(encoded * 255.0 + noise) / 255.0;
+            vec3 decoded = mix(quantized / 12.92,
+              pow((quantized + 0.055) / 1.055, vec3(2.4)),
+              step(vec3(0.04045), quantized));
+            gl_FragColor = vec4(decoded, 0.0);
+          }
         #else
           float scale = panorama ? 1.0 : radianceScale * skyGain;
           gl_FragColor = vec4(texture2D(source, uv).rgb * scale, 0.0);
