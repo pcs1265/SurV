@@ -3,7 +3,6 @@ import {
   Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { galaxyFocalLength } from './galaxy-camera';
-import { skyRadianceCalibration } from './galaxy-layer';
 import { navigationFov } from './map-motion';
 import type { Vec3 } from './space-scene';
 import { sampleLensedStars, type createLensedStarCatalog } from './lensed-star-catalog';
@@ -18,6 +17,7 @@ const screenVertex = /* glsl */ `
 
 export const sampleBlackHoleSky = /* glsl */ `
   uniform sampler2D skyMap;
+  uniform float skyGain;
   ${sampleLensedStars}
   const float pi = 3.14159265359;
 
@@ -25,13 +25,13 @@ export const sampleBlackHoleSky = /* glsl */ `
     float longitude = atan(direction.z, direction.x);
     float latitude = asin(clamp(direction.y, -1.0, 1.0));
     return (texture2D(skyMap, vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi)).rgb
-      + lensedStarLight(direction)) * ${skyRadianceCalibration};
+      + lensedStarLight(direction)) * skyGain;
   }
 `;
 
 export function createBlackHoleSky(
   renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
-  lensedStars: ReturnType<typeof createLensedStarCatalog>,
+  lensedStars: ReturnType<typeof createLensedStarCatalog>, skyGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -45,7 +45,7 @@ export function createBlackHoleSky(
   const viewToSky = new Matrix3();
   const perspective = { value: true };
   const backgroundMaterial = new ShaderMaterial({
-    uniforms: { ...lensedStars.uniforms, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
+    uniforms: { ...lensedStars.uniforms, skyGain, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
     vertexShader: screenVertex,
     fragmentShader: /* glsl */ `
       ${sampleBlackHoleSky}
@@ -72,7 +72,7 @@ export function createBlackHoleSky(
 
   return {
     texture: texture.texture,
-    starUniforms: lensedStars.uniforms,
+    starUniforms: { ...lensedStars.uniforms, skyGain },
     viewToSky,
     prepareShaders(camera: Camera) {
       const visible = background.visible;
