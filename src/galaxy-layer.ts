@@ -378,7 +378,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           vec3 viewRay = (projectionToView * vec4(screenPoint, 0.0, 1.0)).xyz;
           ray = viewToGalaxy * normalize(viewRay);
         }
-        float pixelAngle = max(length(dFdx(ray.xz)), length(dFdy(ray.xz)));
+        float pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
         vec3 radiance = galaxyRadiance(origin, ray, pixelAngle);
         #if PACKED_SKY == 1
           gl_FragColor = encodeStarColor(radiance);
