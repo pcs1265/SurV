@@ -360,7 +360,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       if (profile) timing.beginPost();
-      if (hdr.present(settings.bloom, time, invalidate)) invalidate();
+      const meteringView = sample?.view ?? local?.camera;
+      const meteringCenter = meteringView?.projection === 'perspective' ? meteringView.center : undefined;
+      if (hdr.present(settings.bloom, time, invalidate, meteringCenter)) invalidate();
       if (profile) {
         const postEnded = performance.now();
         const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
