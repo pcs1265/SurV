@@ -11,27 +11,45 @@ const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
 // Meter a small area around the optical axis, not the brightest rim of the
 // entire frame. Readback rows start at the bottom; camera centers at the top.
-// The weighted percentile rejects isolated bright point samples.
+// Use a high percentile to protect surface and atmosphere highlights, while
+// rejecting isolated bright samples that would dominate a narrow spot.
 export function meteredEV(pixels: Uint8Array, center: readonly [number, number] = [.5, .5]) {
   const histogram = new Float64Array(256);
   const cx = Math.max(0, Math.min(1, center[0])) * width - .5;
   const cy = (1 - Math.max(0, Math.min(1, center[1]))) * height - .5;
+  // Cap each sample at the third-brightest value in its 3×3 neighbourhood.
+  // A resolved bright region survives; isolated stars or single-pixel spikes
+  // cannot independently set the exposure.
+  function supportedBin(x: number, y: number) {
+    const bin = pixels[4 * (x + y * width)];
+    let first = 0, second = 0;
+    for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+      for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+        if (nx === x && ny === y) continue;
+        const neighbour = pixels[4 * (nx + ny * width)];
+        if (neighbour >= first) { second = first; first = neighbour; }
+        else if (neighbour > second) second = neighbour;
+      }
+    }
+    return Math.min(bin, second);
+  }
+
   let total = 0;
   for (let y = Math.max(0, Math.floor(cy - 4)); y <= Math.min(height - 1, Math.ceil(cy + 4)); y++) {
     for (let x = Math.max(0, Math.floor(cx - 4)); x <= Math.min(width - 1, Math.ceil(cx + 4)); x++) {
       const dx = x - cx, dy = y - cy;
       const weight = Math.exp(-(dx * dx + dy * dy) / (2 * 1.15 ** 2));
-      histogram[pixels[4 * (x + y * width)]] += weight;
+      histogram[supportedBin(x, y)] += weight;
       total += weight;
     }
   }
   let cumulative = 0, bin = 255;
   for (let i = 0; i < 256; i++) {
     cumulative += histogram[i];
-    if (cumulative >= total * .65) { bin = i; break; }
+    if (cumulative >= total * .95) { bin = i; break; }
   }
   const logLuminance = minEV + (maxEV - minEV) * bin / 255;
-  return Math.min(maxAutoEV, clampEV(Math.log2(.25) - logLuminance));
+  return Math.min(maxAutoEV, clampEV(Math.log2(.18) - logLuminance));
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
