@@ -116,7 +116,7 @@ export const galacticMedium = /* glsl */ `
     if (!dustOnly) {
       vec2 bulgePlane = vec2(dot(point.xz, vec2(0.89, 0.46)), dot(point.xz, vec2(-0.46, 0.89)));
       vec3 bulge = vec3(bulgePlane / vec2(5900.0, 4900.0), point.y / 2250.0);
-      oldStars = vec2(disk * arms.a * verticalDensity(point.y, halfSpan, 1850.0), exp(-0.5 * dot(bulge, bulge)));
+      oldStars = vec2(disk * arms.a * (0.64 + 0.58 * arms.r) * verticalDensity(point.y, halfSpan, 1850.0), exp(-0.5 * dot(bulge, bulge)));
     }
     // These thin components are negligible several scale heights above the disk.
     if (altitude - halfSpan > 11000.0) return vec4(oldStars, 0.0, 0.0);
@@ -134,12 +134,12 @@ export const galacticMedium = /* glsl */ `
     float clump = 0.68 * cloud + 0.32 * fine;
     float young = 0.0;
     if (!dustOnly) {
-      young = disk * (0.11 * arms.a + innerDisk * 0.56 + arms.r * 2.65 + tracer * 1.08)
+      young = disk * (0.075 * arms.a + innerDisk * 0.40 + arms.r * 3.4 + tracer * 1.08)
         * verticalDensity(point.y, halfSpan, 620.0) * (0.94 + clump * 0.65);
-      young += disk * arms.b * 2.9 * verticalDensity(point.y, halfSpan, 460.0);
+      young += disk * arms.b * 4.8 * verticalDensity(point.y, halfSpan, 460.0);
     }
     float lane = arms.g * (1.0 + dustContrast);
-    float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + lane * 3.4 + tracer * 0.48)
+    float dust = disk * (0.11 * arms.a + innerDisk * 0.45 + lane * 4.6 + tracer * 0.48)
       * verticalDensity(point.y + 140.0 * (cloud - 0.5), halfSpan, 385.0) * (0.62 + 1.83 * clump);
     return vec4(oldStars, young, dust);
   }
@@ -237,9 +237,9 @@ export const galacticMedium = /* glsl */ `
         vec3 through = exp(-opticalDepth);
         vec3 meanThrough = (1.0 - through) / max(opticalDepth, vec3(0.00001));
         meanThrough = mix(vec3(1.0), meanThrough, step(vec3(0.00010), opticalDepth));
-        vec3 emission = density.r * vec3(0.33, 0.34, 0.42)
-          + density.g * vec3(1.34, 0.84, 0.48)
-          + density.b * vec3(0.61, 0.92, 1.72);
+        vec3 emission = density.r * vec3(0.39, 0.34, 0.29)
+          + density.g * vec3(1.34, 0.83, 0.43)
+          + density.b * vec3(0.53, 0.83, 1.75);
         light += transmission * meanThrough * emission * (stepLength * inverseReferenceLength);
         transmission *= through;
       }
