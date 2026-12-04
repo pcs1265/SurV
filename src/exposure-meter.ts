@@ -94,7 +94,15 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       uniform float radianceRange;
       uniform float captureExposure;
       void main() {
-        vec3 light = max(vec3(0.0), texture2D(source, screenUv).rgb) * (radianceRange / captureExposure);
+        // Integrate four sub-samples per metering cell to reduce aliasing as
+        // a thin crescent or distant object crosses the low-resolution grid.
+        vec2 offset = 0.25 / vec2(${width}.0, ${height}.0);
+        vec3 light = 0.25 * (
+          texture2D(source, screenUv + vec2(-offset.x, -offset.y)).rgb +
+          texture2D(source, screenUv + vec2( offset.x, -offset.y)).rgb +
+          texture2D(source, screenUv + vec2(-offset.x,  offset.y)).rgb +
+          texture2D(source, screenUv + vec2( offset.x,  offset.y)).rgb);
+        light = max(vec3(0.0), light) * (radianceRange / captureExposure);
         float luminance = dot(light, vec3(.2126, .7152, .0722));
         float encoded = clamp((log2(max(exp2(${minLogLuminance}.0), luminance)) - (${minLogLuminance}.0)) / ${maxLogLuminance - minLogLuminance}.0, 0.0, 1.0);
         gl_FragColor = vec4(vec3(encoded), 1.0);
@@ -175,7 +183,10 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           const reading = meteredEV(pixels, center);
           // RGBA8 captures have limited range. Change their pre-exposure in
           // steps so clipping and quantization are corrected by new readings.
-          desired = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
+          const nextEV = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
+          // A single histogram bin is about 0.22 EV; hold within that band
+          // rather than visibly chasing quantization noise in a static scene.
+          if (!initialized || Math.abs(nextEV - desired) > .25) desired = nextEV;
           if (!initialized) {
             initialized = true;
             if (halfFloat) ev = desired;
