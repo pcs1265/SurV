@@ -213,23 +213,16 @@ export const galacticMedium = /* glsl */ `
     return exp(-dustExtinction * column);
   }
 
-  vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, bool mapView) {
-    int steps = mapView ? 32 : 20;
+  vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle) {
+    // Refine oblique disk crossings based on ray geometry, not UI view type.
+    int steps = 20 + int(floor(12.0 * smoothstep(0.06, 0.24, abs(ray.y))));
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (span.y > span.x) {
       vec2 altitudes = altitudeRange(observer, ray, span);
-      float dustContrast = 0.0;
-      if (mapView) {
-        // Sample the disk at fixed galactic heights on oblique views. A grazing ray
-        // still distributes samples along its clipped path through the disk.
-        float anchored = smoothstep(0.06, 0.24, abs(ray.y));
-        float endHeight = sign(ray.y) * galaxyExtent.y;
-        float limit = asinh(endHeight / diskSampleHeight);
-        altitudes = mix(altitudes, vec2(-limit, limit), anchored);
-        dustContrast = resolvedDustContrast(observer, ray, span, pixelAngle);
-      }
+      // Resolve the same dust structure whenever the ray footprint permits.
+      float dustContrast = resolvedDustContrast(observer, ray, span, pixelAngle);
       GalaxyRaySampling sampling = galaxyRaySampling(ray);
       float start = span.x;
       for (int i = 0; i < steps; i++) {
