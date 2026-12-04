@@ -18,14 +18,15 @@ export type StartupResponse =
   | { kind: 'error'; id?: number; message: string };
 
 const memory = new Map<string, Blob>();
-const residentBudget = 64 * 1024 * 1024;
+const residentBudget = 16 * 1024 * 1024;
+let memoryBytes = 0;
 const columnBytes = 576 * 768 * 4 * 2;
 let database: Promise<IDBDatabase | undefined> | undefined;
 
 function openCache() {
   return database ??= new Promise<IDBDatabase | undefined>(resolve => {
     try {
-      const request = indexedDB.open('surv-optical-columns-v1', 1);
+      const request = indexedDB.open('surv-optical-columns-v2', 1);
       request.onupgradeneeded = () => request.result.createObjectStore('columns');
       request.onsuccess = () => resolve(request.result);
       request.onerror = request.onblocked = () => resolve(undefined);
@@ -62,7 +63,14 @@ async function cacheWrite(key: string, data: Blob) {
   }
   // Storage can be disabled or full. Keep the same losslessly compressed
   // data in the worker rather than reverting to a different integrator.
-  memory.set(key, data);
+  memoryBytes -= memory.get(key)?.size ?? 0;
+  memory.delete(key);
+  while (memory.size && memoryBytes + data.size > residentBudget) {
+    const oldest = memory.keys().next().value!;
+    memoryBytes -= memory.get(oldest)!.size;
+    memory.delete(oldest);
+  }
+  if (data.size <= residentBudget) { memory.set(key, data); memoryBytes += data.size; }
 }
 
 async function encode(data: Uint16Array) {
@@ -86,8 +94,11 @@ function send(message: StartupResponse, transfer: Transferable[] = []) {
 
 async function prepare(appearances: PlanetAppearance[]) {
   const surfaces = new Map(appearances.map(appearance => [surfaceAssetKey(appearance), appearance]));
-  const columns = new Set(appearances.map(appearanceColumnKey).filter(key => (JSON.parse(key)[0] as number) > 1));
-  const total = surfaces.size + columns.size;
+  // Physical profiles now vary by planet. Precompute only a bounded first
+  // set; generate other columns lazily when a system is visited.
+  const columns = [...new Set(appearances.map(appearanceColumnKey).filter(key => (JSON.parse(key)[0] as number) > 1))]
+    .slice(0, Math.floor(residentBudget / columnBytes));
+  const total = surfaces.size + columns.length;
   let completed = 0;
   send({ kind: 'progress', completed, total });
   for (const [key, appearance] of surfaces) {
@@ -129,8 +140,14 @@ self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
       await prepare(data.appearances);
     } else {
       const cached = await cacheRead(data.key);
-      if (!(cached instanceof Blob)) throw new Error('Prepared atmosphere column is missing');
-      const column = await decode(cached);
+      let column: Uint16Array | undefined;
+      if (cached instanceof Blob) {
+        try { column = await decode(cached); } catch { /* Rebuild invalid cache entries. */ }
+      }
+      if (!column) {
+        column = createAtmosphereColumnData(data.key);
+        await cacheWrite(data.key, await encode(column));
+      }
       send({ kind: 'column', id: data.id, data: column }, [column.buffer as ArrayBuffer]);
     }
   })().catch(error => send({ kind: 'error', id: data.kind === 'column' ? data.id : undefined,
