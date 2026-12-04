@@ -8,24 +8,41 @@ const width = 96, height = 54;
 const minEV = -24, maxEV = 24;
 // Scene luminance is not an exposure value. The sky needs additional low bins.
 const minLogLuminance = -32, maxLogLuminance = 24;
-const maxAutoEV = 18;
-// A fully dark-adapted camera has a stable sensitivity. Do not keep
-// normalizing faint astronomical scenes to different display greys.
+// One dark-adapted sensitivity for all scenes. The exposure is not
+// normalized to the apparent size, framing or contrast of faint objects.
 const darkAdaptedEV = 16;
-const darkLuminanceStart = -19;
-const darkLuminanceEnd = -15;
+const maxAutoEV = darkAdaptedEV;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
 // Keep sensitivity constant below the dark-adapted reference. Transition
 // smoothly to ordinary exposure metering for brighter resolved objects.
 // This is a shared camera response, not a map-specific exposure mode.
 export function visualTargetEV(logLuminance: number) {
-  const t = Math.max(0, Math.min(1, (logLuminance + 18) / 10));
-  const target = .024 * (.18 / .024) ** (t * t * (3 - 2 * t));
-  const normalEV = Math.min(darkAdaptedEV, Math.log2(target) - logLuminance);
-  const blend = Math.max(0, Math.min(1, (logLuminance - darkLuminanceStart) / (darkLuminanceEnd - darkLuminanceStart)));
-  const weight = blend * blend * (3 - 2 * blend);
-  return clampEV(darkAdaptedEV + (normalEV - darkAdaptedEV) * weight);
+  // A soft minimum between the fully adapted sensitivity and ordinary
+  // photopic exposure. The one-stop knee is monotone and differentiable.
+  const photographicEV = Math.log2(.18) - logLuminance;
+  const difference = darkAdaptedEV - photographicEV;
+  const knee = .75;
+  const reduction = difference <= -knee ? 0 : difference >= knee ? difference
+    : (difference + knee) ** 2 / (4 * knee);
+  return clampEV(darkAdaptedEV - reduction);
+}
+
+function smoothUnit(value: number) {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+// Minor changes should not cause exposure pumping. A substantial transition
+// to real daylight or an intense emitter may still adapt quickly.
+export function advanceExposureEV(ev: number, desired: number, dt: number) {
+  const difference = desired - ev;
+  if (Math.abs(difference) <= .035) return desired;
+  const dimTransition = Math.min(ev, desired) >= 8;
+  const tau = dimTransition ? 3.5 : difference < 0 ? .18 : 2.4;
+  const step = difference * (1 - Math.exp(-dt / tau));
+  const limit = dimTransition ? .65 * dt : Infinity;
+  return ev + Math.max(-limit, Math.min(limit, step));
 }
 
 // Meter a small area around the optical axis, not the brightest rim of the
@@ -75,11 +92,15 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
     return logLuminance;
   }
 
-  // A change in the framing or amount of empty space is not a reason
-  // to change the sensitivity of a fully dark-adapted observer.
-  const spotEV = visualTargetEV(percentileLog(2.3, 2.3, .95));
-  const highlightEV = visualTargetEV(percentileLog(width * .12, height * .12, .98));
-  const peripheralEV = visualTargetEV(percentileLog(width * .5, height * .5, .995));
+  // Meter broad resolved structure around the frame centre, independently
+  // of the navigation pivot. A faint nucleus or spiral arm crossing the
+  // optical axis may retain highlight headroom instead of dimming the sky.
+  // Restore precise spot metering continuously as absolute luminance rises.
+  const spotLog = percentileLog(2.3, 2.3, .95);
+  const spotAllowance = 3 * (1 - smoothUnit((spotLog + 13) / 5));
+  const spotEV = visualTargetEV(spotLog) + spotAllowance;
+  const highlightEV = visualTargetEV(percentileLog(width, height, .98, width / 2 - .5, height / 2 - .5));
+  const peripheralEV = visualTargetEV(percentileLog(width, height, .995, width / 2 - .5, height / 2 - .5));
   // A small bright disk may not survive the spatial support filter but can
   // still deliver considerable light to the eye. Estimate its area-weighted
   // energy separately from the robust diffuse histogram. Bound each sample
@@ -92,7 +113,7 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
   }
   glare /= width * height;
   const glareEV = Math.log2(.06 / Math.max(1e-12, glare));
-  return clampEV(Math.min(darkAdaptedEV, spotEV, highlightEV + 2, peripheralEV + 3, glareEV));
+  return clampEV(Math.min(darkAdaptedEV, spotEV, highlightEV + 1.5, peripheralEV + 3, glareEV));
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
@@ -177,17 +198,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       if (mode !== 'auto') return 0;
       const dt = Math.min(.1, Math.max(0, (time - (lastTime || time)) / 1000));
       lastTime = time;
-      const difference = desired - ev;
-      if (Math.abs(difference) <= .035) ev = desired;
-      else {
-        // Slow small changes in dark-adapted scenes, but retain rapid
-        // protection when a genuinely bright source enters the field.
-        const dimTransition = ev >= 12 && desired >= 12;
-        const tau = dimTransition ? 3.5 : difference < 0 ? .18 : 2.4;
-        const step = difference * (1 - Math.exp(-dt / tau));
-        const limit = dimTransition ? .65 * dt : Infinity;
-        ev += Math.max(-limit, Math.min(limit, step));
-      }
+      ev = advanceExposureEV(ev, desired, dt);
       return ev;
     },
     sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5]) {
@@ -213,8 +224,9 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           const nextEV = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
           // A single histogram bin is about 0.22 EV; hold within that band
           // rather than visibly chasing quantization noise in a static scene.
-          const deadband = nextEV >= 12 && desired >= 12 ? .50 : .25;
-          if (!initialized || Math.abs(nextEV - desired) > deadband) desired = nextEV;
+          const deadband = nextEV >= 8 && desired >= 8 ? .65 : .25;
+          if (!initialized || Math.abs(nextEV - desired) > deadband
+            || (nextEV === darkAdaptedEV && desired !== darkAdaptedEV)) desired = nextEV;
           if (!initialized) {
             initialized = true;
             if (halfFloat) ev = desired;
