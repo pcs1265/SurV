@@ -152,7 +152,7 @@ export function createStellarSurfaceMap(renderer: WebGLRenderer) {
 
 export function createEmissiveStar(
   world: Scene, sky: Scene, radianceScale: { value: number },
-  surfaceMap: ReturnType<typeof createStellarSurfaceMap>,
+  surfaceMap: ReturnType<typeof createStellarSurfaceMap>, stellarGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const emission = new Vector3();
@@ -259,7 +259,7 @@ export function createEmissiveStar(
       }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 0.24 * light.irradiance / (light.radius * light.radius);
+      const radiance = stellarGain.value * 0.24 * light.irradiance / (light.radius * light.radius);
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;
