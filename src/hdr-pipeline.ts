@@ -13,7 +13,8 @@ const scatterableLight = /* glsl */ `
   vec3 opticalScatter(vec3 light, float exposureScale) {
     light = max(vec3(0.0), light);
     float luminance = dot(light, vec3(.2126, .7152, .0722)) * exposureScale;
-    return light / (1.0 + luminance / 4.0);
+    // Scatter mainly highlights; a dim uniform field is unchanged.
+    return light * smoothstep(.08, .65, luminance) / (1.0 + luminance / 2.5);
   }
 `;
 
@@ -128,7 +129,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       void main() {
         vec3 light = texture2D(source, screenUv).rgb * postExposure;
         // Scatter a small fraction of the image instead of adding energy.
-        if (bloomEnabled) light += 0.055 * (texture2D(glow, screenUv).rgb * postExposure
+        if (bloomEnabled) light += 0.04 * (texture2D(glow, screenUv).rgb * postExposure
           - opticalScatter(light, radianceRange));
         vec3 radiance = max(vec3(0.0), radianceRange * light);
         if (visualAdaptation) {
@@ -143,13 +144,13 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
           // vision. Preserve some hue in resolved visible low-light structure.
           // The response applies equally to all scene radiance.
           float displaySignal = dot(radiance, vec3(.2126, .7152, .0722));
-          float visibleChroma = .42 * smoothstep(.0004, .012, displaySignal);
+          float visibleChroma = .58 * smoothstep(.001, .035, displaySignal);
           float cone = max(visibleChroma, max(coneLocal, coneAdapted));
           float rod = dot(radiance, vec3(.06, .64, .30));
           radiance = mix(vec3(rod), radiance, cone);
           // Gentle mesopic visibility lift, continuous and zero-preserving.
           float displayLuminance = dot(radiance, vec3(.2126, .7152, .0722));
-          radiance *= 1.0 + 0.55 * (1.0 - coneAdapted) * (1.0 - smoothstep(.003, .04, displayLuminance));
+          radiance *= 1.0 + 0.12 * (1.0 - coneAdapted) * (1.0 - smoothstep(.003, .04, displayLuminance));
         }
         vec3 display = toneMapRadiance(radiance);
         vec3 outputColor = linearToOutputTexel(vec4(display, 1.0)).rgb;
