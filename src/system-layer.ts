@@ -389,18 +389,18 @@ export function createSystemLayer(
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const scene = new Scene();
+  const annotationScene = new Scene();
   const orbitGroup = new Group();
   orbitGroup.visible = false;
-  scene.add(orbitGroup);
+  annotationScene.add(orbitGroup);
   const orbitMaterial = new LineBasicMaterial({
-    color: 0xa3baf1, opacity: .55, transparent: true, depthWrite: false,
+    color: 0xa3baf1, opacity: .55, transparent: true,
+    depthTest: false, depthWrite: false, toneMapped: false,
     blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
-    // Map paths annotate the scene without changing the stellar coverage mask.
     blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
   });
   const selectedOrbitMaterial = orbitMaterial.clone();
-  orbitMaterial.color.multiplyScalar(radianceScale.value);
-  selectedOrbitMaterial.color.setHex(0xcafa89).multiplyScalar(radianceScale.value);
+  selectedOrbitMaterial.color.setHex(0xcafa89);
   selectedOrbitMaterial.opacity = .75;
   const orbits = new Map<string, {
     line: LineLoop<BufferGeometry, LineBasicMaterial>;
@@ -729,9 +729,6 @@ export function createSystemLayer(
           if (radius > 1) add(atmosphereShader, defines, true);
         }
         add(gasDeckShader, {});
-        const orbit = new LineLoop(new BufferGeometry(), orbitMaterial);
-        orbit.frustumCulled = false;
-        warmScene.add(orbit);
       }
       getBlackHoleSky();
       return Promise.all([
@@ -754,11 +751,9 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true, annotationScale = radianceScale.value,
+      quality = 1, cloudDetail = true,
     ) {
       const camera = prepareCamera(view);
-      orbitMaterial.color.setHex(0xa3baf1).multiplyScalar(annotationScale);
-      selectedOrbitMaterial.color.setHex(0xcafa89).multiplyScalar(annotationScale);
       if (orbitGroup.visible && orbitHours !== elapsedHours) {
         for (const { line, positionAt, pointsAt } of orbits.values()) {
           // Keep the body's vertex at the origin in close-up views.
@@ -820,6 +815,12 @@ export function createSystemLayer(
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
       upgradeVisibleTexture(camera);
+    },
+    drawAnnotations(view: SpaceCamera) {
+      if (!orbitGroup.visible) return;
+      // These paths are navigation guides; deliberately overlay the image.
+      renderer.setRenderTarget(null);
+      renderer.render(annotationScene, prepareCamera(view));
     },
     dispose() {
       sceneRevision++;
