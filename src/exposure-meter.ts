@@ -9,16 +9,18 @@ const minEV = -24, maxEV = 24;
 const maxAutoEV = 16;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 
-// Centre-weighted highlight metering protects small resolved planets and stars.
-// A single point sample has less than 1% of the total weight.
-export function meteredEV(pixels: Uint8Array) {
+// Meter a small area around the optical axis, not the brightest rim of the
+// entire frame. Readback rows start at the bottom; camera centers at the top.
+// The weighted percentile rejects isolated bright point samples.
+export function meteredEV(pixels: Uint8Array, center: readonly [number, number] = [.5, .5]) {
   const histogram = new Float64Array(256);
+  const cx = Math.max(0, Math.min(1, center[0])) * width - .5;
+  const cy = (1 - Math.max(0, Math.min(1, center[1]))) * height - .5;
   let total = 0;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const dx = (x + .5) / width * 2 - 1;
-      const dy = (y + .5) / height * 2 - 1;
-      const weight = 1 + 5 * Math.exp(-4 * (dx * dx + dy * dy));
+  for (let y = Math.max(0, Math.floor(cy - 4)); y <= Math.min(height - 1, Math.ceil(cy + 4)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - 4)); x <= Math.min(width - 1, Math.ceil(cx + 4)); x++) {
+      const dx = x - cx, dy = y - cy;
+      const weight = Math.exp(-(dx * dx + dy * dy) / (2 * 1.15 ** 2));
       histogram[pixels[4 * (x + y * width)]] += weight;
       total += weight;
     }
@@ -26,7 +28,7 @@ export function meteredEV(pixels: Uint8Array) {
   let cumulative = 0, bin = 255;
   for (let i = 0; i < 256; i++) {
     cumulative += histogram[i];
-    if (cumulative >= total * .99) { bin = i; break; }
+    if (cumulative >= total * .65) { bin = i; break; }
   }
   const logLuminance = minEV + (maxEV - minEV) * bin / 255;
   return Math.min(maxAutoEV, clampEV(Math.log2(.25) - logLuminance));
@@ -65,9 +67,26 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   let ev = 0, desired = 0, lastTime = 0, lastMeterTime = -Infinity;
   let initialized = false, pending = false, failed = false, generation = 0;
   let mode: GraphicsSettings['exposureMode'] | undefined;
+  let trailingTimer: ReturnType<typeof setTimeout> | undefined;
+  let resample = false;
+
+  function cancelTrailing() {
+    if (trailingTimer !== undefined) clearTimeout(trailingTimer);
+    trailingTimer = undefined;
+  }
+
+  function scheduleTrailing(invalidate: () => void) {
+    if (trailingTimer !== undefined) return;
+    trailingTimer = setTimeout(() => {
+      trailingTimer = undefined;
+      if (mode === 'auto' && !failed) invalidate();
+    }, Math.max(0, 150 - (performance.now() - lastMeterTime)));
+  }
 
   function reset() {
     generation++;
+    cancelTrailing();
+    resample = false;
     pending = initialized = failed = false;
     lastTime = 0;
     lastMeterTime = -Infinity;
@@ -91,9 +110,13 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       else ev += difference * (1 - Math.exp(-dt / (difference < 0 ? .18 : 1.1)));
       return ev;
     },
-    sample(time: number, invalidate: () => void) {
+    sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5]) {
       if (mode !== 'auto') return false;
-      if (!pending && !failed && time - lastMeterTime >= 150) {
+      if (!failed && pending) resample = true;
+      else if (!failed && time - lastMeterTime < 150) scheduleTrailing(invalidate);
+      else if (!failed) {
+        cancelTrailing();
+        resample = false;
         pending = true;
         lastMeterTime = time;
         const revision = generation;
@@ -104,7 +127,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         void renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, pixels).then(() => {
           if (revision !== generation) return;
           pending = false;
-          const reading = meteredEV(pixels);
+          const reading = meteredEV(pixels, center);
           // RGBA8 captures have limited range. Change their pre-exposure in
           // steps so clipping and quantization are corrected by new readings.
           desired = halfFloat ? reading : Math.min(maxAutoEV, clampEV(sampledEV + Math.max(-4, Math.min(4, reading - sampledEV))));
@@ -113,10 +136,17 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
             if (halfFloat) ev = desired;
             invalidate();
           } else if (Math.abs(desired - ev) > .035) invalidate();
+          // A final camera frame can arrive during throttling or GPU readback.
+          // Meter that frame too, even after camera motion has stopped.
+          if (resample) {
+            resample = false;
+            scheduleTrailing(invalidate);
+          }
         }).catch(error => {
           if (revision !== generation) return;
           pending = false;
           failed = true;
+          cancelTrailing();
           console.warn('Automatic exposure metering failed', error);
         });
       }
