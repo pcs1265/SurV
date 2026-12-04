@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
+import { layoutMarkerLabels, type MarkerLabelElement } from './marker-layout';
 import { systems, type StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
@@ -167,6 +168,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   useLayoutEffect(() => {
     if (!active || travelling || !markerLayer.current) return;
     const markers = markerLayer.current.children;
+    const labels: MarkerLabelElement[] = [];
     for (const [index, system] of systems.entries()) {
       const button = markers[index] as HTMLButtonElement;
       const point = project(system.position);
@@ -174,10 +176,13 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
       if (!onScreen) continue;
       button.style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
-      const labelLeft = String(point.x > width - 110);
-      if (button.dataset.labelLeft !== labelLeft) button.dataset.labelLeft = labelLeft;
+      const element = button.querySelector<HTMLElement>('span');
+      if (element) labels.push({ id: system.id, x: point.x, y: point.y, element,
+        anchorOffset: 13, preferLeft: point.x > width - 110,
+        priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
     }
-  }, [active, height, project, travelling, width]);
+    layoutMarkerLabels(labels, width, height);
+  }, [active, height, project, selected, travelling, width]);
 
   function rotate(longitude: number, latitude: number) {
     moveCamera(previous => ({
