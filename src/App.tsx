@@ -5,13 +5,13 @@ import { PlanetViewport, type ViewportActions, type ViewportStatus } from './Pla
 import { FullscreenButton } from './FullscreenButton';
 import { describeError, ErrorScreen } from './ErrorScreen';
 import type { ObservationView } from './viewport-controls';
-import { planetPhysicalMetrics, type Planet } from './planets';
+import { planetPhysicalMetrics, surfaceGravity, type Planet } from './planets';
 import { distanceFromOrion, orionSystem, systems, type StarSystem } from './galaxy';
 import { GalaxyMap, spectralColor, type GalaxyCameraStatus, type GalaxyMapControls } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
-import { gases } from './atmosphere';
+import { gases, atmosphereOptics } from './atmosphere';
 import { condensateClouds } from './cloud-climate';
 import { luminosityOf, orbitalPeriodHours } from './stellar-system';
 import { planetHostMass } from './system-simulation';
@@ -38,7 +38,8 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   const { gravityEarth, density, equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
   const { atmosphere, orbit, spin } = planet;
   const isGasGiant = planet.appearance.terrain === 'gas';
-  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain)
+  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain,
+    atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm))
     .sort((a, b) => a.altitude - b.altitude);
   const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';
   return (
