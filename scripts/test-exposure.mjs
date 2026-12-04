@@ -39,16 +39,46 @@ near(sample((x, y) => planet(x, y) ? .2 : sky).ev, day);
 near(sample((x, y) => x === 75 && y === 28 ? 1e6 : planet(x, y) ? .2 : sky).ev, day);
 near(sample((x, y) => disk(x, y, 91, 27, 3) ? 100 : planet(x, y) ? .2 : sky).ev, day);
 near(sample((x, y) => x === 48 && y === 27 ? 1e6 : sky).ev, darkAdaptedEV);
-near(sample((x, y) => disk(x, y, 48, 27, 4) ? 100 : sky).ev, Math.log2(.18 / 100));
-near(sample((x, y) => planet(x, y) && !disk(x, y, 43, 27, 21) ? .2 : sky).ev, day);
+// A resolved bright disk controls exposure, but does not erase the rest of
+// the scene. A crescent and half-lit surface blend with other visible areas.
+near(sample((x, y) => disk(x, y, 48, 27, 4) ? 100 : sky).ev, Math.log2(.18 / 100), .8);
+assert.ok(sample((x, y) => planet(x, y) && !disk(x, y, 43, 27, 21) ? .2 : sky).ev < .5);
 near(sample((x, y) => planet(x, y) ? 1e-5 : sky).ev, Math.log2(.18 / 1e-5));
-near(sample((x, y) => planet(x, y) ? (x > 48 ? .2 : 1e-5) : sky).ev, day);
+const halfLit = sample((x, y) => planet(x, y) ? (x > 48 ? .2 : 1e-5) : sky).ev;
+assert.ok(halfLit > day && halfLit < 5);
 
-// Near-tied separated peaks retain the previous credible exposure group.
-// When one group ceases to dominate, switch even during camera motion.
-const split = (x) => x < 48 ? .2 : .002;
-near(sample(split, [.48, .5], Math.log2(.002), true).ev, Math.log2(.18 / .002));
-near(sample(split, [.52, .5], Math.log2(.2), true).ev, day);
+// Exactly the same bright pixel count: a connected patch must carry much
+// more metering influence than isolated point sources.
+const points = new Set();
+for (let i = 0; i < 100; i++) points.add(3 + 4 * (i % 20) + width * (3 + 4 * Math.floor(i / 20)));
+assert.equal(points.size, 100);
+const connected = sample((x, y) => x >= 43 && x < 53 && y >= 22 && y < 32 ? .2 : sky).ev;
+const scattered = sample((x, y) => points.has(x + y * width) ? .2 : sky).ev;
+assert.ok(connected < 1 && scattered > 15);
+
+// Sweep a subpixel-coverage terminator in both directions. The entire
+// light-to-dark transition is bounded, rather than switching clusters.
+let previous = -Infinity;
+let maxStep = 0;
+for (let i = 0; i <= 168; i++) {
+  const edge = 27 + i / 4;
+  const ev = sample((x, y) => planet(x, y)
+    ? 1e-5 + (.2 - 1e-5) * Math.max(0, Math.min(1, x - edge + .5)) : sky).ev;
+  if (Number.isFinite(previous)) {
+    maxStep = Math.max(maxStep, Math.abs(ev - previous));
+    assert.ok(ev >= previous - .01);
+  }
+  previous = ev;
+}
+assert.ok(maxStep < .55);
+near(previous, Math.log2(.18 / 1e-5));
+
+// The previous cluster is only a weak continuous preference, not a lock.
+const split = x => x < 48 ? .2 : .002;
+const left = sample(split, [.5, .5], Math.log2(.2), true).ev;
+const right = sample(split, [.5, .5], Math.log2(.002), true).ev;
+assert.ok(Math.abs(left - right) < 1);
+assert.ok(left > day && right < Math.log2(.18 / .002));
 near(sample(() => .2, [.5, .5], Math.log2(.002), true).ev, day);
 near(sample(() => sky, [.5, .5], Math.log2(.2), true).ev, darkAdaptedEV);
 
