@@ -299,8 +299,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 color = vec3(0.43, 0.54, 0.76);
         float light = tone * 0.78;
         if (pointStyle.z > 0.5) {
-          color = tone < 0.76 ? vec3(0.26, 0.42, 0.83) : vec3(0.67, 0.44, 0.88);
-          light = 0.10 + tone * 0.39;
+          color = mix(vec3(1.0, 0.79, 0.53), vec3(0.62, 0.78, 1.0), smoothstep(.18, .92, tone));
+          light = 0.10 + tone * 0.48 + 1.35 * smoothstep(.96, 1.0, tone);
         }
         if (pointStyle.z > 1.5) {
           color = vec3(1.0, 0.74, 0.48);
@@ -434,7 +434,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     // Keep the map's sampling grid at a fixed resolution throughout a camera gesture.
     const scale = overview
       ? Math.min(1, Math.sqrt(1_100_000 / (width * height)))
-      : Math.min(.52, Math.sqrt(125000 / (width * height)));
+      : Math.min(.70, Math.sqrt(220000 / (width * height)));
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     renderer.setRenderTarget(volumeTarget);
     renderer.render(volumeScene, camera);
