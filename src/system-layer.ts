@@ -394,7 +394,7 @@ export function createSystemLayer(
   orbitGroup.visible = false;
   annotationScene.add(orbitGroup);
   const orbitMaterial = new LineBasicMaterial({
-    color: 0xb7c9ed, opacity: .70, transparent: true,
+    color: 0xb7c9ed, opacity: .78, transparent: true,
     depthTest: false, depthWrite: false, toneMapped: false,
     blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
     blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
@@ -687,7 +687,7 @@ export function createSystemLayer(
     showOrbits(selectedId: string | undefined, opacity: number) {
       orbitGroup.visible = opacity > 0;
       if (!orbitGroup.visible) return;
-      orbitMaterial.opacity = .70 * opacity;
+      orbitMaterial.opacity = .78 * opacity;
       selectedOrbitMaterial.opacity = .95 * opacity;
       for (const [bodyId, { line }] of orbits) {
         line.material = bodyId === selectedId ? selectedOrbitMaterial : orbitMaterial;
