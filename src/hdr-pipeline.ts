@@ -198,8 +198,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
-    present(bloomEnabled: boolean, time: number, invalidate: () => void) {
-      const adapting = meter.sample(time, invalidate);
+    present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number]) {
+      const adapting = meter.sample(time, invalidate, center);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
       if (bloomEnabled) {
