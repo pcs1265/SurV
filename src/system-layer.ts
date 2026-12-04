@@ -548,7 +548,7 @@ export function createSystemLayer(
 
   function getBlackHoleSky() {
     if (!blackHoleSky) {
-      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama, lensedStars, policy.skyGain);
+      blackHoleSky = createBlackHoleSky(renderer, blackHoleSkyScene, radianceScale, drawPanorama, lensedStars, policy.skyGain, policy.pointGain);
       blackHole = createBlackHoleRenderer(renderer, scene, blackHoleSky, radianceScale, policy.diskGain);
     }
     return blackHoleSky;
