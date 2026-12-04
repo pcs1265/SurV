@@ -119,8 +119,8 @@ export const galacticMedium = /* glsl */ `
     }
     // Hierarchical molecular cloud turbulence, attenuated by the actual
     // ray footprint. No screen-dependent or observer-dependent noise phase.
-    vec3 footprint = sqrt(pow(abs(ray) * (2.0 * bandwidth), vec3(2.0))
-      + vec3(pixelWidth * pixelWidth));
+    vec3 longitudinal = ray * (2.0 * bandwidth);
+    vec3 footprint = sqrt(longitudinal * longitudinal + vec3(pixelWidth * pixelWidth));
     vec3 broadFrequency = vec3(0.00043, 0.0018, 0.00043);
     vec3 cloudFrequency = vec3(0.0016, 0.0040, 0.0016);
     vec3 fineFrequency = vec3(0.0054, 0.011, 0.0054);
