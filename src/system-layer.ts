@@ -3,7 +3,7 @@ import {
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RGFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
-import { atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
+import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
@@ -281,28 +281,15 @@ function createPlanetMesh(
       const tilt = (.12 + .12 * hash(11, 0, 0, seed));
       const azimuth = TAU * hash(12, 0, 0, seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
-      const boundaries: number[] = [];
+      const boundaries = atmosphereBoundaries(planet.appearance.atmosphere);
       optics.layerParameters.value = layers.map(layer => {
         const base = 1 + layer.altitude;
         const thickness = atmosphereLayerThickness(layer);
-        boundaries.push(base, base + thickness);
         return layer.kind === 'aurora'
           ? new Vector4(base, layer.latitude, layer.intensity, thickness)
           : new Vector4(base, -1, layer.opacity, thickness);
       });
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, ...boundaries);
-      // Sample dense lower atmosphere separately from sparse upper emission.
-      if (optics.atmosphereRadius.value > 1) {
-        const heights = optics.scaleHeights.value;
-        const profile = [heights.x, 4 * heights.x, 2 * heights.y];
-        const glow = planet.appearance.atmosphere?.airglow;
-        if (glow) profile.push(glow.altitude - 2 * glow.width, glow.altitude + 2 * glow.width);
-        for (const altitude of profile) {
-          const radius = 1 + altitude;
-          if (radius > 1 && radius < optics.atmosphereRadius.value && !boundaries.some(value => Math.abs(value - radius) < 1e-6)) boundaries.push(radius);
-        }
-      }
-      boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
       const nextColumnKey = columnTables.key(optics);
       if (nextColumnKey !== columnKey) {
@@ -733,7 +720,7 @@ export function createSystemLayer(
           const layers = appearance.atmosphere?.layers?.length ?? 0;
           const [radius] = JSON.parse(appearanceColumnKey(appearance)) as [number];
           const giant = Number(appearance.terrain === 'gas');
-          const defines = { ATMOSPHERE_LAYERS: layers, ATMOSPHERE_BOUNDARIES: 2 * layers,
+          const defines = { ATMOSPHERE_LAYERS: layers, ATMOSPHERE_BOUNDARIES: atmosphereBoundaries(appearance.atmosphere).length,
             PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1) };
           const key = JSON.stringify(defines);
           if (variants.has(key)) continue;
