@@ -33,14 +33,12 @@ export const planets: Planet[] = [
       pressureBar: .84,
       composition: [{ gas: 'nitrogen', percent: 77.91 }, { gas: 'oxygen', percent: 21.1 }, { gas: 'argon', percent: .94 }, { gas: 'carbonDioxide', percent: .046 }, { gas: 'ozone', percent: .004 }],
       optics: {
-        height: .14,
-        molecularScaleHeight: .029,
-        aerosols: { scaleHeight: .013, opticalDepth550: .034, angstromExponent: 1.1, singleScatteringAlbedo: [.97, .97, .97], asymmetry: [.48, .53, .56] },
-        absorptionScaleHeight: .038,
-        airglow: { altitude: .044, width: .016, emission: [.001, .008, .017] },
+        aerosols: { scaleHeightRatio: .2, opticalDepth550: .034, angstromExponent: 1.1, singleScatteringAlbedo: [.97, .97, .97], asymmetry: [.48, .53, .56] },
+        absorptionScaleHeightRatio: 1.3,
+        airglow: { altitudeKm: 95, widthKm: 10, zenithRadiance: [2e-9, 1.2e-8, 3e-9] },
         layers: [
-          { kind: 'aurora', altitude: 90 / 6130, thickness: 335 / 6130, latitude: 69,
-            color: [.24, 1, .26], upperColor: [1, .035, .024], intensity: .27 },
+          { kind: 'aurora', altitudeKm: 90, thicknessKm: 335, latitude: 69,
+            color: [.24, 1, .26], upperColor: [1, .035, .024], intensity: 2.7e-5 },
         ],
       },
     },
@@ -57,9 +55,7 @@ export const planets: Planet[] = [
       pressureBar: 1.6,
       composition: [{ gas: 'carbonDioxide', percent: 95 }, { gas: 'nitrogen', percent: 3.1 }, { gas: 'argon', percent: 1.9 }],
       optics: {
-        height: .12,
-        molecularScaleHeight: .023,
-        aerosols: { scaleHeight: .022, opticalDepth550: .21, angstromExponent: -.2, singleScatteringAlbedo: [.94, .83, .69], asymmetry: [.46, .56, .72] },
+        aerosols: { scaleHeightRatio: .5, opticalDepth550: .21, angstromExponent: -.2, singleScatteringAlbedo: [.94, .83, .69], asymmetry: [.46, .56, .72] },
       },
     },
     description: '적갈색 모래 평원 아래에 깊은 협곡이 발달했습니다. 일교차가 크고 황혼 무렵에는 저지대에 먼지 안개가 깔립니다.',
@@ -75,14 +71,12 @@ export const planets: Planet[] = [
       pressureBar: .62,
       composition: [{ gas: 'hydrogen', percent: 86.88 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }, { gas: 'ammonia', percent: .12 }],
       optics: {
-        height: .16,
-        molecularScaleHeight: .041,
-        aerosols: { scaleHeight: .019, opticalDepth550: .095, angstromExponent: .2, singleScatteringAlbedo: [.94, .95, .96], asymmetry: [.57, .59, .61] },
-        absorptionScaleHeight: .033,
+        aerosols: { scaleHeightRatio: .5, opticalDepth550: .095, angstromExponent: .2, singleScatteringAlbedo: [.94, .95, .96], asymmetry: [.57, .59, .61] },
+        absorptionScaleHeightRatio: 1,
         layers: [
           // Galileo saw visible hydrogen emission as red. The published blue image is tinted.
-          { kind: 'aurora', spectrum: 'hydrogen', altitude: .026, thickness: .023, latitude: 72,
-            color: [1, .17, .12], intensity: .13 },
+          { kind: 'aurora', spectrum: 'hydrogen', altitudeKm: 200, thicknessKm: 800, latitude: 72,
+            color: [1, .17, .12], intensity: 1.3e-5 },
         ],
       },
     },
@@ -99,10 +93,8 @@ export const planets: Planet[] = [
       pressureBar: .07,
       composition: [{ gas: 'nitrogen', percent: 94.5 }, { gas: 'methane', percent: 5 }, { gas: 'argon', percent: .5 }],
       optics: {
-        height: .11,
-        molecularScaleHeight: .032,
-        aerosols: { scaleHeight: .024, opticalDepth550: .028, angstromExponent: 1.5, singleScatteringAlbedo: [.59, .79, .95], asymmetry: [.51, .56, .62] },
-        absorptionScaleHeight: .026,
+        aerosols: { scaleHeightRatio: .5, opticalDepth550: .028, angstromExponent: 1.5, singleScatteringAlbedo: [.59, .79, .95], asymmetry: [.51, .56, .62] },
+        absorptionScaleHeightRatio: 1,
       },
     },
     description: '빛을 강하게 반사하는 얼음 지각이 행성 전체를 덮고 있습니다. 지각이 갈라진 곳에는 짙은 푸른 균열이 남아 있습니다.',
@@ -115,9 +107,9 @@ export function surfaceGravity(planet: Planet) {
 }
 
 export function planetAppearance(planet: Planet): PlanetAppearance {
-  const optics = atmosphereOptics(planet.atmosphere, surfaceGravity(planet));
+  const optics = atmosphereOptics(planet.atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm);
   const layers = optics.layers ?? [];
-  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain);
+  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain, optics);
   return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
 }
 
