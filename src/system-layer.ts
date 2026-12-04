@@ -144,7 +144,7 @@ function createPlanetMesh(
     fragmentShader: surfaceShader,
   });
   const gasDeckMaterial = new ShaderMaterial({
-    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective },
+    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective, scaleHeights: optics.scaleHeights },
     vertexShader,
     fragmentShader: gasDeckShader,
   });
@@ -275,7 +275,6 @@ function createPlanetMesh(
       // The unit sphere covers the smaller cloud deck even at low tessellation.
       surface.material = gasGiant ? gasDeckMaterial : surfaceMaterial;
       setOptics(optics, planet.appearance.atmosphere);
-      if (gasGiant) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, 1.09);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
       optics.hydrogenAuroras.value = layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen');
@@ -291,9 +290,20 @@ function createPlanetMesh(
           ? new Vector4(base, layer.latitude, layer.intensity, thickness)
           : new Vector4(base, -1, layer.opacity, thickness);
       });
+      if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, ...boundaries);
+      // Sample dense lower atmosphere separately from sparse upper emission.
+      if (optics.atmosphereRadius.value > 1) {
+        const heights = optics.scaleHeights.value;
+        const profile = [heights.x, 4 * heights.x, 2 * heights.y];
+        const glow = planet.appearance.atmosphere?.airglow;
+        if (glow) profile.push(glow.altitude - 2 * glow.width, glow.altitude + 2 * glow.width);
+        for (const altitude of profile) {
+          const radius = 1 + altitude;
+          if (radius > 1 && radius < optics.atmosphereRadius.value && !boundaries.some(value => Math.abs(value - radius) < 1e-6)) boundaries.push(radius);
+        }
+      }
       boundaries.sort((a, b) => b - a);
       optics.layerBoundaries.value = boundaries;
-      if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, boundaries[0]);
       const nextColumnKey = columnTables.key(optics);
       if (nextColumnKey !== columnKey) {
         viewColumn?.release();
