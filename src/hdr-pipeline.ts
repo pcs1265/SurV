@@ -117,7 +117,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         vec3 light = texture2D(source, screenUv).rgb * postExposure;
         if (bloomEnabled) light += 0.15 * texture2D(glow, screenUv).rgb;
         vec3 display = toneMapRadiance(radianceRange * light);
-        gl_FragColor = linearToOutputTexel(vec4(display, 1.0));
+        vec3 outputColor = linearToOutputTexel(vec4(display, 1.0)).rgb;
+        // Dither only at the final display quantization, not in scene radiance.
+        float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        gl_FragColor = vec4(clamp(outputColor + (noise - 0.5) / 255.0, 0.0, 1.0), 1.0);
       }
     `,
   });
@@ -143,10 +146,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     configure(settings: GraphicsSettings, time: number) {
       const ev = meter.advance(settings.exposureMode, time);
       const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
-      // RGBA8 cannot hold unexposed HDR radiance. Pre-expose in this fallback;
-      // the meter compensates for the current gain and iterates as needed.
-      captureExposure.value = halfFloat ? 1 : exposure;
-      postExposure.value = halfFloat ? exposure : 1;
+      // Pre-expose dim scenes even in RGBA16F. Storing faint sky radiance
+      // unexposed puts it in the half-float subnormal range and amplifies
+      // quantization when displayed. Preserve headroom for bright scenes.
+      captureExposure.value = halfFloat ? Math.max(1, exposure) : exposure;
+      postExposure.value = exposure / captureExposure.value;
       radianceScale.value = captureExposure.value / radianceRange.value;
     },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
