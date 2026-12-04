@@ -18,6 +18,7 @@ const screenVertex = /* glsl */ `
 export const sampleBlackHoleSky = /* glsl */ `
   uniform sampler2D skyMap;
   uniform float skyGain;
+  uniform float pointGain;
   uniform bool packedSky;
   ${sampleLensedStars}
   ${samplePackedRadiance}
@@ -28,13 +29,13 @@ export const sampleBlackHoleSky = /* glsl */ `
     float latitude = asin(clamp(direction.y, -1.0, 1.0));
     vec2 uv = vec2(0.5 + longitude / (2.0 * pi), 0.5 + latitude / pi);
     vec3 diffuse = packedSky ? samplePackedSky(skyMap, uv, true) : texture2D(skyMap, uv).rgb;
-    return (diffuse + lensedStarLight(direction)) * skyGain;
+    return diffuse * skyGain + lensedStarLight(direction) * pointGain;
   }
 `;
 
 export function createBlackHoleSky(
   renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
-  lensedStars: ReturnType<typeof createLensedStarCatalog>, skyGain: { value: number },
+  lensedStars: ReturnType<typeof createLensedStarCatalog>, skyGain: { value: number }, pointGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -50,7 +51,7 @@ export function createBlackHoleSky(
   const viewToSky = new Matrix3();
   const perspective = { value: true };
   const backgroundMaterial = new ShaderMaterial({
-    uniforms: { ...lensedStars.uniforms, skyGain, packedSky, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
+    uniforms: { ...lensedStars.uniforms, skyGain, pointGain, packedSky, skyMap: { value: texture.texture }, projectionToView: { value: projectionToView }, viewToSky: { value: viewToSky }, perspective, radianceScale },
     vertexShader: screenVertex,
     fragmentShader: /* glsl */ `
       ${sampleBlackHoleSky}
@@ -77,7 +78,7 @@ export function createBlackHoleSky(
 
   return {
     texture: texture.texture,
-    starUniforms: { ...lensedStars.uniforms, skyGain, packedSky },
+    starUniforms: { ...lensedStars.uniforms, skyGain, pointGain, packedSky },
     viewToSky,
     prepareShaders(camera: Camera) {
       const visible = background.visible;
