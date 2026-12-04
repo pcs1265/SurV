@@ -6,6 +6,17 @@ import { hdrToneMapping } from './hdr-color';
 import type { GraphicsSettings } from './graphics-settings';
 import { createExposureMeter } from './exposure-meter';
 
+// Only the display-relevant part of very high radiance participates in
+// the approximate glare PSF. The remaining energy stays in the direct image.
+// Apply the same smooth shoulder to extraction and subtraction.
+const scatterableLight = /* glsl */ `
+  vec3 opticalScatter(vec3 light, float exposureScale) {
+    light = max(vec3(0.0), light);
+    float luminance = dot(light, vec3(.2126, .7152, .0722)) * exposureScale;
+    return light / (1.0 + luminance / 4.0);
+  }
+`;
+
 const fullscreenVertex = /* glsl */ `
   varying vec2 screenUv;
   void main() {
@@ -50,22 +61,26 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
     ...materialOptions,
-    uniforms: { source: { value: capture.texture }, pixel },
+    uniforms: { source: { value: capture.texture }, pixel, radianceRange, postExposure },
     fragmentShader: /* glsl */ `
       uniform sampler2D source;
       uniform vec2 pixel;
+      uniform float radianceRange;
+      uniform float postExposure;
+      ${scatterableLight}
       varying vec2 screenUv;
 
       void main() {
-        // Box-filter the actual scene, not a thresholded or boosted highlight
-        // mask. RGB already contains rasterized stellar coverage.
+        // Filter the scatterable component before averaging; otherwise one
+        // saturated subpixel can dominate an entire low-resolution cell.
         vec2 d = 0.25 * pixel;
+        float scale = radianceRange * postExposure;
         vec3 light = 0.25 * (
-          texture2D(source, screenUv + vec2(-d.x, -d.y)).rgb +
-          texture2D(source, screenUv + vec2( d.x, -d.y)).rgb +
-          texture2D(source, screenUv + vec2(-d.x,  d.y)).rgb +
-          texture2D(source, screenUv + vec2( d.x,  d.y)).rgb);
-        gl_FragColor = vec4(max(vec3(0.0), light), 1.0);
+          opticalScatter(texture2D(source, screenUv + vec2(-d.x, -d.y)).rgb, scale) +
+          opticalScatter(texture2D(source, screenUv + vec2( d.x, -d.y)).rgb, scale) +
+          opticalScatter(texture2D(source, screenUv + vec2(-d.x,  d.y)).rgb, scale) +
+          opticalScatter(texture2D(source, screenUv + vec2( d.x,  d.y)).rgb, scale));
+        gl_FragColor = vec4(light, 1.0);
       }
     `,
   });
@@ -78,15 +93,17 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       varying vec2 screenUv;
 
       void main() {
-        // Normalized separable point-spread kernel: tight core and weak wings.
-        // Coefficients sum to 1 along each axis.
-        vec3 light = texture2D(source, screenUv).rgb * 0.70;
-        light += (texture2D(source, screenUv + axis).rgb
-          + texture2D(source, screenUv - axis).rgb) * 0.13;
+        // Contiguous, normalized Gaussian taps. A separable Gaussian is
+        // rotationally symmetric; skipped taps would produce cross-shaped ghosts.
+        vec3 light = texture2D(source, screenUv).rgb * 0.306998819;
+        light += (texture2D(source, screenUv + axis * 1.0).rgb
+          + texture2D(source, screenUv - axis * 1.0).rgb) * 0.228374292;
+        light += (texture2D(source, screenUv + axis * 2.0).rgb
+          + texture2D(source, screenUv - axis * 2.0).rgb) * 0.094011014;
         light += (texture2D(source, screenUv + axis * 3.0).rgb
-          + texture2D(source, screenUv - axis * 3.0).rgb) * 0.017;
-        light += (texture2D(source, screenUv + axis * 8.0).rgb
-          + texture2D(source, screenUv - axis * 8.0).rgb) * 0.003;
+          + texture2D(source, screenUv - axis * 3.0).rgb) * 0.021415651;
+        light += (texture2D(source, screenUv + axis * 4.0).rgb
+          + texture2D(source, screenUv - axis * 4.0).rgb) * 0.002699634;
         gl_FragColor = vec4(light, 1.0);
       }
     `,
@@ -98,6 +115,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     },
     fragmentShader: /* glsl */ `
       ${hdrToneMapping}
+      ${scatterableLight}
       uniform sampler2D source;
       uniform sampler2D glow;
       uniform bool bloomEnabled;
@@ -110,7 +128,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       void main() {
         vec3 light = texture2D(source, screenUv).rgb * postExposure;
         // Scatter a small fraction of the image instead of adding energy.
-        if (bloomEnabled) light = mix(light, texture2D(glow, screenUv).rgb * postExposure, 0.055);
+        if (bloomEnabled) light += 0.055 * (texture2D(glow, screenUv).rgb * postExposure
+          - opticalScatter(light, radianceRange));
         vec3 radiance = max(vec3(0.0), radianceRange * light);
         if (visualAdaptation) {
           // Approximate cone/rod response in the CIE mesopic range
@@ -120,7 +139,12 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
             / max(1e-8, captureExposure * postExposure);
           float coneLocal = smoothstep(log2(.005), log2(5.0), log2(max(1e-12, sceneLuminance)));
           float coneAdapted = 1.0 - smoothstep(7.0, 17.0, log2(captureExposure * postExposure));
-          float cone = max(coneLocal, coneAdapted);
+          // This is a screen representation, not a claim of literal rod-only
+          // vision. Preserve some hue in resolved visible low-light structure.
+          // The response applies equally to all scene radiance.
+          float displaySignal = dot(radiance, vec3(.2126, .7152, .0722));
+          float visibleChroma = .42 * smoothstep(.0004, .012, displaySignal);
+          float cone = max(visibleChroma, max(coneLocal, coneAdapted));
           float rod = dot(radiance, vec3(.06, .64, .30));
           radiance = mix(vec3(rod), radiance, cone);
           // Gentle mesopic visibility lift, continuous and zero-preserving.
@@ -207,7 +231,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         capture.samples = samples;
       }
       capture.setSize(width, height);
-      const downsample = Math.max(1, 2 * renderer.getPixelRatio());
+      const downsample = Math.max(1, 1.5 * renderer.getPixelRatio());
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
       pixel.value.set(1 / blurWidth, 1 / blurHeight);
