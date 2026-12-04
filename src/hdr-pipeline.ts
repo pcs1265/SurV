@@ -167,7 +167,6 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
       };
     },
-    get annotationScale() { return 1 / (radianceRange.value * postExposure.value); },
     configure(settings: GraphicsSettings, time: number) {
       effectiveMode = settings.exposureMode;
       visualAdaptation.value = effectiveMode === 'auto';
