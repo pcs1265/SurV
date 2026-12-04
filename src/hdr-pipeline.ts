@@ -186,10 +186,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
       };
     },
-    configure(settings: GraphicsSettings, time: number) {
+    configure(settings: GraphicsSettings, time: number, cameraMoving = false) {
       effectiveMode = settings.exposureMode;
       visualAdaptation.value = effectiveMode === 'auto';
-      const ev = meter.advance(settings.exposureMode, time);
+      const ev = meter.advance(settings.exposureMode, time, cameraMoving);
       const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
       // Pre-expose in both buffer formats to keep faint sky above the
       // quantization floor and bright stellar disks within representable range.
