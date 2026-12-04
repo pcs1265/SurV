@@ -6,8 +6,17 @@ import type { GraphicsSettings } from './graphics-settings';
 
 const width = 48, height = 27;
 const minEV = -24, maxEV = 24;
-const maxAutoEV = 16;
+const maxAutoEV = 18;
 const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
+
+// In a dark-adapted view the perceived scene remains dim. Never normalize
+// every measured luminance to middle grey. Use a continuous low-light target
+// with a finite visual gain; manual photographic exposure is independent.
+export function visualTargetEV(logLuminance: number) {
+  const t = Math.max(0, Math.min(1, (logLuminance + 18) / 10));
+  const target = .012 + (.18 - .012) * t * t * (3 - 2 * t);
+  return Math.min(maxAutoEV, clampEV(Math.log2(target) - logLuminance));
+}
 
 // Meter a small area around the optical axis, not the brightest rim of the
 // entire frame. Readback rows start at the bottom; camera centers at the top.
@@ -53,14 +62,16 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
       if (cumulative >= total * percentile) { bin = i; break; }
     }
     const logLuminance = minEV + (maxEV - minEV) * bin / 255;
-    return Math.min(maxAutoEV, clampEV(Math.log2(.18) - logLuminance));
+    return visualTargetEV(logLuminance);
   }
 
   const spotEV = percentileEV(1.15, 1.15, .95);
   const highlightEV = percentileEV(width * .12, height * .12, .98);
   // Preserve up to two stops of local dark adaptation without completely
   // blowing out the brighter surrounding region.
-  return Math.min(spotEV, highlightEV + 2);
+  // A small resolved crescent outside the spot must still restrain exposure.
+  const peripheralEV = percentileEV(width * .5, height * .5, .995);
+  return Math.min(spotEV, highlightEV + 2, peripheralEV + 3);
 }
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
@@ -139,7 +150,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       lastTime = time;
       const difference = desired - ev;
       if (Math.abs(difference) <= .035) ev = desired;
-      else ev += difference * (1 - Math.exp(-dt / (difference < 0 ? .18 : 1.1)));
+      else ev += difference * (1 - Math.exp(-dt / (difference < 0 ? .18 : 2.4)));
       return ev;
     },
     sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5]) {
