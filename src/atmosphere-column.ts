@@ -1,5 +1,5 @@
 import { DataTexture, DataUtils, HalfFloatType, LinearFilter, RGBAFormat, type Vector2, type Vector3 } from 'three';
-import { atmosphereLayerThickness, cloudDeckScaleHeight, type PlanetAppearance } from './space-scene';
+import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 
 // Three impact branches and three depth intervals resolve the tangent, the
 // surface, and the dense deck without choosing a different integrator.
@@ -9,8 +9,6 @@ const depthRows = 128;
 const width = 3 * branchWidth;
 const planeHeight = 3 * depthRows;
 const height = 2 * planeHeight;
-const innerRadius = 1 - 5 * cloudDeckScaleHeight;
-const innerSquared = innerRadius * innerRadius;
 
 type ColumnProfile = {
   atmosphereRadius: { value: number };
@@ -27,7 +25,7 @@ function profileKey(profile: ColumnProfile) {
 export function appearanceColumnKey(appearance: PlanetAppearance) {
   const atmosphere = appearance.atmosphere;
   const giant = appearance.terrain === 'gas';
-  const radius = Math.max(1 + (atmosphere?.height ?? 0), giant ? 1.09 : 1,
+  const radius = Math.max(1 + (atmosphere?.height ?? 0), 1,
     ...(atmosphere?.layers ?? []).map(layer => 1 + layer.altitude + atmosphereLayerThickness(layer)));
   return JSON.stringify([radius, [atmosphere?.molecules.scaleHeight ?? 1, atmosphere?.aerosols.scaleHeight ?? 1,
     atmosphere?.absorption?.scaleHeight ?? 1], [atmosphere?.airglow?.altitude ?? 0, atmosphere?.airglow?.width ?? 1], giant]);
@@ -40,6 +38,8 @@ export function createAtmosphereColumnData(key: string) {
   const airglow = { x: glow[0], y: glow[1] };
   const hx = Math.max(1e-6, scales.x), hy = Math.max(1e-6, scales.y), hz = Math.max(1e-6, scales.z);
   const hw = Math.max(1e-6, airglow.y);
+  const innerRadius = Math.max(.5, 1 - 5 * hx);
+  const innerSquared = innerRadius * innerRadius;
   const cuts = [0, innerSquared, 1, outerSquared];
   const data = new Uint16Array(width * height * 4);
   const cumulative = new Float64Array(5);
@@ -53,7 +53,7 @@ export function createAtmosphereColumnData(key: string) {
     out[0] += weight * Math.exp(-h / hx) / hx;
     out[1] += weight * Math.exp(-h / hy) / hy;
     out[2] += weight * Math.exp(-h / hz) / hz;
-    if (giant) out[3] += weight * Math.exp(Math.max(-20, Math.min(5, (1 - r) / cloudDeckScaleHeight))) / cloudDeckScaleHeight;
+    if (giant) out[3] += weight * Math.exp(Math.max(-20, Math.min(5, (1 - r) / hx))) / hx;
     const altitude = (r - 1 - airglow.x) / hw;
     out[4] += weight * Math.exp(-altitude * altitude) / hw;
   }
@@ -163,7 +163,7 @@ export const atmosphereColumnLookup = /* glsl */ `
   const float viewColumnBranch = ${branchWidth}.0;
   const float viewColumnRows = ${depthRows}.0;
   const float viewColumnPlane = ${planeHeight}.0;
-  const float viewColumnInnerSquared = ${innerSquared.toFixed(10)};
+
 
   struct AtmosphereColumn {
     vec4 optical;
@@ -174,6 +174,8 @@ export const atmosphereColumnLookup = /* glsl */ `
   // w is the physical half-chord length restored after interpolation.
   vec4 viewColumnRay(float b2) {
     float outer2 = atmosphereRadius * atmosphereRadius;
+    float inner = max(0.5, 1.0 - 5.0 * max(1e-6, scaleHeights.x));
+    float viewColumnInnerSquared = inner * inner;
     float branch, t;
     if (b2 < viewColumnInnerSquared) {
       branch = 0.0;
