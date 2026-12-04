@@ -1,5 +1,5 @@
 import type { PlanetAtmosphere } from './atmosphere';
-import type { AtmosphereLayer, Terrain } from './space-scene';
+import type { AtmosphereLayer, AtmosphereOptics, Terrain } from './space-scene';
 
 // Triple points and approximate molar latent heats (kJ/mol), from NIST Chemistry WebBook.
 // Linear RGB tints help distinguish the condensates in the rendered atmosphere.
@@ -22,8 +22,9 @@ function saturationPressure(species: Condensable, kelvin: number) {
   return species.bar * Math.exp(heat / .008314 * (1 / species.kelvin - 1 / kelvin));
 }
 
-export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, terrain: Terrain): CloudLayer[] {
-  const { pressureBar, composition, optics } = atmosphere;
+export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, terrain: Terrain, optics: AtmosphereOptics): CloudLayer[] {
+  const { pressureBar, composition } = atmosphere;
+  const scaleHeight = optics.molecules.scaleHeight;
   if (!(pressureBar > 0) || !Number.isFinite(temperatureC)) return [];
   const referenceTemperature = Math.max(1, temperatureC + 273.15);
   const hydrogenRich = (composition.find(({ gas }) => gas === 'hydrogen')?.percent ?? 0) > 50;
@@ -35,7 +36,7 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     pressure: pressureBar * Math.exp(-height),
     temperature: referenceTemperature * Math.max(.58, 1 - lapseRate * height),
   });
-  const ceiling = optics.height / optics.molecularScaleHeight;
+  const ceiling = Math.min(12, optics.height / scaleHeight);
   const layers: CloudLayer[] = [];
   for (const species of condensables) {
     // Water vapor is variable over the ocean. Other supplies come from the listed gas fractions.
@@ -58,13 +59,13 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     }
     if (peakCondensateBar < 1e-7 || top <= base) continue;
 
-    const altitude = Math.max(.002, base * optics.molecularScaleHeight);
-    const thickness = Math.min(optics.height - altitude, .024, (top - base) * optics.molecularScaleHeight);
+    const altitude = Math.max(.02, base) * scaleHeight;
+    const thickness = Math.min(optics.height - altitude, 2.5 * scaleHeight, (top - base) * scaleHeight);
     if (thickness <= 0) continue;
     // Optical coefficients are illustrative. Partial pressure only scales the available condensate.
     const strength = Math.min(1, Math.log1p(peakCondensateBar * 5000) / 4);
-    const baseTemperature = profile(altitude / optics.molecularScaleHeight).temperature;
-    const topTemperature = profile((altitude + thickness) / optics.molecularScaleHeight).temperature;
+    const baseTemperature = profile(altitude / scaleHeight).temperature;
+    const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
     const phase = baseTemperature < species.kelvin ? 'ice' : topTemperature < species.kelvin ? 'mixed' : 'droplets';
     layers.push({
       kind: 'cloud', circulation, altitude, thickness, color: species.color,
