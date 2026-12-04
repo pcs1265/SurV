@@ -50,6 +50,9 @@ const optics = /* glsl */ `
   uniform float solarAngularRadius[MAX_SOLAR_LIGHTS];
   uniform float radianceScale;
   uniform float planetGain;
+  vec3 safeCapturedRadiance(vec3 light) {
+    return light * min(1.0, 16000.0 / max(1.0, max(light.r, max(light.g, light.b))));
+  }
   uniform vec3 aerosolScattering;
   uniform vec3 aerosolAsymmetry;
   uniform vec3 emission;
@@ -576,7 +579,7 @@ export const surfaceShader = /* glsl */ `
       AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
-    gl_FragColor = vec4(surface * planetGain * radianceScale, 0.0);
+    gl_FragColor = vec4(safeCapturedRadiance(surface * planetGain * radianceScale), 0.0);
   }
 `;
 
@@ -613,6 +616,6 @@ export const atmosphereShader = /* glsl */ `
     float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
     float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);
     // Add scattered light while attenuating the background only by optical extinction.
-    gl_FragColor = vec4(color * coverage, extinctionAlpha * coverage);
+    gl_FragColor = vec4(safeCapturedRadiance(color * coverage), extinctionAlpha * coverage);
   }
 `;
