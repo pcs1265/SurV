@@ -86,7 +86,7 @@ export function meteredEV(pixels: Uint8Array, center: readonly [number, number] 
   let glare = 0;
   for (let i = 0; i < pixels.length; i += 4) {
     const luminance = 2 ** (minLogLuminance + (maxLogLuminance - minLogLuminance) * pixels[i] / 255);
-    const weight = Math.max(0, Math.min(1, (luminance - .03) / .27));
+    const weight = Math.max(0, Math.min(1, (luminance - .4) / 1.6));
     glare += Math.min(64, luminance) * weight * weight * (3 - 2 * weight);
   }
   glare /= width * height;
