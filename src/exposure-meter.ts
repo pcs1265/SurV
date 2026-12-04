@@ -16,7 +16,8 @@ const clampEV = (value: number) => Math.max(minEV, Math.min(maxEV, value));
 // with a finite visual gain; manual photographic exposure is independent.
 export function visualTargetEV(logLuminance: number, darkTarget = .024) {
   const t = Math.max(0, Math.min(1, (logLuminance + 18) / 10));
-  const target = darkTarget + (.18 - darkTarget) * t * t * (3 - 2 * t);
+  // Interpolate in stops, so exposure remains monotonic even at a low target.
+  const target = darkTarget * (.18 / darkTarget) ** (t * t * (3 - 2 * t));
   return Math.min(maxAutoEV, clampEV(Math.log2(target) - logLuminance));
 }
 
