@@ -1,4 +1,4 @@
-import type { AtmosphereOptics, Vec3 } from './space-scene';
+import type { AtmosphereLayer, AtmosphereOptics, Vec3 } from './space-scene';
 
 // Rayleigh values are at 550 nm. Absorption uses the three representative wavelengths.
 // Coefficients are in 10^-31 m² per molecule. Absorption is illustrative.
@@ -19,13 +19,18 @@ type Gas = keyof typeof gases;
 export interface PlanetAtmosphere {
   pressureBar: number;
   composition: readonly { gas: Gas; percent: number }[];
-  optics: Omit<AtmosphereOptics, 'molecules' | 'absorption'> & {
-    molecularScaleHeight: number;
-    absorptionScaleHeight?: number;
+  optics: {
+    aerosols: Omit<AtmosphereOptics['aerosols'], 'scaleHeight'> & { scaleHeightRatio: number };
+    absorptionScaleHeightRatio?: number;
+    // Zenith radiance relative to an Earth-sunlit white Lambertian surface.
+    airglow?: { altitudeKm: number; widthKm: number; zenithRadiance: Vec3 };
+    layers?: readonly (Omit<Extract<AtmosphereLayer, { kind: 'aurora' }>, 'altitude' | 'thickness'> & {
+      altitudeKm: number; thicknessKm: number;
+    })[];
   };
 }
 
-export function atmosphereOptics(atmosphere: PlanetAtmosphere, gravity: number): AtmosphereOptics {
+export function atmosphereOptics(atmosphere: PlanetAtmosphere, gravity: number, temperatureC: number, radiusKm: number): AtmosphereOptics {
   let molarMass = 0;
   let rayleigh = 0;
   const absorption: [number, number, number] = [0, 0, 0];
@@ -41,13 +46,32 @@ export function atmosphereOptics(atmosphere: PlanetAtmosphere, gravity: number):
     }
   }
   const column = atmosphere.pressureBar * 1e5 / gravity / (molarMass * 1e-3) * 6.02214076e23 * 1e-31;
-  const { molecularScaleHeight, absorptionScaleHeight, ...optics } = atmosphere.optics;
+  // Isothermal hydrostatic reference: H = RT/(Mg).
+  const scaleHeight = 8.314462618 * Math.max(1, temperatureC + 273.15)
+    / (molarMass * 1e-3 * Math.max(1e-6, gravity)) / (radiusKm * 1000);
+  const { aerosols, absorptionScaleHeightRatio = 1, airglow, layers } = atmosphere.optics;
+  const { scaleHeightRatio, ...aerosolOptics } = aerosols;
+  const aerosolHeight = scaleHeight * scaleHeightRatio;
+  const absorptionHeight = scaleHeight * absorptionScaleHeightRatio;
+  const glow = airglow ? {
+    altitude: airglow.altitudeKm / radiusKm, width: airglow.widthKm / radiusKm,
+    emission: airglow.zenithRadiance.map(value => value / (Math.sqrt(Math.PI) * airglow.widthKm / radiusKm)) as [number, number, number],
+  } : undefined;
+  const emissionLayers = layers?.map(({ altitudeKm, thicknessKm, ...layer }) => ({
+    ...layer, altitude: altitudeKm / radiusKm, thickness: thicknessKm / radiusKm,
+  }));
+  const height = Math.max(12 * Math.max(scaleHeight, aerosolHeight, absorptionHeight),
+    glow ? glow.altitude + 4 * glow.width : 0,
+    ...(emissionLayers ?? []).map(layer => layer.altitude + layer.thickness));
   return {
-    ...optics,
-    molecules: { scaleHeight: molecularScaleHeight, opticalDepth550: rayleigh * column },
+    height,
+    molecules: { scaleHeight, opticalDepth550: rayleigh * column },
+    aerosols: { ...aerosolOptics, scaleHeight: aerosolHeight },
     absorption: absorption.some(value => value > 0) ? {
-      scaleHeight: absorptionScaleHeight ?? molecularScaleHeight,
+      scaleHeight: absorptionHeight,
       opticalDepth: absorption.map(value => value * column) as [number, number, number],
     } : undefined,
+    airglow: glow,
+    layers: emissionLayers,
   };
 }
