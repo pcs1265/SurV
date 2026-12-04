@@ -62,7 +62,7 @@ export function spiralDensity(radius: number, angle: number) {
 }
 
 function averageClouds(source: Uint8Array, target: Uint8Array, lineStride: number, sampleStride: number) {
-  const radius = 7;
+  const radius = 2;
   const last = armMapSize - 1;
   const count = 2 * radius + 1;
   const step = 4 * sampleStride;
@@ -111,20 +111,21 @@ export function spiralDensityMap() {
       const diffuse = Math.exp(-outerDistance * outerDistance);
       const outerArm = .7 * smoothFalloff(2.4 * young);
       const index = 4 * (row * armMapSize + column);
-      data[index] = Math.round(255 * young * (.73 + .27 * clouds));
-      const dustColumn = .34 + .58 * smoothFalloff((.84 * complexes + .16 * flecks - .07) / .84);
+      data[index] = Math.round(255 * young * (.53 + .47 * clouds) * (.78 + .22 * complexes));
+      const dustColumn = .18 + .82 * smoothFalloff((.72 * complexes + .28 * flecks - .12) / .72);
       data[index + 1] = Math.round(255 * dust * dustColumn);
       const clusterShape = .76 * knots + .24 * flecks;
-      const clusterLight = .90 * smoothFalloff((clusterShape - .51) / .44);
+      const clusterLight = smoothFalloff((clusterShape - .43) / .48);
       const clusters = smoothFalloff((complexes - .33) / .55) * clusterLight;
       data[index + 2] = Math.round(255 * clusters * Math.min(1, .035 * diffuse + young * 1.45));
       data[index + 3] = Math.round(255 * (.88 + .12 * clouds) * (diffuse + (1 - diffuse) * outerArm));
     }
   }
 
-  // Two separable averages give the clouds a soft taper with the same GPU texture and sampling cost.
+  // A single narrow prefilter retains dust lanes and star-forming knots.
+  // The texture mip chain supplies scale-dependent filtering on the GPU.
   const scratch = new Uint8Array(data.length);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 1; pass++) {
     averageClouds(data, scratch, armMapSize, 1);
     averageClouds(scratch, data, 1, armMapSize);
   }
