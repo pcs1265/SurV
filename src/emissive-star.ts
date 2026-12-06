@@ -1,4 +1,4 @@
-import { Camera, CubeTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Quaternion, Scene, ShaderMaterial, Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderer } from 'three';
+import { Camera, CubeTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Quaternion, RGFormat, Scene, ShaderMaterial, Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderer } from 'three';
 import type { SceneLight } from './space-scene';
 import { createSpinTransform } from './render-rotation';
 
@@ -60,7 +60,7 @@ const surfacePattern = /* glsl */ `
 
 // Both stellar disks use the same static pattern in body coordinates. Bake one
 // face per submitted frame, keeping procedural shading until the map is ready.
-export function createStellarSurfaceMap(renderer: WebGLRenderer) {
+export function createStellarSurfaceMap(renderer: WebGLRenderer, maxSize = 1024) {
   const map = { value: null as CubeTexture | null };
   const ready = { value: false };
   let target: WebGLCubeRenderTarget | undefined;
@@ -121,9 +121,11 @@ export function createStellarSurfaceMap(renderer: WebGLRenderer) {
     bakeNextFace(constrained: boolean) {
       if (ready.value) return false;
       if (!target) {
-        const size = Math.min(constrained ? 512 : 1024, renderer.capabilities.maxCubemapSize);
+        const size = Math.min(constrained ? 512 : 1024, maxSize, renderer.capabilities.maxCubemapSize);
         target = new WebGLCubeRenderTarget(size, {
-          depthBuffer: false, stencilBuffer: false,
+          // Only the two packed contrast bytes are sampled. RG8 is core
+          // WebGL2 color-renderable and preserves the same UNORM precision.
+          format: RGFormat, depthBuffer: false, stencilBuffer: false,
           minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter,
           generateMipmaps: false,
         });
