@@ -331,9 +331,9 @@ const optics = /* glsl */ `
         if(p.y<0.0){
           #if ATMOSPHERE_CLOUDS == 1
             activeLayers[layer]=true;
-            // One sample for short normal chords, up to four for long
-            // grazing paths. The static atmospheric integral is unchanged.
-            samples=max(samples,int(clamp(ceil(span/max(p.w,1e-6)*.75*sampleQuality),1.0,4.0)));
+            // Two samples cover the low cloud-top profile even in normal
+            // chords, up to four for grazing paths; static gas is baked.
+            samples=max(samples,int(clamp(ceil(span/max(p.w,1e-6)*.75*sampleQuality),2.0,4.0)));
           #endif
         }else{
           #if ATMOSPHERE_AURORAS == 1

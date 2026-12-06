@@ -442,7 +442,7 @@ try {
   const restored=readDisplay();
   if(!restored.every((v,i)=>v===withBloom[i]&&v===cached[i]))throw new Error('bloom cache/recreation image mismatch');
   if(gl.getError()!==gl.NO_ERROR)throw new Error('shared target WebGL error');
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, orbitMaskMismatch, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, atlasCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, orbitMaskMismatch, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
