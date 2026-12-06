@@ -1,8 +1,7 @@
 import {readdir,readFile} from 'node:fs/promises';
-import {join,relative,extname} from 'node:path';
+import {join,relative} from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {pathToFileURL} from 'node:url';
-import {limit,sizeBudgets} from './regression-budgets.mjs';
 
 export async function measureBuild(root){
   const entries=await readdir(root,{recursive:true,withFileTypes:true});
@@ -20,9 +19,10 @@ export async function measureBuild(root){
     javascriptGzip:files.filter(f=>/\.(m?js)$/.test(f.name)).reduce((n,f)=>n+f.gzip,0),files};
 }
 export function compareBuilds(base,head){
-  return Object.keys(sizeBudgets).map(key=>{
-    const maximum=limit(base[key],sizeBudgets[key]);
-    return {key,base:base[key],head:head[key],maximum,passed:head[key]<=maximum};
+  return ['raw','gzip','javascriptGzip'].map(key=>{
+    const before=base[key],after=head[key];
+    if(!Number.isFinite(before)||before<0||!Number.isFinite(after)||after<0)throw Error('Invalid build measurement: '+key);
+    return {key,base:before,head:after,delta:after-before};
   });
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

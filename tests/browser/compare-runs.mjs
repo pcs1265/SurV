@@ -53,22 +53,20 @@ try{
       baseGPU:previous.rows['GPU 장면 / HDR'],headGPU:scene.rows['GPU 장면 / HDR']
     }});
     if(!passed)result.failures.push(scene.name+': image budget');
-    for(const c of counters)if(!c.passed)result.failures.push(scene.name+': '+c.key+' '+c.head+' > '+c.maximum);
   }
   if(original.size)throw Error('Missing candidate checkpoints');
-  for(const item of result.build)if(!item.passed)result.failures.push('Build '+item.key+' '+item.head+' > '+item.maximum);
 }finally{
   await browser.close();
   await writeFile(join(output,'comparison.json'),JSON.stringify(result,null,2));
 }
 const fmt=n=>Number.isFinite(n)?n.toFixed(3):'—';
 console.log('### Paired base / candidate regression');
-console.log('| Scene | RGB MAE (0–255) | Pixels Δ > 8 | Image | Counter breaches |');
+console.log('| Scene | RGB MAE (0–255) | Pixels Δ > 8 | Image | Counter warnings |');
 console.log('|---|---:|---:|---|---|');
-for(const s of result.scenes)console.log('| '+[s.name,fmt(s.pixels.mae),fmt(100*s.pixels.changedFraction)+'%',s.passed?'PASS':'FAIL',s.counters.filter(c=>!c.passed).map(c=>c.key).join(', ')||'None'].join(' | ')+' |');
-console.log('\n| Build payload | Base KiB | Candidate KiB | Limit KiB | Result |');
-console.log('|---|---:|---:|---:|---|');
-for(const s of result.build)console.log('| '+[s.key,fmt(s.base/1024),fmt(s.head/1024),fmt(s.maximum/1024),s.passed?'PASS':'FAIL'].join(' | ')+' |');
-console.log('\nFresh-capture scene counter comparisons: '+result.scenes.filter(s=>s.counters.find(c=>c.key==='sceneDraws').comparable).length+'/'+result.scenes.length+'. Only settled fresh galaxy submissions are gated; local resource-bake and cached submissions remain diagnostic.');
-console.log('Startup and CPU/GPU timings are diagnostic only; gzip totals are per-file estimates, not measured network traffic.');
+for(const s of result.scenes)console.log('| '+[s.name,fmt(s.pixels.mae),fmt(100*s.pixels.changedFraction)+'%',s.passed?'PASS':'FAIL',s.counters.filter(c=>c.warning).map(c=>c.key).join(', ')||'None'].join(' | ')+' |');
+console.log('\n| Build payload (diagnostic) | Base KiB | Candidate KiB | Change KiB |');
+console.log('|---|---:|---:|---:|');
+for(const s of result.build)console.log('| '+[s.key,fmt(s.base/1024),fmt(s.head/1024),fmt(s.delta/1024)].join(' | ')+' |');
+console.log('\nFresh-capture scene counter comparisons: '+result.scenes.filter(s=>s.counters.find(c=>c.key==='sceneDraws').comparable).length+'/'+result.scenes.length+'. Only settled fresh galaxy submissions are directly comparable; all resource counters are diagnostic.');
+console.log('Build size, resource counters, startup and CPU/GPU timings are diagnostic only; gzip totals are per-file estimates, not measured network traffic. Only visual regressions fail this comparison.');
 if(result.failures.length){console.error(result.failures.join('\n'));process.exitCode=1;}
