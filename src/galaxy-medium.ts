@@ -338,11 +338,15 @@ export const galacticMedium = /* glsl */ `
     return exp(-dustExtinction * column);
   }
 
-  vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle) {
+  vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, int sampleCount) {
     // A fixed quadrature grid avoids horizontal bands at the integer
     // sample-count boundaries. Keep the continuous altitude mapping to
     // concentrate samples in the disk, without changing the grid topology.
     const int steps = 96;
+    // The reduced grid is uniform for the entire volume pass, never
+    // selected per pixel. This avoids integer sample-count bands.
+    int count = clamp(sampleCount, 1, steps);
+    float inverseCount = 1.0 / float(count);
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
@@ -352,7 +356,9 @@ export const galacticMedium = /* glsl */ `
       float halfSlope = 0.5 * abs(ray.y);
       float start = span.x;
       for (int i = 0; i < steps; i++) {
-        float end = sampleDistance(observer.y, span, sampling, float(i + 1) / float(steps));
+        if (i >= count) break;
+        float fraction = i + 1 == count ? 1.0 : float(i + 1) * inverseCount;
+        float end = sampleDistance(observer.y, span, sampling, fraction);
         float stepLength = end - start;
         float midpoint = 0.5 * (start + end);
         start = end;
