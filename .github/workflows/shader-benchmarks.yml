@@ -1,5 +1,12 @@
 name: Shader execution benchmarks
 on:
+  pull_request:
+    paths:
+      - 'src/planet-shaders.ts'
+      - 'src/system-layer.ts'
+      - 'src/terrain-horizon.ts'
+      - 'tests/shaders/**'
+      - '.github/workflows/shader-benchmarks.yml'
   workflow_dispatch:
 permissions:
   contents: read
