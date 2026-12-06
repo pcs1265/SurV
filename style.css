@@ -13,7 +13,7 @@
   --color-secondary: #8b9caf;
   --color-background: #090d16;
   --color-surface: #141b25;
-  --color-foreground: var(--color-foreground);
+  --color-foreground: #e8eef9;
   --color-on-primary: #19140c;
   --color-primary-hover: #f5ca87;
   --color-primary-surface: #382e20;
@@ -23,7 +23,7 @@
   /* Gameplay semantics, independent of the brand and celestial radiance. */
   --color-energy: #70d6c4;
   --color-life-support: #cafa89;
-  --color-science: var(--accent);
+  --color-science: #a5d8f5;
   --color-warning: #f2cd62;
   --color-danger: #e57373;
   --color-anomaly: #b5a0df;
