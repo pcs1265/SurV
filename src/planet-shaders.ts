@@ -39,7 +39,7 @@ export const planetProxyVertexShader = /* glsl */ `
   }
 `;
 
-const planetViewRay = /* glsl */ `
+export const planetViewRay = /* glsl */ `
   varying vec3 viewPoint;
   uniform vec3 centerInView;
   uniform float bodyRadius;
