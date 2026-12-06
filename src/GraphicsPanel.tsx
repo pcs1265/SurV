@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { defaultGraphicsSettings, renderScales, type GraphicsSettings } from './graphics-settings';
+import { applyGraphicsQuality, defaultGraphicsSettings, graphicsQuality, renderScales, type GraphicsQualityPreset, type GraphicsSettings } from './graphics-settings';
 import type { SpaceRenderer } from './space-renderer';
 
 export function GraphicsPanel({ settings, onChange }: {
@@ -13,7 +13,7 @@ export function GraphicsPanel({ settings, onChange }: {
         <button type="button" onClick={() => onChange(defaultGraphicsSettings)}>기본값 복원</button>
       </div>
       <label className="graphics-option">
-        <span>해상도 비율<small>네이티브 너비와 높이 기준</small></span>
+        <span>해상도<small>네이티브 너비와 높이 기준</small></span>
         <select value={settings.renderScale}
           onChange={event => onChange({ ...settings, renderScale: Number(event.currentTarget.value) as GraphicsSettings['renderScale'] })}>
           {renderScales.map(scale => <option key={scale} value={scale}>
@@ -21,6 +21,20 @@ export function GraphicsPanel({ settings, onChange }: {
           </option>)}
         </select>
       </label>
+      <label className="graphics-option">
+        <span>그래픽 품질<small>모든 관측 장면에 적용</small></span>
+        <select value={graphicsQuality(settings)}
+          onChange={event => onChange(applyGraphicsQuality(settings, event.currentTarget.value as GraphicsQualityPreset))}>
+          <option value="auto">자동</option>
+          <option value="low">낮음</option>
+          <option value="medium">중간</option>
+          <option value="high">높음</option>
+          {graphicsQuality(settings) === 'custom' && <option value="custom" disabled>사용자 지정</option>}
+        </select>
+      </label>
+      <details className="graphics-quality-details">
+        <summary>그래픽 품질 상세 설정</summary>
+        <p className="graphics-quality-hint">세부 품질을 변경하면 프리셋이 사용자 지정으로 표시됩니다.</p>
       <label className="graphics-option">
         <span>렌더링 품질<small>대기·블랙홀 광선 샘플</small></span>
         <select value={settings.atmosphere}
@@ -78,6 +92,7 @@ export function GraphicsPanel({ settings, onChange }: {
         <input type="checkbox" checked={settings.performanceOverlay}
           onChange={event => onChange({ ...settings, performanceOverlay: event.currentTarget.checked })} />
       </label>
+      </details>
     </>
   );
 }
@@ -172,7 +187,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
-      `설정 — 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 은하 볼륨 ${settings.galaxyVolume}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
+      `설정 — 프리셋 ${graphicsQuality(settings)}, 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 은하 볼륨 ${settings.galaxyVolume}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
       `카메라 거리 — ${snapshot?.cameraDistance?.toPrecision(4) ?? '—'} (장면 단위)`,
       `WebGL — ${snapshot?.renderer ?? '—'}`,
     ].join('\n');
