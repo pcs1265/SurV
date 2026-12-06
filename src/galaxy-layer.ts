@@ -538,8 +538,20 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       void main() {
         vec2 screen = screenPoint;
         ivec2 cell = ivec2(gl_FragCoord.xy);
+        vec3 radiance;
+        if (checkerStage == 2) {
+          if ((cell.x + cell.y) % 2 == 0) {
+            gl_FragColor = checkerTexel(cell);
+            return;
+          }
+          if (reconstructChecker(cell, radiance)) {
+            gl_FragColor = encodeVolume(radiance);
+            return;
+          }
+        }
         if (checkerStage == 1) {
           cell.x = 2 * cell.x + (cell.y % 2);
+          if (cell.x >= int(checkerSize.x)) { gl_FragColor = vec4(0.0); return; }
           screen = (vec2(cell) + 0.5) * (2.0 / checkerSize) - 1.0;
         }
         vec3 ray = volumeRay(screen);
@@ -553,17 +565,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
             length(volumeRay(screen + vec2(0.0, delta.y * signStep.y)) - ray));
         } else {
           pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
-        }
-        vec3 radiance;
-        if (checkerStage == 2) {
-          if ((cell.x + cell.y) % 2 == 0) {
-            gl_FragColor = checkerTexel(cell);
-            return;
-          }
-          if (reconstructChecker(cell, radiance)) {
-            gl_FragColor = encodeVolume(radiance);
-            return;
-          }
         }
         bool reused = false;
         if (reuseVolumeHistory) reused = tryVolumeHistory(ray, pixelAngle, radiance);
