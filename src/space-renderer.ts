@@ -118,7 +118,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const policy = createRadiancePolicy();
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, policy.skyGain, policy.pointGain);
   const startupAssets = createStartupAssets();
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidate, startupAssets, galaxyLayer.lensedStars);
+  let localSceneRevision = 0;
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidateScene, startupAssets, galaxyLayer.lensedStars);
   const quality = createFrameQuality(gl, coarsePointer);
   const completion = createFrameCompletion(gl);
   if (recoveryPending) {
@@ -138,6 +139,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let galaxyCapture: { frame: GalaxyFrame; width: number; height: number;
     density: number; radianceScale: number; skyGain: number; pointGain: number;
     pixelBudget: number } | undefined;
+  let localCapture: { revision: number; width: number; height: number; density: number;
+    radianceScale: number; detail: number } | undefined;
   const galaxySettleDelay = 160;
   let galaxyMotionAt = -Infinity;
   let galaxySettleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -173,6 +176,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       requestedAt = performance.now();
       frame = requestAnimationFrame(draw);
     }
+  }
+
+  // Asynchronous terrain, cloud and stellar resource changes must
+  // invalidate a local capture, unlike exposure-only frame requests.
+  function invalidateScene() {
+    localSceneRevision++;
+    invalidate();
   }
 
   function cancelGalaxySettle() {
@@ -235,7 +245,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
 
   function reduceResourceUse() {
-    galaxyCapture = undefined;
+    galaxyCapture = localCapture = undefined;
     constrained = true;
     recoveryPending = true;
     try {
@@ -509,6 +519,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(detail: number, overview: GalaxyFrame | undefined,
     flight: ReturnType<typeof sampleScaleFlight> | undefined, volumeBudget: number): boolean {
     if (progress === 0 && overview) {
+      localCapture = undefined;
       const previous = galaxyCapture;
       const last = previous?.frame;
       const sameCapture = previous && last
@@ -529,6 +540,13 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }
     galaxyCapture = undefined;
     if (local && sceneSystem) {
+      const revision = localSceneRevision;
+      const canReuse = progress === 1 && !flying && settings.exposureMode === 'auto';
+      const last = localCapture;
+      if (canReuse && last && last.revision === revision
+        && last.width === canvas.width && last.height === canvas.height && last.density === density
+        && last.radianceScale === hdr.radianceScale.value && last.detail === detail) return true;
+      localCapture = undefined;
       const { camera, hours } = local;
       const system = sceneSystem;
       const sample = flight ?? { view: camera, drawSystem: true };
@@ -556,6 +574,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         begin(undefined, false);
         drawSky();
       }
+      // Record the pre-draw revision: an invalidateScene() during a draw
+      // schedules a new capture, not a reuse of partially upgraded assets.
+      if (canReuse) localCapture = { revision, width: canvas.width, height: canvas.height,
+        density, radianceScale: hdr.radianceScale.value, detail };
     }
     return false;
   }
@@ -632,7 +654,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       settings = next;
       cancelGalaxySettle();
       galaxyMotionAt = -Infinity;
-      galaxyCapture = undefined;
+      galaxyCapture = localCapture = undefined;
       completion.resetMetrics();
       quality.reset(contextLost);
       performanceFrame = undefined;
@@ -660,7 +682,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       destination = next;
       cancelGalaxySettle();
       galaxyMotionAt = -Infinity;
-      galaxyCapture = undefined;
+      galaxyCapture = localCapture = undefined;
       completion.resetMetrics();
       performanceFrame = undefined;
       if (next && settings.performanceOverlay) quality.reset(contextLost);
@@ -691,6 +713,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       invalidate();
     },
     setSystem(system: StarSystem, world: SpaceScene) {
+      localCapture = undefined;
+      localSceneRevision++;
       sceneSystem = system;
       stellarRadius = Math.max(0, ...(world.lights ?? []).map(light => light.radius));
       local = undefined;
@@ -699,7 +723,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       prepareSystem();
       invalidate();
     },
-    setPlanetPosition: systemLayer.setPlanetPosition,
+    setPlanetPosition(id: string, position: Vec3) {
+      localSceneRevision++;
+      systemLayer.setPlanetPosition(id, position);
+    },
     prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
     showOrbits: systemLayer.showOrbits,
     project: systemLayer.project,
@@ -713,6 +740,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setCamera(camera: SpaceCamera, hours: number) {
       resizeViewport();
       systemLayer.prepareCamera(camera);
+      localSceneRevision++;
       local = { camera, hours };
     },
     dispose() {
