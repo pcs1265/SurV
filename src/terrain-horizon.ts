@@ -116,8 +116,8 @@ export function createTerrainHorizonBaker(renderer: WebGLRenderer) {
 
   return {
     prepareShaders() { return renderer.compileAsync(scene, camera); },
-    create(source: CubeTexture, sourceSize: number, maximumSize = 192) {
-      const size = Math.min(maximumSize, sourceSize, renderer.capabilities.maxCubemapSize);
+    create(source: CubeTexture, sourceSize: number) {
+      const size = Math.min(192, sourceSize, renderer.capabilities.maxCubemapSize);
       const makeTarget = () => new WebGLCubeRenderTarget(size, {
         depthBuffer: false, stencilBuffer: false, minFilter: LinearFilter,
         magFilter: LinearFilter, generateMipmaps: false,
