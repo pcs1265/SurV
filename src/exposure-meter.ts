@@ -6,9 +6,10 @@ import type { GraphicsSettings } from './graphics-settings';
 
 import {
   width, height, minLogLuminance, maxLogLuminance, darkAdaptedEV,
-  clampEV, advanceExposureEV, meterDominantLuminance,
+  bins, clampEV, advanceExposureEV, meterDominantLuminance, exposureFromHistogram,
 } from './exposure-model';
 export { meteredEV, visualTargetEV, advanceExposureEV } from './exposure-model';
+import { createGpuExposureHistogram } from './gpu-exposure-histogram';
 
 export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   radianceRange: { value: number }, captureExposure: { value: number },
@@ -50,6 +51,8 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   const mesh = new Mesh(geometry, material);
   mesh.frustumCulled = false;
   scene.add(mesh);
+  const gpuHistogram = createGpuExposureHistogram(renderer, target.texture, geometry, vertexShader);
+  let gpuDisabled = false;
   let ev = 0, desired = 0, lastTime = 0, lastMeterTime = -Infinity;
   let initialized = false, pending = false, failed = false, generation = 0;
   let mode: GraphicsSettings['exposureMode'] | undefined;
@@ -89,12 +92,12 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
 
   return {
     get diagnostics() {
-      return { targetEV: desired, status: failed ? 'failed' : pending ? 'sampling' : initialized ? 'ready' : 'waiting' };
+      return { targetEV: desired, backend: gpuHistogram && !gpuDisabled ? 'gpu-histogram' as const : 'cpu-histogram' as const, status: failed ? 'failed' : pending ? 'sampling' : initialized ? 'ready' : 'waiting' };
     },
     prepareShaders() {
       const previous = renderer.getRenderTarget();
       renderer.setRenderTarget(target);
-      try { return renderer.compileAsync(scene, camera); }
+      try { return Promise.all([renderer.compileAsync(scene, camera), gpuHistogram?.prepareShaders()]); }
       finally { renderer.setRenderTarget(previous); }
     },
     advance(nextMode: GraphicsSettings['exposureMode'], time: number, cameraMoving = false) {
@@ -129,11 +132,31 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         const sampledMoving = moving;
         renderer.setRenderTarget(target);
         renderer.render(scene, camera);
-        const pixels = new Uint8Array(width * height * 4);
-        void renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, pixels).then(() => {
+        const gpu = gpuDisabled ? undefined : gpuHistogram;
+        const pixels = new Uint8Array(gpu ? 0 : width * height * 4);
+        const votes = new Float32Array(gpu ? bins * 4 : 0);
+        if (gpu) gpu.render(center);
+        const readback = gpu
+          ? renderer.readRenderTargetPixelsAsync(gpu.target, 0, 0, bins, 1, votes)
+          : renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, pixels);
+        void readback.then(() => {
           if (revision !== generation) return;
           pending = false;
-          const reading = meterDominantLuminance(pixels, center, previousLog, moving || sampledMoving);
+          let reading;
+          if (gpu) {
+            const histogram = new Float64Array(bins);
+            let total = 0;
+            for (let i = 0; i < bins; i++) {
+              const weight = votes[i * 4];
+              if (!Number.isFinite(weight) || weight < 0) throw new Error('Invalid GPU exposure histogram');
+              histogram[i] = weight;
+              total += weight;
+            }
+            if (!(total > 0)) throw new Error('Empty GPU exposure histogram');
+            reading = exposureFromHistogram(histogram, previousLog, moving || sampledMoving, total);
+          } else {
+            reading = meterDominantLuminance(pixels, center, previousLog, moving || sampledMoving);
+          }
           previousLog = reading.logLuminance;
           // Preserve bounded feedback for low dynamic range capture buffers.
           const nextEV = halfFloat ? reading.ev : clampEV(sampledEV + Math.max(-4, Math.min(4, reading.ev - sampledEV)));
@@ -154,14 +177,23 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         }).catch(error => {
           if (revision !== generation) return;
           pending = false;
-          failed = true;
           cancelTrailing();
-          console.warn('Automatic exposure metering failed', error);
+          if (gpu) {
+            // Some drivers expose the extensions but cannot read float
+            // targets reliably. Fall back to the same CPU histogram model.
+            gpuDisabled = true;
+            sampledCapture = undefined;
+            console.warn('GPU exposure histogram unavailable; using CPU metering', error);
+            invalidate();
+          } else {
+            failed = true;
+            console.warn('Automatic exposure metering failed', error);
+          }
         });
       }
       return Math.abs(desired - ev) > .025;
     },
-    releaseTargets() { reset(); target.dispose(); },
-    dispose() { reset(); target.dispose(); geometry.dispose(); material.dispose(); },
+    releaseTargets() { reset(); target.dispose(); gpuHistogram?.releaseTargets(); },
+    dispose() { reset(); target.dispose(); gpuHistogram?.dispose(); geometry.dispose(); material.dispose(); },
   };
 }

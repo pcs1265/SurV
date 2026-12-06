@@ -5,11 +5,11 @@ export const width = 96, height = 54;
 export const minLogLuminance = -32, maxLogLuminance = 24;
 export const darkAdaptedEV = 16;
 const minEV = -24;
-const bins = 256;
-const binWidth = (maxLogLuminance - minLogLuminance) / (bins - 1);
+export const bins = 256;
+export const binWidth = (maxLogLuminance - minLogLuminance) / (bins - 1);
 const middleGrey = Math.log2(.18);
-const darkLimit = middleGrey - darkAdaptedEV - .75;
-const darkBin = Math.floor((darkLimit - minLogLuminance) / binWidth);
+export const darkLimit = middleGrey - darkAdaptedEV - .75;
+export const darkBin = Math.floor((darkLimit - minLogLuminance) / binWidth);
 export const clampEV = (value: number) => Math.max(minEV, Math.min(darkAdaptedEV, value));
 function smoothUnit(value: number) {
   const t = Math.max(0, Math.min(1, value));
@@ -125,6 +125,12 @@ export function meterDominantLuminance(
     total += weight;
   }
 
+  return exposureFromHistogram(histogram, previousLog, moving, total);
+}
+
+// GPU and CPU share the same nonlinear histogram voting and history policy.
+export function exposureFromHistogram(histogram: ArrayLike<number>, previousLog?: number,
+  moving = false, total = Array.from(histogram).reduce((sum, value) => sum + value, 0)): ExposureReading {
   // Integrate ALL luminance clusters, not just the largest local maximum.
   // Histogram density reinforces large coherent regions without creating
   // a winner-takes-all switch when two regions have similar areas.
