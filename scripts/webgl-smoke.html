@@ -3,7 +3,9 @@
 <head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
-import { Color, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, NearestFilter, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createGpuExposureHistogram } from '/src/gpu-exposure-histogram.ts';
+import { meterDominantLuminance, exposureFromHistogram, width, height, bins } from '/src/exposure-model.ts';
 import { createHdrPipeline } from '/src/hdr-pipeline.ts';
 import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
 import { createGalaxyLayer } from '/src/galaxy-layer.ts';
@@ -60,6 +62,45 @@ try {
     renderer.readRenderTargetPixels(target, x, y, w, h, buffer);
     return buffer;
   };
+  let histogramCheck = 'unsupported';
+  const data = new Uint8Array(width * height * 4);
+  const texture = new DataTexture(data, width, height);
+  texture.minFilter = texture.magFilter = NearestFilter;
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0], 3));
+  const gpu = createGpuExposureHistogram(renderer, texture, geometry,
+    'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }');
+  try {
+    if (gpu) {
+      let maximum = 0, supportError = 0;
+      for (let k = 0; k < 6; k++) {
+        for (let i = 0; i < width * height; i++) {
+          const x = i % width, y = Math.floor(i / width);
+          const fraction = k === 0 ? 0 : k === 1 ? 1 : k === 2 ? .45
+            : k === 3 ? (x < width / 2 ? .1 : .75)
+            : k === 4 ? .35 + .2 * Math.sin(x * .13) * Math.cos(y * .17)
+            : ((Math.imul(i, 2654435761) >>> 0) / 4294967296);
+          const code = Math.floor(65535 * fraction);
+          data[i*4] = code >> 8; data[i*4+1] = code & 255; data[i*4+3] = 255;
+        }
+        texture.needsUpdate = true;
+        const center = [.15 + k * .12, .73 - k * .07];
+        gpu.render(center);
+        const votes = new Float32Array(bins * 4);
+        renderer.readRenderTargetPixels(gpu.target, 0, 0, bins, 1, votes);
+        const histogram = Float64Array.from({ length: bins }, (_, i) => votes[4*i]);
+        const expected = meterDominantLuminance(data, center, -8, k % 2 === 0);
+        const actual = exposureFromHistogram(histogram, -8, k % 2 === 0);
+        if (!(histogram.reduce((a,b)=>a+b,0) > 0)) throw new Error('empty GPU histogram');
+        maximum = Math.max(maximum, Math.abs(expected.ev - actual.ev));
+        supportError = Math.max(supportError, Math.abs(expected.support - actual.support));
+      }
+      if (maximum > .003 || supportError > .001 || !Number.isFinite(maximum + supportError)) {
+        throw new Error('GPU histogram differs from CPU: ' + JSON.stringify({ maximum, supportError }));
+      }
+      histogramCheck = { maximum, supportError };
+    }
+  } finally { gpu?.dispose(); texture.dispose(); geometry.dispose(); }
   const start = performance.now();
   function captureExposure(time, brightness) {
     hdr.configure(settings, time);
@@ -72,6 +113,7 @@ try {
   captureExposure(start, .02);
   await Promise.resolve();
   const first = hdr.exposureDiagnostics;
+  if (gpu && first.backend !== 'gpu-histogram') throw new Error('GPU metering unexpectedly fell back');
   if (first.targetEV >= 15) throw new Error('bright test capture measured as dark: ' + JSON.stringify(first));
   captureExposure(start + 130, .001);
   await Promise.resolve();
@@ -89,7 +131,7 @@ try {
     if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
   }
   renderer.readRenderTargetPixelsAsync = asyncRead;
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
