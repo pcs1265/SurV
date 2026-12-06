@@ -49,6 +49,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
     minFilter: LinearFilter, magFilter: LinearFilter });
   const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  let glowReady = false;
   const camera = new OrthographicCamera();
   const scene = new Scene();
   // A single oversized triangle covers the viewport without an internal
@@ -176,6 +177,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   }
 
   function releaseTargets() {
+    glowReady = false;
     meter.releaseTargets();
     for (const target of [capture, highlights, horizontal, glow]) target.dispose();
   }
@@ -231,6 +233,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       }
     },
     begin(width: number, height: number, _starEmission?: Vector3, multisample = true) {
+      glowReady = false;
       const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
       if (capture.samples !== samples) {
         capture.dispose();
@@ -244,11 +247,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
-    present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number]) {
+    present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number], reusedCapture = false) {
       const adapting = meter.sample(time, invalidate, center);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
-      if (bloomEnabled) {
+      if (bloomEnabled && (!reusedCapture || !glowReady)) {
         renderPass(extract, highlights);
         blur.uniforms.source.value = highlights.texture;
         blur.uniforms.axis.value.set(1 / highlights.width, 0);
@@ -256,6 +259,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         blur.uniforms.source.value = horizontal.texture;
         blur.uniforms.axis.value.set(0, 1 / horizontal.height);
         renderPass(blur, glow);
+        glowReady = true;
       }
       renderPass(composite, null);
       return adapting;
