@@ -314,7 +314,7 @@ export const galacticMedium = /* glsl */ `
   // outside. Never resample the clipped interval or change the thin-disk
   // cell widths. Guards cover highp rounding at the support boundaries.
   vec2 radialContributingInterval(vec3 observer, vec3 ray, vec2 span, float radius) {
-    vec2 active = span;
+    vec2 supportSpan = span;
     float coordinateScale = max(max(abs(observer.x), abs(observer.y)), abs(observer.z))
       + max(abs(span.x), abs(span.y)) * max(max(abs(ray.x), abs(ray.y)), abs(ray.z));
     float guard = 8.0 + 0.0001 * coordinateScale;
@@ -333,11 +333,11 @@ export const galacticMedium = /* glsl */ `
         if (extent < 0.0) return vec2(span.y, span.x);
         float delta = sqrt(extent / a);
         float distanceGuard = guard * (1.0 + inversesqrt(a));
-        active = vec2(max(active.x, closest - delta - distanceGuard),
-          min(active.y, closest + delta + distanceGuard));
+        supportSpan = vec2(max(supportSpan.x, closest - delta - distanceGuard),
+          min(supportSpan.y, closest + delta + distanceGuard));
       }
     }
-    return active;
+    return supportSpan;
   }
 
   vec2 dustHeightInterval(vec3 observer, vec3 ray, vec2 span) {
@@ -372,13 +372,13 @@ export const galacticMedium = /* glsl */ `
   }
 
   ivec2 contributingCells(float observerHeight, vec2 span, GalaxyRaySampling sampling,
-    int count, float inverseCount, vec2 active) {
-    if (active.y < active.x) return ivec2(0);
+    int count, float inverseCount, vec2 supportSpan) {
+    if (supportSpan.y < supportSpan.x) return ivec2(0);
     int first = 0, last = count;
-    if (active.x > span.x) first = max(0,
-      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, active.x) - 1);
-    if (active.y < span.y) last = min(count,
-      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, active.y) + 2);
+    if (supportSpan.x > span.x) first = max(0,
+      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, supportSpan.x) - 1);
+    if (supportSpan.y < span.y) last = min(count,
+      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, supportSpan.y) + 2);
     return ivec2(first, last);
   }
 
@@ -390,8 +390,8 @@ export const galacticMedium = /* glsl */ `
       && !missesDustHeight(observer, ray, span)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       const float inverseCount = 1.0 / float(steps);
-      vec2 active = radialContributingInterval(observer, ray, span, 69000.0);
-      ivec2 radialCells = contributingCells(observer.y, span, sampling, steps, inverseCount, active);
+      vec2 supportSpan = radialContributingInterval(observer, ray, span, 69000.0);
+      ivec2 radialCells = contributingCells(observer.y, span, sampling, steps, inverseCount, supportSpan);
       ivec2 heightCells = contributingCells(observer.y, span, sampling, steps, inverseCount, dustHeightInterval(observer, ray, span));
       ivec2 cells = ivec2(max(radialCells.x,heightCells.x), min(radialCells.y,heightCells.y));
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
@@ -444,8 +444,8 @@ export const galacticMedium = /* glsl */ `
     vec3 transmission = vec3(1.0);
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
-      vec2 active = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
-      ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, active);
+      vec2 supportSpan = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
+      ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, supportSpan);
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
       float start = sampleDistance(observer.y, span, sampling, float(cells.x) * inverseCount);
