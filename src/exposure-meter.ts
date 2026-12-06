@@ -57,6 +57,8 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   let resample = false;
   let previousLog: number | undefined;
   let moving = false;
+  let captureRevision = 0;
+  let sampledCapture: { revision: number; center: readonly [number, number]; moving: boolean } | undefined;
 
   function cancelTrailing() {
     if (trailingTimer !== undefined) clearTimeout(trailingTimer);
@@ -77,6 +79,8 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
     resample = false;
     previousLog = undefined;
     moving = false;
+    captureRevision = 0;
+    sampledCapture = undefined;
     pending = initialized = failed = false;
     lastTime = 0;
     lastMeterTime = -Infinity;
@@ -102,8 +106,16 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       ev = advanceExposureEV(ev, desired, dt);
       return ev;
     },
-    sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5]) {
+    sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5],
+      reusedCapture = false) {
       if (mode !== 'auto') return false;
+      if (!reusedCapture) captureRevision++;
+      // Repeating the same pre-exposed capture, metering center and motion
+      // policy cannot change the histogram. Do not enqueue a GPU readback
+      // or schedule another idle frame merely to measure it again.
+      if (sampledCapture?.revision === captureRevision
+        && sampledCapture.center[0] === center[0] && sampledCapture.center[1] === center[1]
+        && sampledCapture.moving === moving) return Math.abs(desired - ev) > .025;
       if (!failed && pending) resample = true;
       else if (!failed && time - lastMeterTime < 120) scheduleTrailing(invalidate);
       else if (!failed) {
@@ -111,6 +123,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         resample = false;
         pending = true;
         lastMeterTime = time;
+        sampledCapture = { revision: captureRevision, center: [center[0], center[1]], moving };
         const revision = generation;
         const sampledEV = ev;
         const sampledMoving = moving;
