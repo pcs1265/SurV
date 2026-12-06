@@ -579,11 +579,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         galaxyLayer.draw(sky, density, false, settings.galaxyVolume === 'fast' || (flying && settings.galaxyVolume === 'auto') ? 110000 : 220000);
       };
       if (sample.drawSystem) {
+        const multisample = !flying && !system.blackHole
+          && (settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82));
         systemLayer.draw(sample.view, hours, system.position, emission => {
-          const multisample = settings.antialias === 'on' || (settings.antialias === 'auto' && detail >= .82);
-          begin(emission, !flying && !system.blackHole && multisample);
+          begin(emission, multisample);
           if (!system.blackHole) drawSky();
-        }, detail, settings.cloudDetail);
+        }, detail, settings.cloudDetail, !multisample || constrained);
       } else {
         begin(undefined, false);
         drawSky();
