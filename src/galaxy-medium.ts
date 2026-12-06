@@ -22,6 +22,33 @@ export const galacticMedium = /* glsl */ `
     return vec2(near, max(near, min(farLimit, (-b + span) / a)));
   }
 
+  // Reject rays that cannot reach the radial support of any modeled density.
+  // The original quadrature interval and nodes are unchanged on surviving rays.
+  // A guard scales with coordinate magnitude to make boundary tests conservative.
+  bool missesRadialSupport(vec3 observer, vec3 ray, vec2 span, float radius) {
+    vec2 direction = ray.xz;
+    float speedSquared = dot(direction, direction);
+    float closest = speedSquared > 0.0
+      ? clamp(-dot(observer.xz, direction) / speedSquared, span.x, span.y) : span.x;
+    vec2 point = observer.xz + direction * closest;
+    float guard = 2.0 + 0.00001 * max(
+      max(abs(observer.x), abs(observer.z)),
+      max(abs(direction.x), abs(direction.y)) * max(abs(span.x), abs(span.y)));
+    float outer = radius + guard;
+    return dot(point, point) >= outer * outer;
+  }
+
+  // Warp is bounded by 850 ly and the dust-only vertical support test
+  // rejects cells whose nearest altitude exceeds 10500 ly. If both ends
+  // of a ray lie entirely above/below this support, all its cells are zero.
+  bool missesDustHeight(vec3 observer, vec3 ray, vec2 span) {
+    vec2 y = observer.y + ray.y * span;
+    float guard = 2.0 + 0.00001 * max(abs(observer.y),
+      abs(ray.y) * max(abs(span.x), abs(span.y)));
+    float outer = 11350.0 + guard;
+    return min(y.x, y.y) > outer || max(y.x, y.y) < -outer;
+  }
+
   vec4 cellHash(vec4 cell) {
     vec4 seed = fract(cell * 0.1031);
     seed *= seed + 33.33;
@@ -246,7 +273,8 @@ export const galacticMedium = /* glsl */ `
     const int steps = 32;
     vec2 span = galaxyInterval(observer, ray, distance);
     float dust = 0.0;
-    if (span.y > span.x) {
+    if (span.y > span.x && !missesRadialSupport(observer, ray, span, 69000.0)
+      && !missesDustHeight(observer, ray, span)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
@@ -290,7 +318,7 @@ export const galacticMedium = /* glsl */ `
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
-    if (span.y > span.x) {
+    if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
