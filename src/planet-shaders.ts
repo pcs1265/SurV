@@ -28,11 +28,15 @@ export const planetProxyVertexShader = /* glsl */ `
   varying vec3 localPoint;
   uniform vec3 centerInView;
   uniform bool perspective;
+  uniform vec2 planetViewportSize;
   void main() {
     float radius = length(modelViewMatrix[0].xyz);
     float depth = -centerInView.z;
     vec2 extent = vec2(radius);
     if (perspective) extent *= (depth + abs(centerInView.xy)) / max(1e-8, depth - radius);
+    // A one-pixel conservative guard covers rasterizer subpixel snapping.
+    extent += (perspective ? depth : 1.0) * 2.0 /
+      (abs(vec2(projectionMatrix[0][0], projectionMatrix[1][1])) * planetViewportSize);
     localPoint = position;
     viewPoint = centerInView + vec3(position.xy * extent, 0.0);
     gl_Position = projectionMatrix * vec4(viewPoint, 1.0);
@@ -46,6 +50,8 @@ export const planetViewRay = /* glsl */ `
   uniform bool perspective;
   #if PLANET_PROXY == 1
     uniform mat4 planetProjection;
+    uniform mat4 planetInverseProjection;
+    uniform vec2 planetViewportSize;
   #endif
 
   struct ViewRay {
@@ -55,8 +61,19 @@ export const planetViewRay = /* glsl */ `
   };
 
   ViewRay viewRay() {
-    vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
-    vec3 point = (viewPoint - centerInView) / bodyRadius;
+    #if PLANET_PROXY == 1
+      // Derive the exact pixel ray instead of interpolating a varying across
+      // rasterizer-snapped quad vertices. This also handles off-axis views.
+      vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
+      vec4 unprojected = planetInverseProjection * vec4(ndc, 0.0, 1.0);
+      vec3 towardCamera = perspective ? normalize(-unprojected.xyz) : vec3(0.0, 0.0, 1.0);
+      vec3 planePoint = perspective ? unprojected.xyz * (centerInView.z / unprojected.z)
+        : vec3(unprojected.xy / unprojected.w, centerInView.z);
+      vec3 point = (planePoint - centerInView) / bodyRadius;
+    #else
+      vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
+      vec3 point = (viewPoint - centerInView) / bodyRadius;
+    #endif
     vec3 closestPoint = point - dot(point, towardCamera) * towardCamera;
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
