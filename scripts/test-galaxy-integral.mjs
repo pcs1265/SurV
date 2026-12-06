@@ -216,15 +216,15 @@ function vertical(y, w, h) {
 
 const observer = armPosition(1, .45, -.3, 55);
 const az0 = Math.atan2(-observer[2], -observer[0]);
-function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025) {
+function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025, rgb = false) {
   const ray = [Math.cos(angle) * Math.cos(az), Math.sin(angle), Math.cos(angle) * Math.sin(az)];
   const ext = [76000, 14500, 76000], p = camera.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
   const a = v.reduce((s, x) => s + x * x, 0), b = p.reduce((s, x, i) => s + x * v[i], 0);
   const determinant = b * b - a * (p.reduce((s, x) => s + x * x, 0) - 1);
-  if (determinant <= 0) return 0;
+  if (determinant <= 0) return rgb ? [0,0,0] : 0;
   const near = Math.max(0, (-b - Math.sqrt(determinant)) / a);
   const far = (-b + Math.sqrt(determinant)) / a;
-  if (far <= near) return 0;
+  if (far <= near) return rgb ? [0,0,0] : 0;
   const lo = Math.asinh((camera[1] + ray[1] * near) / 330), hi = Math.asinh((camera[1] + ray[1] * far) / 330);
   const slope = Math.abs(ray[1]), blend = smooth(oldGrid ? .006 : .00005, oldGrid ? .065 : .0002, slope);
   const planar = Math.max(.0001, Math.hypot(ray[0], ray[2]));
@@ -283,7 +283,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
       T[c] *= through;
     }
   }
-  return L.reduce((s, x, i) => s + x * [.2126, .7152, .0722][i], 0);
+  return rgb ? L : L.reduce((s, x, i) => s + x * [.2126, .7152, .0722][i], 0);
 }
 
 const results = [];
@@ -332,6 +332,32 @@ for (const camera of [[0,120000,0],[0,5000,0],[0,1000,0],[0,0,0],
   }
 }
 assert.ok(maxLutRelativeDifference < .004);
+// Compare checkerboard reconstruction to full integration on patches
+// of the actual CPU galaxy model, not just synthetic smooth fields.
+const checkerResults = [];
+for (const [camera, angle, az] of [
+  [[0,120000,0],-1.35,.2], [[0,30000,0],-1.3,1.1],
+  [[0,5000,0],-.4,.6], [[27000,55,0],.005,Math.PI],
+  [[60000,5000,0],-.08,Math.PI], [[0,0,0],.02,1.5],
+]) for (const spacing of [.0025,.008]) {
+  const w=25,h=25, grid=[];
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++)
+    grid.push(integrate(angle+(y-12)*spacing,az+(x-12)*spacing,64,false,true,true,camera,spacing,true));
+  const peak=Math.max(1e-12,...grid.flat());
+  let accepted=0, maximum=0, sum=0;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    if((x+y)%2===0)continue;
+    const actual=grid[y*w+x], n=[grid[y*w+x-1],grid[y*w+x+1],grid[(y-1)*w+x],grid[(y+1)*w+x]];
+    const high=actual.map((_,i)=>Math.max(...n.map(v=>v[i])));
+    const low=actual.map((_,i)=>Math.min(...n.map(v=>v[i])));
+    if(!high.every((v,i)=>v-low[i]<=.04*v+1e-12))continue;
+    const error=Math.max(...actual.map((v,i)=>Math.abs(v-.25*n.reduce((s,a)=>s+a[i],0))))/peak;
+    maximum=Math.max(maximum,error);sum+=error*error;accepted++;
+  }
+  checkerResults.push({camera,spacing,accepted,maximum,rms:Math.sqrt(sum/Math.max(1,accepted))});
+}
+assert.ok(checkerResults.every(r=>r.maximum<.02));
+
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
@@ -340,4 +366,4 @@ assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
 assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
   maxIntegratedRelativeDifference, radialRejected, heightRejected, radialLutError, laneLutError,
-  maxLutRelativeDifference, extraLutRays, results }, null, 2));
+  maxLutRelativeDifference, extraLutRays, checkerResults, results }, null, 2));
