@@ -339,6 +339,24 @@ const optics = /* glsl */ `
     return phase;
   }
 
+  // A conservative bound on the stellar disk visibility over a whole
+  // solid-planet interval. The horizon dip and radius are largest at one
+  // of its endpoints, and the solar projection is affine along the ray.
+  bool mayReceiveScatteredLight(ViewRay ray, ScatteringPhase phase, float front, float back) {
+    if (!phase.hasMolecularScattering && !phase.hasAerosolScattering) return false;
+    float maxRadiusSquared = max(1.0, ray.radialSquared + max(front * front, back * back));
+    float maxRadius = sqrt(maxRadiusSquared);
+    float maxHorizon = sqrt(maxRadiusSquared - 1.0);
+    for (int source = 0; source < solarCount; source++) {
+      if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
+      float maxAlong = max(phase.sunBase[source] + front * phase.sunSlope[source],
+        phase.sunBase[source] + back * phase.sunSlope[source]);
+      // Keep a rounding guard at the edge of the stellar penumbra.
+      if (maxAlong + maxHorizon > -solarAngularRadius[source] * maxRadius - 1e-5) return true;
+    }
+    return false;
+  }
+
   // All media share the same column-difference and homogeneous-step
   // transport equation. The source sampling budget resolves spatial detail,
   // not a choice between an optimized and a legacy integrator.
@@ -400,6 +418,24 @@ const optics = /* glsl */ `
         }
       }
     #endif
+    // With no illuminated scattering, cloud/deck extinction or emission,
+    // transport is purely absorptive. Integrate the same cumulative radial
+    // column once instead of stepping through zero source radiance.
+    bool hasLocalMedia = false;
+    #if ATMOSPHERE_LAYERS > 0
+      hasLocalMedia = inLayer;
+    #endif
+    if (!gasGiant && !hasLocalMedia
+      && (emissionLayer.y == 0.0 || all(equal(emission, vec3(0.0))))
+      && !mayReceiveScatteredLight(ray, phase, front, back)) {
+      AtmosphereColumn next = viewColumnAt(phase.columnRay, back);
+      float orientation = front > 0.0 ? 1.0 : -1.0;
+      vec3 integrated = max(vec3(0.0), orientation * (next.optical.rgb - previous.optical.rgb)) * phase.columnRay.w;
+      result.transmission *= exp(-extinction(integrated * scaleHeights));
+      previous = next;
+      if (all(lessThan(result.transmission, vec3(1e-8)))) result.transmission = vec3(0.0);
+      return;
+    }
     viewSteps = max(3.0, ceil(viewSteps * sampleQuality));
     float stepSize = (front - back) / viewSteps;
     // Body coordinates are affine along the ray. Reuse the two transformed
@@ -604,8 +640,7 @@ export const surfaceShader = /* glsl */ `
 
   const float terrainHeightScale = ${terrainRelief.heightScale};
 
-  vec3 surfaceNormal(vec3 point, float elevation) {
-    vec3 normal = normalize(point);
+  vec3 surfaceNormal(vec3 point, float elevation, vec3 normal) {
     vec3 dx = dFdx(point);
     vec3 dy = dFdy(point);
     vec3 u = cross(dy, normal);
@@ -639,9 +674,12 @@ export const surfaceShader = /* glsl */ `
       float index = float(step);
       float distance = ${terrainRelief.shadowStart} + ${terrainRelief.shadowStepScale} * index * index;
       vec3 samplePoint = origin + light * distance;
-      float sampleRadius = length(samplePoint);
+      float sampleRadiusSquared = dot(samplePoint, samplePoint);
+      // Reject the unobstructed ray before taking a square root or sampling
+      // terrain. The bound is identical to rayHeight > terrainHeightScale.
+      if (sampleRadiusSquared > (1.0 + terrainHeightScale) * (1.0 + terrainHeightScale)) break;
+      float sampleRadius = sqrt(sampleRadiusSquared);
       float rayHeight = sampleRadius - 1.0;
-      if (rayHeight > terrainHeightScale) break;
       float blocker = textureGrad(surfaceTerrain, surfaceTextureDirection(samplePoint / max(1e-8, sampleRadius)), dx, dy).a * terrainHeightScale;
       float penumbra = ${terrainRelief.shadowBias} + distance * solarAngularRadius[source];
       visibility = min(visibility, smoothstep(-penumbra, penumbra, rayHeight - blocker + ${terrainRelief.shadowBias}));
@@ -663,7 +701,8 @@ export const surfaceShader = /* glsl */ `
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
-    vec3 normal = surfaceNormal(point, texel.a);
+    vec3 radialNormal = normalize(point);
+    vec3 normal = surfaceNormal(point, texel.a, radialNormal);
     #ifdef PLANET_PROXY
       // Derivatives above are evaluated before silhouette discard.
       if (ray.radialSquared >= 1.0) discard;
@@ -673,7 +712,6 @@ export const surfaceShader = /* glsl */ `
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
-    vec3 radialNormal = normalize(point);
     vec2 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).rg : vec2(0.0);
     float liquid = liquidMaterial.r;
     float waterRoughness = liquidOptics.y;
