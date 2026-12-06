@@ -24,6 +24,10 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 - `npm run check:theme` checks the interface palette and app metadata.
 - `npm run build` checks types and builds the static site into `dist/`.
 - `npm run preview` serves the build on `http://127.0.0.1:4173/`.
+- `npm test` runs the native Node unit tests and all numerical rendering regressions.
+- `npm run test:unit` runs `tests/unit/*.test.mjs` against the production TypeScript modules.
+- `npm run test:coverage` additionally enforces targeted line/function/branch coverage.
+- `npm run test:render` runs the existing high-volume numerical regression scripts as independent named tests.
 
 ## Deployment
 
@@ -54,7 +58,9 @@ Optimize the shared rendering model, not only selected planets, static camera po
 
 ## Testing
 
-There is currently no automated test runner. For a manual smoke check, use the galaxy map and search to open Orion and a generated system, check the correct star and planets appear, and confirm that a generated system’s direct links work after refresh. Choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. Rotate both maps with a single-pointer drag, pan with two fingers or Shift, and confirm pointer-centered zoom. Check that the 3D orbits and planet markers move together, that reset restores the initial map view, and that choosing a marker opens its planet. On a narrow viewport, confirm all four cards fit the catalog grid. Open a planet detail page and use browser Back to confirm the observation camera is preserved. WebGL 2 is required. With WebGL disabled, confirm that galaxy, system, and detail routes all show the same error screen. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
+Use the Node test runner for deterministic unit tests, including boundary conditions, invalid input, cache invalidation and resource lifetimes. Import production modules rather than copying implementation code. The targeted coverage gate (85% lines and functions, 75% branches across the modules explicitly included by `test:coverage`) is a starting floor, not full-project coverage. Expand the include list as new subsystems gain tests. Keep existing numerical regressions and browser WebGL smoke tests; do not weaken thresholds merely to pass a change. The CI jobs run independently and retain logs and browser DOM reports even on failure. SwiftShader checks execution and correctness, not physical GPU speed. See `tests/README.md` for the test layout and how to extend it.
+
+For a manual smoke check, use the galaxy map and search to open Orion and a generated system, check the correct star and planets appear, and confirm that a generated system’s direct links work after refresh. Choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. Rotate both maps with a single-pointer drag, pan with two fingers or Shift, and confirm pointer-centered zoom. Check that the 3D orbits and planet markers move together, that reset restores the initial map view, and that choosing a marker opens its planet. On a narrow viewport, confirm all four cards fit the catalog grid. Open a planet detail page and use browser Back to confirm the observation camera is preserved. WebGL 2 is required. With WebGL disabled, confirm that galaxy, system, and detail routes all show the same error screen. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
 
 ## Commits and Pull Requests
 

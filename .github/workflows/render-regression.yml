@@ -3,10 +3,49 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  build-and-test:
+  unit:
+    name: Unit tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run unit tests with coverage gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run test:coverage 2>&1 | tee test-results/unit-coverage.log
+      - name: Unit summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f test-results/unit-coverage.log ]; then
+            {
+              echo '### Unit tests and targeted coverage'
+              echo 'Coverage gate: 85% lines, 85% functions, 75% branches across the selected core modules.'
+              echo -e '\x60\x60\x60text'
+              tail -n 35 test-results/unit-coverage.log
+              echo -e '\x60\x60\x60'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-coverage
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  numerical:
+    name: Numerical rendering regressions
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -16,40 +55,116 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm run test:render
-      - run: npm run build
-      - name: WebGL2 shader smoke (SwiftShader)
+      - name: Run independent numerical tests
         shell: bash
         run: |
           set -euo pipefail
-          npm run dev -- --port 4173 --strictPort > /tmp/surv-vite.log 2>&1 &
+          mkdir -p test-results
+          npm run test:render 2>&1 | tee test-results/render-regression.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: numerical-regression
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  build:
+    name: Type check and production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+  browser:
+    name: Browser / ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: webgl
+            page: webgl-smoke
+            budget: 60000
+            timeout: 180
+            gpu: true
+          - name: galaxy-map
+            page: galaxy-map-smoke
+            budget: 10000
+            timeout: 60
+            gpu: false
+          - name: graphics-settings
+            page: graphics-settings-smoke
+            budget: 10000
+            timeout: 60
+            gpu: false
+          - name: planet-proxy
+            page: planet-proxy-smoke
+            budget: 20000
+            timeout: 90
+            gpu: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Execute browser regression
+        shell: bash
+        env:
+          PAGE: ${{ matrix.page }}
+          BUDGET: ${{ matrix.budget }}
+          TIMEOUT: ${{ matrix.timeout }}
+          GPU: ${{ matrix.gpu }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run dev -- --port 4173 --strictPort > test-results/vite.log 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
+          url="http://127.0.0.1:4173/scripts/$PAGE.html"
           for attempt in {1..30}; do
-            if curl -fsS http://127.0.0.1:4173/scripts/webgl-smoke.html > /dev/null; then break; fi
+            if curl -fsS "$url" > /dev/null; then break; fi
             sleep 1
           done
+          curl -fsS "$url" > /dev/null
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
-          timeout 180s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
-            --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
-            --virtual-time-budget=60000 --dump-dom http://127.0.0.1:4173/scripts/webgl-smoke.html \
-            > /tmp/surv-webgl.html
-          cat /tmp/surv-webgl.html
-          grep -F '<pre id="result">PASS:' /tmp/surv-webgl.html
-          timeout 60s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
-            --virtual-time-budget=10000 --dump-dom http://127.0.0.1:4173/scripts/galaxy-map-smoke.html \
-            > /tmp/surv-map.html
-          cat /tmp/surv-map.html
-          grep -F '<pre id="result">PASS:' /tmp/surv-map.html
-          timeout 60s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
-            --virtual-time-budget=10000 --dump-dom http://127.0.0.1:4173/scripts/graphics-settings-smoke.html \
-            > /tmp/surv-settings.html
-          cat /tmp/surv-settings.html
-          grep -F '<pre id="result">PASS:' /tmp/surv-settings.html
-          timeout 90s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
-            --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
-            --virtual-time-budget=20000 --dump-dom http://127.0.0.1:4173/scripts/planet-proxy-smoke.html \
-            > /tmp/surv-proxy.html
-          cat /tmp/surv-proxy.html
-          grep -F '<pre id="result">PASS:' /tmp/surv-proxy.html
-
+          "$chrome" --version | tee test-results/chrome-version.log
+          flags=(--headless --no-sandbox --disable-dev-shm-usage)
+          if [ "$GPU" = true ]; then
+            flags+=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
+          fi
+          timeout "${TIMEOUT}s" "$chrome" "${flags[@]}" \
+            --virtual-time-budget="$BUDGET" --dump-dom "$url" \
+            > test-results/result.html 2> test-results/chrome.log
+          cat test-results/result.html
+          grep -F '<pre id="result">PASS:' test-results/result.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-${{ matrix.name }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  # Preserve the old aggregate check name for existing branch protection.
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: always()
+    needs: [unit, numerical, build, browser]
+    steps:
+      - name: Require every test job to succeed
+        env:
+          UNIT: ${{ needs.unit.result }}
+          NUMERICAL: ${{ needs.numerical.result }}
+          BUILD: ${{ needs.build.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER"
+          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success && test "$BROWSER" = success
