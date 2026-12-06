@@ -1,12 +1,12 @@
 import {
-  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
+  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
-  Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
+  Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
-import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines, atmosphereFieldShader, atmosphereFieldVertex } from './planet-shaders';
+import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture, textureWidth } from './terrain';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
@@ -86,10 +86,6 @@ function opticalUniforms() {
     planetProjection: { value: new Matrix4() },
     planetInverseProjection: { value: new Matrix4() },
     planetViewportSize: { value: new Vector2(1, 1) },
-    atmosphereFieldReady: { value: false },
-    atmosphereFieldSize: { value: new Vector2(1, 1) },
-    atmosphereFieldLight: { value: null as Texture | null },
-    atmosphereFieldTransmission: { value: null as Texture | null },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
     solarCount: { value: 0 },
@@ -178,11 +174,6 @@ function createPlanetMesh(
     proxy.vertexShader = planetProxyVertexShader;
     return proxy;
   }
-  const fieldMaterial = new ShaderMaterial({
-    defines: { ...surfaceMaterial.defines, PLANET_PROXY: 1, PLANET_ATMOSPHERE_FIELD: 1 },
-    uniforms: optics, vertexShader: atmosphereFieldVertex, fragmentShader: atmosphereFieldShader,
-    depthTest: false, depthWrite: false, toneMapped: false,
-  });
   const proxySurface = proxyMaterial(surfaceMaterial);
   const proxyGasDeck = proxyMaterial(gasDeckMaterial);
   const proxyAtmosphere = proxyMaterial(atmosphereMaterial);
@@ -207,12 +198,10 @@ function createPlanetMesh(
   let columnReady: Promise<unknown> = Promise.resolve();
   let viewColumn: ReturnType<typeof columnTables.acquire> | undefined;
   let horizon: ReturnType<typeof horizonBaker.create> | undefined;
-  let refinedHorizon: ReturnType<typeof horizonBaker.create> | undefined;
 
   function releaseHorizon() {
     horizon?.dispose();
-    refinedHorizon?.dispose();
-    horizon = refinedHorizon = undefined;
+    horizon = undefined;
     optics.terrainHorizonA.value = optics.terrainHorizonB.value = null;
     optics.terrainHorizonReady.value = false;
   }
@@ -233,9 +222,6 @@ function createPlanetMesh(
       optics.viewColumnMap.value = null;
       columnReady = Promise.resolve();
     }
-    optics.atmosphereFieldReady.value = false;
-    optics.atmosphereFieldLight.value = optics.atmosphereFieldTransmission.value = null;
-    fieldMaterial.dispose();
     surfaceMaterial.dispose();
     gasDeckMaterial.dispose();
     atmosphereMaterial.dispose();
@@ -266,25 +252,6 @@ function createPlanetMesh(
   return {
     group,
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
-    get fieldEligible() {
-      return optics.atmosphereRadius.value > 1 && Boolean(optics.viewColumnMap.value)
-        && Boolean(optics.solarTransmissionTable.value) && planetGain.value * radianceScale.value > 1e-20;
-    },
-    clearAtmosphereField() {
-      optics.atmosphereFieldReady.value = false;
-      optics.atmosphereFieldLight.value = optics.atmosphereFieldTransmission.value = null;
-    },
-    prepareAtmosphereField(camera: OrthographicCamera | PerspectiveCamera, viewport: Vector2, target: WebGLRenderTarget) {
-      optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
-      optics.planetViewportSize.value.copy(viewport);
-      optics.atmosphereFieldSize.value.set(target.width, target.height);
-      return fieldMaterial;
-    },
-    useAtmosphereField(target: WebGLRenderTarget) {
-      optics.atmosphereFieldLight.value = target.textures[0];
-      optics.atmosphereFieldTransmission.value = target.textures[1];
-      optics.atmosphereFieldReady.value = true;
-    },
     get gasDeckInstance(): GasDeckInstance | undefined {
       return usingProxy && optics.gasGiant.value
         ? { center: optics.centerInView.value, radius: optics.bodyRadius.value, scaleHeight: optics.scaleHeights.value.x }
@@ -387,7 +354,7 @@ function createPlanetMesh(
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       const mediaDefines = atmosphereMediaDefines(layers);
-      for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere, fieldMaterial]) {
+      for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere]) {
         const { defines } = material;
         if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
           && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine
@@ -427,29 +394,12 @@ function createPlanetMesh(
       const useHorizon = !constrained && screenRadius >= 96 && faceSize >= 128
         && renderer.capabilities.maxCubemapSize >= 128 && lights.length > 0;
       if (useHorizon && terrain) {
-        // Preserve the existing three-screen-pixels-per-horizon-texel limit
-        // at larger apparent radii by refining the cached map, not by
-        // stretching the low-resolution map or lowering framebuffer quality.
-        const desiredSize = Math.min(screenRadius > 192 * 3 ? 384 : 192,
-          faceSize, renderer.capabilities.maxCubemapSize);
         if (!horizon || !horizon.ready) {
           if (allowHorizonBake()) {
-            horizon ??= horizonBaker.create(terrain, faceSize, desiredSize);
+            horizon ??= horizonBaker.create(terrain, faceSize);
             horizon.bakeNextFace();
           }
           if (!horizon?.ready) invalidate();
-        } else if (horizon.size < desiredSize) {
-          if (allowHorizonBake()) {
-            refinedHorizon ??= horizonBaker.create(terrain, faceSize, desiredSize);
-            refinedHorizon.bakeNextFace();
-          }
-          if (refinedHorizon?.ready) {
-            horizon.dispose();
-            horizon = refinedHorizon;
-            refinedHorizon = undefined;
-          } else {
-            invalidate();
-          }
         }
         if (horizon?.ready) {
           optics.terrainHorizonA.value = horizon.a;
@@ -493,42 +443,6 @@ export function createSystemLayer(
   const gasDeckBatch = createGasDeckBatch();
   scene.add(gasDeckBatch.mesh);
   const deckViewport = new Vector2();
-  const fieldSupported = renderer.extensions.has('EXT_color_buffer_float')
-    && renderer.capabilities.maxTextures >= 16;
-  const fieldScene = new Scene();
-  const fieldCamera = new OrthographicCamera();
-  const fieldGeometry = new PlaneGeometry(2, 2);
-  let fieldQuad: Mesh<BufferGeometry, ShaderMaterial> | undefined;
-  let fieldTarget: WebGLRenderTarget | undefined;
-  function releaseAtmosphereField() {
-    fieldTarget?.dispose();
-    fieldTarget = undefined;
-    fieldQuad?.removeFromParent();
-    fieldQuad = undefined;
-  }
-  function drawAtmosphereField(body: ReturnType<typeof createPlanetMesh>, camera: OrthographicCamera | PerspectiveCamera) {
-    const w = Math.max(1, Math.ceil(deckViewport.x / 4));
-    const h = Math.max(1, Math.ceil(deckViewport.y / 4));
-    fieldTarget ??= new WebGLRenderTarget(w, h, {
-      count: 2, type: HalfFloatType, depthBuffer: false, stencilBuffer: false,
-      minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false,
-    });
-    fieldTarget.setSize(w, h);
-    const material = body.prepareAtmosphereField(camera, deckViewport, fieldTarget);
-    if (!fieldQuad) {
-      fieldQuad = new Mesh(fieldGeometry, material);
-      fieldQuad.frustumCulled = false;
-      fieldScene.add(fieldQuad);
-    } else fieldQuad.material = material;
-    const previous = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
-    try {
-      renderer.setRenderTarget(fieldTarget);
-      renderer.render(fieldScene, fieldCamera);
-    } finally {
-      renderer.setRenderTarget(previous, face, level);
-    }
-    body.useAtmosphereField(fieldTarget);
-  }
   const cameraToWorld = new Matrix3();
   const deckInstances: GasDeckInstance[] = [];
   const deckBodies: ReturnType<typeof createPlanetMesh>[] = [];
@@ -720,8 +634,6 @@ export function createSystemLayer(
       warmMaterials.length = 0;
       warmScene.clear();
       for (const { globe } of textures.values()) disposeGlobe(globe);
-      releaseAtmosphereField();
-      fieldGeometry.dispose();
       orbitBatch.releaseGraphics();
       gasDeckBatch.releaseGraphics();
       geometry.dispose();
@@ -934,8 +846,6 @@ export function createSystemLayer(
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       deckInstances.length = deckBodies.length = 0;
-      let fieldBody: ReturnType<typeof createPlanetMesh> | undefined;
-      let fieldRadius = Math.min(deckViewport.x, deckViewport.y) * .55;
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
@@ -945,7 +855,6 @@ export function createSystemLayer(
           const radius = scale.x * body.atmosphereRadius;
           const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, radius));
           body.group.visible = visible;
-          body.clearAtmosphereField();
           body.setDeckBatched(false);
           if (visible) {
             const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
@@ -960,12 +869,6 @@ export function createSystemLayer(
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
-            if (fieldSupported && !proxy && body.fieldEligible && screenRadius > fieldRadius
-              && deckViewport.x >= 64 && deckViewport.y >= 64
-              && depth - radius > camera.near && depth + radius < camera.far) {
-              fieldBody = body;
-              fieldRadius = screenRadius;
-            }
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
@@ -974,8 +877,6 @@ export function createSystemLayer(
       if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
         for (const body of deckBodies) body.setDeckBatched(true);
       }
-      if (fieldBody) drawAtmosphereField(fieldBody, camera);
-      else if (fieldTarget) releaseAtmosphereField();
       begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
@@ -999,8 +900,6 @@ export function createSystemLayer(
       proxyGeometry.dispose();
       mediumGeometry.dispose();
       largeGeometry.dispose();
-      releaseAtmosphereField();
-      fieldGeometry.dispose();
       orbitBatch.dispose();
       gasDeckBatch.dispose();
       for (const star of stars) star.dispose();

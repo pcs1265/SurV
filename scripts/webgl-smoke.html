@@ -189,8 +189,14 @@ try {
     first.release();first.release();
     if(renderer.info.memory.textures!==allocated)throw new Error('shared solar table disposed early');
     second.release();
-    if(renderer.info.memory.textures!==allocated-1)throw new Error('solar target GPU texture not released');
+    if(renderer.info.memory.textures!==allocated)throw new Error('idle solar table not retained');
+    const reused=baker.acquire(optics);
+    if(reused.texture!==first.texture||renderer.info.memory.textures!==allocated)throw new Error('idle solar table not reused');
+    reused.release();
+    baker.trimIdle(0);
+    if(renderer.info.memory.textures!==allocated-1)throw new Error('idle solar target GPU texture not released');
     different.release();
+    if(renderer.info.memory.textures!==allocated-2)throw new Error('last solar target GPU texture not released');
     solarCacheCheck=true;
   } finally { baker.dispose(); }
   // Execute the real inverse lookup and original bisection on the same

@@ -112,7 +112,7 @@ try{
   const appearances=planets.map(planetAppearance);
   const surfaces=new Map(appearances.map(a=>[surfaceAssetKey(a),createGlobeTexture(a,64)]));
   const columns=new Map();
-  const assets={surfaces,loadColumn:async key=>{
+  const assets={surfaces,detailedSurfaces:new Map(),loadColumn:async key=>{
     if(!columns.has(key))columns.set(key,createAtmosphereColumnData(key));
     return columns.get(key);
   }};
