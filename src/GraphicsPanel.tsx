@@ -139,7 +139,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
 
   async function copyReport() {
     const text = [
-      '성간 항로 성능 보고서',
+      'SurV 성능 보고서',
       `장면 — ${scene} · ${target}`,
       `경로 — ${window.location.hash || '#galaxy'}`,
       ...[...rows, ...detailRows].map(([label, value]) => `${label} — ${value}`),

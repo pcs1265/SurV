@@ -446,7 +446,7 @@ export function App() {
         : '';
       const name = route.page === 'observe' ? route.planet.name + ' 관측'
         : route.page === 'observe-central' ? central.name + ' 관측' : heading.textContent;
-      document.title = `${name}${section} · 성간 항로`;
+      document.title = `${name}${section} · SurV`;
     }
     if (!focusPage.current) return;
     focusPage.current = false;
@@ -459,7 +459,7 @@ export function App() {
       {booting && <div className="startup-screen" role="status" aria-live="polite" aria-busy="true">
         <div className="startup-content">
           <span className="brand-mark startup-mark" aria-hidden="true" />
-          <h1>성간 항로</h1>
+          <h1>SurV</h1>
           <p>{startup.label}</p>
           <progress aria-label="리소스 준비 진행률" max={startup.total || undefined} value={startup.completed} />
           {startup.total !== undefined && <small>{number.format(startup.completed ?? 0)} / {number.format(startup.total)} · {Math.floor(100 * (startup.completed ?? 0) / Math.max(1, startup.total))}%</small>}
@@ -467,7 +467,7 @@ export function App() {
         </div>
       </div>}
       <header className="topbar" hidden={unavailable} inert={recovering || booting}>
-        <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
+        <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
           {!inGalaxy && (

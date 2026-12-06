@@ -10,7 +10,7 @@ export function ErrorScreen({ title, message, detail, recovering = false, onRetr
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    if (!recovering) document.title = `${title} · 성간 항로`;
+    if (!recovering) document.title = `${title} · SurV`;
     heading.current?.focus({ preventScroll: true });
   }, [title, recovering]);
 

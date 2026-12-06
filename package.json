@@ -1,5 +1,5 @@
 {
-  "name": "interstellar-atlas",
+  "name": "surv",
   "version": "1.0.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",

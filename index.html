@@ -7,13 +7,13 @@
   <link rel="manifest" href="%BASE_URL%manifest.webmanifest">
   <link rel="apple-touch-icon" href="%BASE_URL%assets/app-icon-192.png">
   <link rel="stylesheet" href="/style.css">
-  <title>성간 항로</title>
+  <title>SurV</title>
 </head>
 <body>
   <div id="root">
     <div class="startup-screen" id="boot-loading" role="status" aria-busy="true">
       <div class="startup-content"><span class="brand-mark startup-mark" aria-hidden="true"></span>
-        <h1>성간 항로</h1><p>앱 초기화 중</p><progress aria-label="앱 초기화"></progress>
+        <h1>SurV</h1><p>앱 초기화 중</p><progress aria-label="앱 초기화"></progress>
       </div>
     </div>
     <main class="error-page" id="boot-error" hidden>
@@ -29,7 +29,7 @@
         <a class="details-link" id="boot-retry" href="./">다시 시도</a>
       </section>
     </main>
-    <noscript><div class="error-page"><div class="error-screen"><p>브라우저에서 JavaScript를 켜면 성간 항로를 열 수 있습니다.</p></div></div></noscript>
+    <noscript><div class="error-page"><div class="error-screen"><p>브라우저에서 JavaScript를 켜면 SurV를 열 수 있습니다.</p></div></div></noscript>
   </div>
   <script>
     const retry = new URL(window.location.href);
@@ -45,7 +45,7 @@
       document.getElementById('boot-loading')?.setAttribute('hidden', '');
       fallback.hidden = false;
       const heading = document.getElementById('boot-title');
-      document.title = `${heading.textContent} · 성간 항로`;
+      document.title = `${heading.textContent} · SurV`;
       heading.focus({ preventScroll: true });
     }, true);
   </script>

@@ -2,7 +2,9 @@ const scope = new URL(self.registration.scope);
 const index = new URL('index.html', scope);
 const assetDirectory = new URL('assets/', scope).href;
 const assets = new Set(build.assets.map(path => path === 'index.html' ? scope.href : new URL(path, scope).href));
-const cachePrefix = `interstellar-atlas:${scope.href}:`;
+const cachePrefix = `surv:${scope.href}:`;
+// Retain compatibility with cached chunks from the release before the rename.
+const legacyCachePrefix = `interstellar-atlas:${scope.href}:`;
 const cacheName = cachePrefix + build.version;
 
 function hasExpectedContentType(pathname, response) {
@@ -43,7 +45,7 @@ self.addEventListener('install', event => {
 });
 
 async function olderCaches() {
-  return (await caches.keys()).filter(name => name.startsWith(cachePrefix) && name !== cacheName);
+  return (await caches.keys()).filter(name => (name.startsWith(cachePrefix) || name.startsWith(legacyCachePrefix)) && name !== cacheName);
 }
 
 self.addEventListener('activate', event => {
