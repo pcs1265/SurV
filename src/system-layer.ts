@@ -198,10 +198,12 @@ function createPlanetMesh(
   let columnReady: Promise<unknown> = Promise.resolve();
   let viewColumn: ReturnType<typeof columnTables.acquire> | undefined;
   let horizon: ReturnType<typeof horizonBaker.create> | undefined;
+  let refinedHorizon: ReturnType<typeof horizonBaker.create> | undefined;
 
   function releaseHorizon() {
     horizon?.dispose();
-    horizon = undefined;
+    refinedHorizon?.dispose();
+    horizon = refinedHorizon = undefined;
     optics.terrainHorizonA.value = optics.terrainHorizonB.value = null;
     optics.terrainHorizonReady.value = false;
   }
@@ -394,12 +396,29 @@ function createPlanetMesh(
       const useHorizon = !constrained && screenRadius >= 96 && faceSize >= 128
         && renderer.capabilities.maxCubemapSize >= 128 && lights.length > 0;
       if (useHorizon && terrain) {
+        // Preserve the existing three-screen-pixels-per-horizon-texel limit
+        // at larger apparent radii by refining the cached map, not by
+        // stretching the low-resolution map or lowering framebuffer quality.
+        const desiredSize = Math.min(screenRadius > 192 * 3 ? 384 : 192,
+          faceSize, renderer.capabilities.maxCubemapSize);
         if (!horizon || !horizon.ready) {
           if (allowHorizonBake()) {
-            horizon ??= horizonBaker.create(terrain, faceSize);
+            horizon ??= horizonBaker.create(terrain, faceSize, desiredSize);
             horizon.bakeNextFace();
           }
           if (!horizon?.ready) invalidate();
+        } else if (horizon.size < desiredSize) {
+          if (allowHorizonBake()) {
+            refinedHorizon ??= horizonBaker.create(terrain, faceSize, desiredSize);
+            refinedHorizon.bakeNextFace();
+          }
+          if (refinedHorizon?.ready) {
+            horizon.dispose();
+            horizon = refinedHorizon;
+            refinedHorizon = undefined;
+          } else {
+            invalidate();
+          }
         }
         if (horizon?.ready) {
           optics.terrainHorizonA.value = horizon.a;
