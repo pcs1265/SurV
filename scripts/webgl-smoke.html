@@ -219,7 +219,7 @@ try {
       scatteringGrid:{value:a.grid},scatteringEncoded:{value:a.encoded}},
       vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
       fragmentShader:'const bool gasGiant=false;\n'+scatteringAtlasLookup+
-      '\nvoid main(){float slope=gl_FragCoord.x<1.0?1.0:-1.0;vec3 light=sampleScattering(0.0,0.0,slope,0.0,false);gl_FragColor=vec4(light,1.0);}',
+      '\nvoid main(){float slope=gl_FragCoord.x<1.0?1.0:-1.0;float u=solarAnchorCoordinate(slope,0.0);vec3 light=sampleScattering(0.0,0.0,slope,u,0)*scatteringRayleighPhase(slope)+sampleScattering(0.0,0.0,slope,u,1)*scatteringMiePhase(slope,vec3(.5));gl_FragColor=vec4(light,1.0);}',
       depthTest:false,depthWrite:false,toneMapped:false});
     const atlasScene=new Scene(),atlasMesh=new Mesh(atlasGeometry,atlasMaterial);
     atlasMesh.frustumCulled=false;atlasScene.add(atlasMesh);
@@ -243,7 +243,7 @@ try {
     atlasMaterial.uniforms.scatteringGrid.value=thinAtlas.grid;
     atlasMaterial.uniforms.scatteringEncoded.value=thinAtlas.encoded;
     atlasMaterial.fragmentShader='const bool gasGiant=false;\n'+scatteringAtlasLookup+
-      '\nvoid main(){float impact=scatteringImpact(1.0,1.003,1.001*1.001,true);float slope=gl_FragCoord.x<1.0?-1.0:-.99;vec3 l=sampleScattering(2.0,impact,slope,.35,false)+sampleScattering(3.0,impact,slope,.35,false);gl_FragColor=vec4(l,1.0);}';
+      '\nvoid main(){float impact=scatteringImpact(1.0,1.003,1.001*1.001,true);float slope=gl_FragCoord.x<1.0?-1.0:-.99;float mu=sqrt(max(0.0,1.0-slope*slope))*.35;float u=solarAnchorCoordinate(mu,scatteringHorizonDip(1.001,1.0));vec3 l=(sampleScattering(2.0,impact,slope,u,0)+sampleScattering(3.0,impact,slope,u,0))*scatteringRayleighPhase(slope)+(sampleScattering(2.0,impact,slope,u,1)+sampleScattering(3.0,impact,slope,u,1))*scatteringMiePhase(slope,vec3(.5));gl_FragColor=vec4(l,1.0);}';
     atlasMaterial.needsUpdate=true;
     renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
     const limb=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,limb);

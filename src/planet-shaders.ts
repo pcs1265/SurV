@@ -420,12 +420,17 @@ const optics = /* glsl */ `
       frame.magneticSlope=viewToMagnetic*ray.towardCamera;
     #endif
     float impactRadius=sqrt(max(0.0,ray.radialSquared));
-    vec2 azimuth=vec2(0.0);
+    float rayleighPhase[MAX_SOLAR_LIGHTS];
+    vec3 miePhase[MAX_SOLAR_LIGHTS];
+    for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
+      rayleighPhase[source]=0.0;
+      miePhase[source]=vec3(0.0);
+    }
     for(int source=0;source<solarCount;source++){
       frame.sunBase[source]=dot(ray.closestPoint,sunDirection[source]);
       frame.sunSlope[source]=dot(ray.towardCamera,sunDirection[source]);
-      float denom=impactRadius*sqrt(max(0.0,1.0-frame.sunSlope[source]*frame.sunSlope[source]));
-      azimuth[source]=denom>1e-6?clamp(frame.sunBase[source]/denom,-1.0,1.0):0.0;
+      rayleighPhase[source]=scatteringRayleighPhase(frame.sunSlope[source]);
+      miePhase[source]=scatteringMiePhase(frame.sunSlope[source],aerosolAsymmetry);
     }
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
@@ -435,7 +440,7 @@ const optics = /* glsl */ `
     for(int event=0;event<${maxScatteringShells * 2};event++){
       if(event>=2*count)break;
       bool farSide=event>=count;
-      if(farSide&&back>=0.0)break;
+      if(farSide&&(back>=0.0||impactRadius<minimumLookupRadius()))break;
       int shell=farSide?event-count:count-1-event;
       float low=scatteringRadii[shell],high=scatteringRadii[shell+1];
       if(ray.radialSquared>=high*high)continue;
@@ -455,8 +460,13 @@ const optics = /* glsl */ `
       vec3 clearLight=vec3(0.0),deckLight=vec3(0.0);
       for(int source=0;source<solarCount;source++){
         if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
-        clearLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],azimuth[source],false);
-        if(gasGiant&&deckDepth>.0002)deckLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],azimuth[source],true);
+        float anchorRadius=max(low,impactRadius),anchorZ=farSide?-inner:inner;
+        float dip=scatteringHorizonDip(anchorRadius,minimumLookupRadius());
+        float solarU=solarAnchorCoordinate((frame.sunBase[source]+anchorZ*frame.sunSlope[source])/anchorRadius,dip);
+        vec3 molecular=sampleScattering(slot,impact,frame.sunSlope[source],solarU,0);
+        vec3 aerosol=sampleScattering(slot,impact,frame.sunSlope[source],solarU,1);
+        clearLight+=sunlight[source]*(molecular*rayleighPhase[source]+aerosol*miePhase[source]);
+        if(gasGiant&&deckDepth>.0002)deckLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],solarU,2);
       }
       if(gasGiant&&any(greaterThan(deckLight,vec3(0.0)))){
         // Deck albedo is dynamic; sample nearer the dense inner boundary.

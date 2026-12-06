@@ -7,7 +7,7 @@ import { solarOptics } from './solar-transmission';
 export const maxScatteringShells = 32;
 const impactCount = 24;
 const slopeCount = 33;
-const azimuthCount = 25;
+const solarElevationCount = 49;
 
 export function scatteringShellRadii(outer: number, scaleHeight: number, giant: boolean, boundaries: readonly number[]) {
   const inner = giant ? Math.max(.5, 1 - 5 * Math.max(1e-6, scaleHeight)) : 1;
@@ -46,7 +46,32 @@ export function scatteringImpactCoordinate(radius: number) {
   return 1 - Math.sqrt(1 - Math.max(0, Math.min(1, radius)));
 }
 
+// Parameterize the incident direction by its radial cosine at the inner
+// endpoint of each shell half, relative to the opaque body's horizon.
+// Unlike azimuth cosine, this coordinate has no center/pole singularity.
+export function solarAnchorCoordinate(mu: number, dip: number) {
+  const x = Math.max(-1, Math.min(1, mu)) + dip;
+  const q = x < 0 ? x / Math.max(1e-8, 1 - dip) : x / (1 + dip);
+  return .5 + .5 * Math.sign(q) * Math.sqrt(Math.min(1, Math.abs(q)));
+}
+export function solarAnchorAt(u: number, dip: number) {
+  const q = 2 * Math.max(0, Math.min(1, u)) - 1;
+  return q * Math.abs(q) * (q < 0 ? 1 - dip : 1 + dip) - dip;
+}
+
 const scatteringSlopeMapping = /* glsl */ `
+  float solarAnchorCoordinate(float mu,float dip) {
+    float x=clamp(mu,-1.0,1.0)+dip;
+    float q=x<0.0?x/max(1e-8,1.0-dip):x/(1.0+dip);
+    return .5+.5*sign(q)*sqrt(clamp(abs(q),0.0,1.0));
+  }
+  float solarAnchorAt(float u,float dip) {
+    float q=2.0*clamp(u,0.0,1.0)-1.0;
+    return q*abs(q)*(q<0.0?1.0-dip:1.0+dip)-dip;
+  }
+  float scatteringHorizonDip(float radius,float ground) {
+    return sqrt(max(0.0,1.0-(ground/radius)*(ground/radius)));
+  }
   float scatteringSlopeAt(float u) {
     float q = 2.0*clamp(u,0.0,1.0)-1.0;
     return sign(q)*abs(q)*(2.0-abs(q));
@@ -60,7 +85,7 @@ const scatteringSlopeMapping = /* glsl */ `
 export const scatteringAtlasLookup = /* glsl */ `
   ${scatteringSlopeMapping}
   uniform highp sampler2D scatteringAtlas;
-  uniform vec4 scatteringGrid; // impact, slope, azimuth, shell count
+  uniform vec4 scatteringGrid; // impact, slope, solar anchor, shell count
   uniform bool scatteringEncoded;
   uniform int scatteringShellCount;
   uniform float scatteringRadii[${maxScatteringShells + 1}];
@@ -74,17 +99,25 @@ export const scatteringAtlasLookup = /* glsl */ `
     vec3 squared = value * value;
     return squared / max(vec3(0.003), vec3(1.0)-squared);
   }
-  vec3 sampleScattering(float slot, float impact, float slope, float azimuth, bool deck) {
+  // Component planes: molecular, aerosol, and optional gas deck.
+  vec3 sampleScattering(float slot, float impact, float slope, float solarU, int component) {
     vec3 n = scatteringGrid.xyz;
     float p = impact * (n.x-1.0);
     float first = floor(p), second = min(first+1.0,n.x-1.0);
     float rows = scatteringGrid.w*4.0*n.y;
-    vec2 size = vec2(n.x*n.z, rows*(gasGiant?2.0:1.0));
-    vec2 xy = vec2((clamp(azimuth,-1.0,1.0)*.5+.5)*(n.z-1.0)+.5,
-      slot*n.y+scatteringSlopeCoordinate(slope)*(n.y-1.0)+.5+(deck?rows:0.0));
+    vec2 size = vec2(n.x*n.z, rows*(gasGiant?3.0:2.0));
+    vec2 xy = vec2(clamp(solarU,0.0,1.0)*(n.z-1.0)+.5,
+      slot*n.y+scatteringSlopeCoordinate(slope)*(n.y-1.0)+.5+float(component)*rows);
     vec3 a = decodeScattering(textureLod(scatteringAtlas,(xy+vec2(first*n.z,0.0))/size,0.0).rgb);
     vec3 b = decodeScattering(textureLod(scatteringAtlas,(xy+vec2(second*n.z,0.0))/size,0.0).rgb);
     return mix(a,b,fract(p));
+  }
+  float scatteringRayleighPhase(float slope) {
+    return .1875*(1.0+slope*slope);
+  }
+  vec3 scatteringMiePhase(float slope,vec3 g) {
+    vec3 denominator=max(vec3(1e-5),1.0+g*g+2.0*g*slope);
+    return .25*(1.0-g*g)/(denominator*sqrt(denominator));
   }
   vec3 shellWeight(vec3 tau,vec3 through) {
     return mix(vec3(1.0)-tau*(.5-tau/6.0),
@@ -106,7 +139,7 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
     atmosphereRadius: { value: 1 }, gasGiant: { value: false }, scaleHeights: { value: new Vector3() },
     molecularCoefficient: { value: new Vector3() }, aerosolExtinction: { value: new Vector3() },
     absorptionCoefficient: { value: new Vector3() }, aerosolScattering: { value: new Vector3() },
-    aerosolAsymmetry: { value: new Vector3() }, solarTransmissionTable: { value: null as Texture | null },
+    solarTransmissionTable: { value: null as Texture | null },
     scatteringGrid: { value: new Vector4() }, scatteringEncoded: { value: false },
     scatteringRadii: { value: Array<number>(maxScatteringShells + 1).fill(1) },
   };
@@ -119,7 +152,6 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
       ${solarOptics}
       ${scatteringSlopeMapping}
       uniform vec3 aerosolScattering;
-      uniform vec3 aerosolAsymmetry;
       uniform highp sampler2D solarTransmissionTable;
       uniform vec4 scatteringGrid;
       uniform bool scatteringEncoded;
@@ -135,29 +167,30 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
         ivec2 pixel=ivec2(gl_FragCoord.xy);
         int na=int(scatteringGrid.z),ns=int(scatteringGrid.y);
         int rowCount=int(scatteringGrid.w)*4*ns;
-        bool deck=pixel.y>=rowCount;
+        int component=pixel.y/rowCount;
         int y=pixel.y%rowCount;
         int slot=y/ns, shell=slot/4;
         bool grazing=(slot%4)>=2, farSide=(slot%2)==1;
         float u=float(pixel.x/na)/(scatteringGrid.x-1.0);
         float slope=scatteringSlopeAt(float(y%ns)/(scatteringGrid.y-1.0));
-        float azimuth=2.0*float(pixel.x%na)/(scatteringGrid.z-1.0)-1.0;
+        float solarU=float(pixel.x%na)/(scatteringGrid.z-1.0);
         float low=scatteringRadii[shell], high=scatteringRadii[shell+1];
         float radial=low*u*(2.0-u);
         float b2=grazing?mix(low*low,high*high,u*u):radial*radial;
         float nearDepth=sqrt(max(0.0,high*high-b2)),farDepth=sqrt(max(0.0,low*low-b2));
         float span=nearDepth-farDepth;
-        float sunBase=sqrt(max(0.0,b2*(1.0-slope*slope)))*azimuth;
-        float cosine=-slope;
-        vec3 g2=aerosolAsymmetry*aerosolAsymmetry;
-        vec3 denom=max(vec3(1e-5),1.0+g2-2.0*aerosolAsymmetry*cosine);
-        vec3 rayleigh=.1875*(1.0+cosine*cosine)*molecularCoefficient;
-        vec3 mie=.25*(1.0-g2)*aerosolScattering/(denom*sqrt(denom));
+        float anchorRadius=max(low,sqrt(b2)), anchorZ=farSide?-farDepth:farDepth;
+        float dipAtAnchor=scatteringHorizonDip(anchorRadius,minimumLookupRadius());
+        float anchorMu=solarAnchorAt(solarU,dipAtAnchor);
+        float sunBase=anchorRadius*anchorMu-anchorZ*slope;
+        // Integrate the source without the angular phase term. Some grid
+        // combinations extend beyond physically reachable directions;
+        // clamp the local radial cosine for a continuous bounded extension.
         vec3 light=vec3(0.0), transmission=vec3(1.0);
         // Static source integration is done once in physical coordinates, not
         // once per displayed pixel. Cluster toward the inner shell/tangent.
-        for(int i=0;i<24;i++){
-          float a=float(i)/24.0,b=float(i+1)/24.0;
+        for(int i=0;i<40;i++){
+          float a=float(i)/40.0,b=float(i+1)/40.0;
           float z0=farSide?-(farDepth+span*a*a):farDepth+span*(1.0-a)*(1.0-a);
           float z1=farSide?-(farDepth+span*b*b):farDepth+span*(1.0-b)*(1.0-b);
           float ds=max(0.0,z0-z1),z=.5*(z0+z1);
@@ -167,14 +200,14 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
           vec3 tau=(extinction(density)+vec3(deckDepth))*ds;
           vec3 through=exp(-tau);
           vec3 weight=mix(vec3(1.0)-tau*(.5-tau/6.0),(1.0-through)/max(tau,vec3(1e-6)),step(vec3(.001),tau));
-          float along=sunBase+z*slope;
+          float along=clamp(sunBase+z*slope,-r,r);
           float dip=sqrt(max(0.0,1.0-1.0/max(1.0,r2)));
           // A representative finite disk smooths the static terminator.
           // Exact variable stellar radii remain in surface/cloud lighting.
           float visible=gasGiant?1.0:smoothstep(-.004,.004,along/max(1.0,r)+dip);
           if(visible>0.0){
             vec3 incident=solarLookup(r2,along,r)*visible;
-            vec3 source=deck?vec3(deckDepth):rayleigh*density.x+mie*density.y;
+            vec3 source=component==2?vec3(deckDepth):(component==0?molecularCoefficient*density.x:aerosolScattering*density.y);
             light+=transmission*weight*source*incident*ds;
           }
           transmission*=through;
@@ -192,7 +225,7 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
   function key(optics: OpticalProfile,radii: readonly number[]) {
     return JSON.stringify([radii,optics.gasGiant.value,optics.scaleHeights.value.toArray(),
       optics.molecularCoefficient.value.toArray(),optics.aerosolExtinction.value.toArray(),
-      optics.absorptionCoefficient.value.toArray(),optics.aerosolScattering.value.toArray(),optics.aerosolAsymmetry.value.toArray()]);
+      optics.absorptionCoefficient.value.toArray(),optics.aerosolScattering.value.toArray()]);
   }
   function trim() {
     const idle=[...entries].filter(([,entry])=>entry.users===0);
@@ -209,19 +242,19 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
       const id=key(optics,radii);
       let entry=entries.get(id);
       if(!entry){
-        const shells=radii.length-1,planes=optics.gasGiant.value?2:1,max=renderer.capabilities.maxTextureSize;
+        const shells=radii.length-1,planes=optics.gasGiant.value?3:2,max=renderer.capabilities.maxTextureSize;
         const slopes=Math.min(slopeCount,Math.floor(max/(4*shells*planes)));
-        const impacts=Math.min(impactCount,Math.floor(max/azimuthCount));
+        const impacts=Math.min(impactCount,Math.floor(max/solarElevationCount));
         if(slopes<2||impacts<2)throw new Error('Scattering atlas exceeds device texture limit');
         const encoded=!(renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float'));
-        const grid=new Vector4(impacts,slopes,azimuthCount,shells);
-        const target=new WebGLRenderTarget(impacts*azimuthCount,shells*4*slopes*planes,{
+        const grid=new Vector4(impacts,slopes,solarElevationCount,shells);
+        const target=new WebGLRenderTarget(impacts*solarElevationCount,shells*4*slopes*planes,{
           depthBuffer:false,stencilBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,
           generateMipmaps:false,...(encoded?{}:{type:HalfFloatType}),
         });
         uniforms.atmosphereRadius.value=optics.atmosphereRadius.value;
         uniforms.gasGiant.value=optics.gasGiant.value;
-        for(const name of ['scaleHeights','molecularCoefficient','aerosolExtinction','absorptionCoefficient','aerosolScattering','aerosolAsymmetry'] as const)
+        for(const name of ['scaleHeights','molecularCoefficient','aerosolExtinction','absorptionCoefficient','aerosolScattering'] as const)
           uniforms[name].value.copy(optics[name].value);
         uniforms.solarTransmissionTable.value=optics.solarTransmissionTable.value;
         uniforms.scatteringGrid.value.copy(grid);
