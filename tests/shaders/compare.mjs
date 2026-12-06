@@ -1,0 +1,31 @@
+import {readFile,writeFile} from 'node:fs/promises';
+import {calibration,compareTiming,metric} from './timing.mjs';
+const [basePath,headPath,out]=process.argv.slice(2);
+const base=JSON.parse(await readFile(basePath,'utf8')),head=JSON.parse(await readFile(headPath,'utf8'));
+if(base.status!=='pass'||head.status!=='pass'||base.version!==head.version||base.renderer!==head.renderer||base.width!==head.width||base.height!==head.height||!!base.histogramUnsupported!==!!head.histogramUnsupported)throw Error('Incompatible benchmark reports');
+const cases=new Map(base.cases.map(c=>[c.name,c]));
+if(cases.size!==base.cases.length||head.cases.length!==cases.size)throw Error('Benchmark cases changed');
+const all=[...base.cases,...head.cases];
+const valid=key=>metric(all,key)&&calibration(base.cases,key)&&calibration(head.cases,key);
+const key=valid('gpuMs')?'gpuMs':valid('wallMs')?'wallMs':null;
+if(!key)throw Error('Neither GPU query nor completed-work wall timing detected the positive control');
+const results=[];
+for(const h of head.cases){
+  const b=cases.get(h.name);
+  if(!b||h.repetitions!==b.repetitions||JSON.stringify(h.details)!==JSON.stringify(b.details))throw Error('Workload mismatch: '+h.name);
+  cases.delete(h.name);
+  if(h.name.startsWith('control-'))continue;
+  results.push({name:h.name,...compareTiming(b,h,key),baseCalls:b.samples.map(s=>s.calls),headCalls:h.samples.map(s=>s.calls)});
+}
+if(cases.size||!results.length)throw Error('Missing workloads');
+const report={metric:key,renderer:head.renderer,histogramUnsupported:!!head.histogramUnsupported,results};
+await writeFile(out,JSON.stringify(report,null,2));
+console.log('### Shader execution regression');
+console.log('Metric: '+(key==='gpuMs'?'GPU elapsed timer query':'completed-work wall time (includes submission and synchronization)')+'; renderer: '+head.renderer);
+console.log('Positive control: passed on both builds. Nine samples per workload.');
+console.log('| Workload | Base median ms | Candidate median ms | Change | Base P95 | Candidate P95 | Result |');
+console.log('|---|---:|---:|---:|---:|---:|---|');
+for(const r of results)console.log('| '+[r.name,r.base.median.toFixed(3),r.head.median.toFixed(3),((r.ratio-1)*100).toFixed(1)+'%',r.base.p95.toFixed(3),r.head.p95.toFixed(3),r.passed?'PASS':'FAIL'].join(' | ')+' |');
+if(head.histogramUnsupported)console.log('GPU histogram unsupported on this runner; not measured.');
+console.log('Gate: candidate Q25 > base Q75 + max(35%, '+(key==='gpuMs'?'0.15':'0.35')+' ms). Timings on SwiftShader are not physical GPU speed guarantees.');
+if(results.some(r=>!r.passed))process.exitCode=1;
