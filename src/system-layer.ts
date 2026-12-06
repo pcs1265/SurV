@@ -727,7 +727,8 @@ export function createSystemLayer(
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
     },
     prepareCamera,
-    prepareCatalogueShaders(appearances: readonly PlanetAppearance[]) {
+    async prepareCatalogueShaders(appearances: readonly PlanetAppearance[],
+      run: (work: () => Promise<unknown>) => Promise<unknown>) {
       // Keep one real material for every program variant alive for this
       // renderer's lifetime. Disposing the final material would evict its
       // program from Three.js's reference-counted program cache.
@@ -760,24 +761,32 @@ export function createSystemLayer(
         add(gasDeckShader, {});
         add(gasDeckShader, {}, false, true);
       }
-      getBlackHoleSky();
-      return Promise.all([
-        renderer.compileAsync(warmScene, perspectiveCamera),
-        renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene),
-        blackHole!.prepareShaders(perspectiveCamera),
-        blackHoleSky!.prepareShaders(skyCamera),
-        solarBaker.prepareShaders(),
-        horizonBaker.prepareShaders(),
-      ]);
+      // Compile a single variant per step, using the original scene as the
+      // compilation target so its lighting and environment stay unchanged.
+      for (const mesh of warmScene.children) {
+        await run(() => renderer.compileAsync(mesh, perspectiveCamera, warmScene));
+      }
+      await run(() => renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene));
+      await run(() => {
+        getBlackHoleSky();
+        return blackHole!.prepareShaders(perspectiveCamera);
+      });
+      await run(() => blackHoleSky!.prepareShaders(skyCamera));
+      await run(() => solarBaker.prepareShaders());
+      await run(() => horizonBaker.prepareShaders());
     },
-    prepareSharedResources(blackHolePosition?: Vec3) {
-      cloudNoise.bake();
-      auroraIntegral.prepare();
-      if (auroraIntegral.map.value) renderer.initTexture(auroraIntegral.map.value);
-      blackHole?.prepare();
-      if (blackHolePosition) blackHoleSky?.update(skyCamera, blackHolePosition, constrained);
-      // Six faces are prepared now rather than during a close stellar flyby.
-      while (stellarSurfaceMap.bakeNextFace(constrained)) { /* all faces */ }
+    async prepareSharedResources(blackHolePosition: Vec3 | undefined,
+      run: (work: () => void) => Promise<void>) {
+      await run(() => cloudNoise.bake());
+      await run(() => {
+        auroraIntegral.prepare();
+        if (auroraIntegral.map.value) renderer.initTexture(auroraIntegral.map.value);
+      });
+      await run(() => blackHole?.prepare());
+      if (blackHolePosition) await run(() => blackHoleSky?.update(skyCamera, blackHolePosition, constrained));
+      // Preserve all six faces and mipmaps, but yield between each face.
+      let more = true;
+      while (more) await run(() => { more = stellarSurfaceMap.bakeNextFace(constrained); });
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
