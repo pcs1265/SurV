@@ -86,8 +86,8 @@ export interface SpaceScene {
   planets: readonly ScenePlanet[];
   lights?: readonly SceneLight[];
   blackHole?: SceneBlackHole;
-  // Orbit points are relative to the body's center at the requested time.
-  orbits?: readonly { bodyId: string; positionAt: (hours: number) => Vec3; pointsAt: (hours: number) => readonly Vec3[] }[];
+  // Relative orbit = C*(cos(d)-1)+S*sin(d) at the body's current anomaly.
+  orbits?: readonly { bodyId: string; positionAt: (hours: number) => Vec3; basisAt: (hours: number) => readonly [Vec3, Vec3] }[];
 }
 
 export interface SceneBlackHole {

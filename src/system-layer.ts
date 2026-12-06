@@ -1,7 +1,7 @@
 import {
-  BufferGeometry, CubeTexture, DynamicDrawUsage, Float32BufferAttribute, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, LineBasicMaterial, LineLoop, Matrix3, Matrix4, Mesh,
+  CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RGFormat, RepeatWrapping,
-  Scene, ShaderMaterial, Sphere, SphereGeometry, SrcAlphaFactor, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
+  Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
@@ -23,7 +23,7 @@ import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
-import { mapColors } from './ui-colors';
+import { createOrbitBatch } from './orbit-batch';
 
 const detailTextureLimit = 2;
 function sceneTexture(data: Uint8Array, width: number, height: number) {
@@ -396,31 +396,8 @@ export function createSystemLayer(
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const scene = new Scene();
-  const annotationScene = new Scene();
-  const orbitGroup = new Group();
-  orbitGroup.visible = false;
-  annotationScene.add(orbitGroup);
-  const orbitMaterial = new LineBasicMaterial({
-    color: mapColors.orbit, opacity: .78, transparent: true,
-    depthTest: false, depthWrite: false, toneMapped: false,
-    blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
-    blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
-  });
-  const selectedOrbitMaterial = orbitMaterial.clone();
-  selectedOrbitMaterial.color.set(mapColors.selectedOrbit);
-  selectedOrbitMaterial.opacity = .95;
-  const orbits = new Map<string, {
-    line: LineLoop<BufferGeometry, LineBasicMaterial>;
-    positionAt: (hours: number) => Vec3;
-    pointsAt: (hours: number) => readonly Vec3[];
-  }>();
-  let orbitHours = NaN;
-  function clearOrbits() {
-    for (const { line } of orbits.values()) line.geometry.dispose();
-    orbitGroup.clear();
-    orbits.clear();
-    orbitHours = NaN;
-  }
+  const orbitBatch = createOrbitBatch();
+  let annotationHours = 0;
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
   const stellarSurfaceMap = createStellarSurfaceMap(renderer);
@@ -439,6 +416,9 @@ export function createSystemLayer(
   const warmMaterials: ShaderMaterial[] = [];
   const geometry = new SphereGeometry(1, 80, 56);
   const smallGeometry = new SphereGeometry(1, 24, 16);
+  const tinyGeometry = new SphereGeometry(1, 12, 8);
+  const mediumGeometry = new SphereGeometry(1, 40, 28);
+  const largeGeometry = new SphereGeometry(1, 56, 40);
   const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
@@ -600,14 +580,14 @@ export function createSystemLayer(
       for (const body of bodies.values()) body.releaseGraphics(true);
       for (const material of warmMaterials) material.dispose();
       warmMaterials.length = 0;
-      for (const object of warmScene.children) if (object instanceof LineLoop) object.geometry.dispose();
       warmScene.clear();
       for (const { globe } of textures.values()) disposeGlobe(globe);
-      for (const { line } of orbits.values()) line.geometry.dispose();
-      orbitMaterial.dispose();
-      selectedOrbitMaterial.dispose();
+      orbitBatch.releaseGraphics();
       geometry.dispose();
       smallGeometry.dispose();
+      tinyGeometry.dispose();
+      mediumGeometry.dispose();
+      largeGeometry.dispose();
       for (const star of stars) star.releaseGraphics();
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
@@ -631,13 +611,7 @@ export function createSystemLayer(
       lights = world.lights ?? [];
       blackHoleModel = world.blackHole;
       // Retain the precompiled black-hole renderer between destinations.
-      clearOrbits();
-      orbitGroup.visible = false;
-      for (const { bodyId, positionAt, pointsAt } of world.orbits ?? []) {
-        const line = new LineLoop(new BufferGeometry(), orbitMaterial);
-        orbitGroup.add(line);
-        orbits.set(bodyId, { line, positionAt, pointsAt });
-      }
+      orbitBatch.setOrbits(world.orbits ?? []);
       bodyTextures.clear();
       const inUse = new Set<string>();
       for (const planet of world.planets) {
@@ -692,13 +666,7 @@ export function createSystemLayer(
       bodies.get(id)?.group.position.set(...position);
     },
     showOrbits(selectedId: string | undefined, opacity: number) {
-      orbitGroup.visible = opacity > 0;
-      if (!orbitGroup.visible) return;
-      orbitMaterial.opacity = .78 * opacity;
-      selectedOrbitMaterial.opacity = .95 * opacity;
-      for (const [bodyId, { line }] of orbits) {
-        line.material = bodyId === selectedId ? selectedOrbitMaterial : orbitMaterial;
-      }
+      orbitBatch.show(selectedId, opacity);
     },
     project(position: Vec3) {
       projected.set(...position).applyMatrix4(activeCamera.matrixWorldInverse);
@@ -761,22 +729,7 @@ export function createSystemLayer(
       quality = 1, cloudDetail = true,
     ) {
       const camera = prepareCamera(view);
-      if (orbitGroup.visible && orbitHours !== elapsedHours) {
-        for (const { line, positionAt, pointsAt } of orbits.values()) {
-          // Keep the body's vertex at the origin in close-up views.
-          line.position.set(...positionAt(elapsedHours));
-          const points = pointsAt(elapsedHours);
-          let positions = line.geometry.getAttribute('position');
-          if (!positions) {
-            positions = new Float32BufferAttribute(new Float32Array(points.length * 3), 3).setUsage(DynamicDrawUsage);
-            line.geometry.setAttribute('position', positions);
-          }
-          for (let i = 0; i < points.length; i++) positions.setXYZ(i, ...points[i]);
-          positions.needsUpdate = true;
-          line.geometry.computeBoundingSphere();
-        }
-        orbitHours = elapsedHours;
-      }
+      annotationHours = elapsedHours;
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const frameLights = lights.map(light => light.positionAt ? { ...light, position: light.positionAt(elapsedHours) } : light);
       const perspective = view.projection === 'perspective';
@@ -812,7 +765,13 @@ export function createSystemLayer(
           if (visible) {
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
-            body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
+            // Shared mesh tiers for every planet and atmosphere. The new
+            // tiers keep nominal sphere silhouette sagitta below .35px
+            // at their upper radius; the original close-up mesh remains.
+            body.setGeometry(screenRadius < 4 ? tinyGeometry
+              : screenRadius < 24 ? smallGeometry
+              : screenRadius < 64 ? mediumGeometry
+              : screenRadius < 128 ? largeGeometry : geometry);
             body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
           }
         }
@@ -824,10 +783,10 @@ export function createSystemLayer(
       upgradeVisibleTexture(camera);
     },
     drawAnnotations(view: SpaceCamera) {
-      if (!orbitGroup.visible) return;
+      if (!orbitBatch.visible) return;
       // These paths are navigation guides; deliberately overlay the image.
       renderer.setRenderTarget(null);
-      renderer.render(annotationScene, prepareCamera(view));
+      orbitBatch.draw(renderer, prepareCamera(view), annotationHours);
     },
     dispose() {
       sceneRevision++;
@@ -836,9 +795,10 @@ export function createSystemLayer(
       for (const { globe } of textures.values()) disposeGlobe(globe);
       geometry.dispose();
       smallGeometry.dispose();
-      clearOrbits();
-      orbitMaterial.dispose();
-      selectedOrbitMaterial.dispose();
+      tinyGeometry.dispose();
+      mediumGeometry.dispose();
+      largeGeometry.dispose();
+      orbitBatch.dispose();
       for (const star of stars) star.dispose();
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
@@ -847,7 +807,6 @@ export function createSystemLayer(
       horizonBaker.dispose();
       columnTables.dispose();
       for (const material of warmMaterials) material.dispose();
-      for (const object of warmScene.children) if (object instanceof LineLoop) object.geometry.dispose();
       warmScene.clear();
       atmosphereUpdates.dispose();
       disposeBlackHole();

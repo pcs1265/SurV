@@ -3,12 +3,15 @@
 <head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
-import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, Mesh, NearestFilter, OrthographicCamera, Points, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, LineBasicMaterial, LineLoop, Mesh, NearestFilter, OrthographicCamera, PerspectiveCamera, Points, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { createGpuExposureHistogram } from '/src/gpu-exposure-histogram.ts';
 import { meterDominantLuminance, exposureFromHistogram, width, height, bins } from '/src/exposure-model.ts';
 import { createHdrPipeline } from '/src/hdr-pipeline.ts';
 import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
 import { createGalaxyLayer } from '/src/galaxy-layer.ts';
+import { createOrbitBatch, orbitSegmentOffsets } from '/src/orbit-batch.ts';
+import { orbitBasis, orbitPath } from '/src/stellar-system.ts';
+import { mapColors } from '/src/ui-colors.ts';
 import { createSolarTransmissionBaker } from '/src/solar-transmission.ts';
 import { createBlackHoleOrbitTable, blackHoleOrbitLookup } from '/src/black-hole-orbits.ts';
 const result = document.getElementById('result');
@@ -245,6 +248,96 @@ try {
     } finally {renderer.setRenderTarget(null);target.dispose();orbitMaterial.dispose();meshGeometry.dispose();orbit.dispose();}
   }
   if(gl.getError()!==gl.NO_ERROR)throw new Error('solar/orbit WebGL error');
+  // Exercise instanced line rendering and compare the sampled ellipse
+  // with the previous per-body LineLoop implementation.
+  const orbitBatch=createOrbitBatch();
+  const orbitDefs=Array.from({length:5},(_,i)=>({
+    semiMajorAxisAu:.001*(i+1),eccentricity:.12*i,periapsisDegrees:25*i,
+    epochMeanAnomalyDegrees:60*i,inclinationDegrees:7*i,ascendingNodeDegrees:15*i
+  }));
+  const shifts=orbitDefs.map((_,i)=>[1000000+i*10,2000000+i*3,-3000000-i*7]);
+  const orbitHours=7.25;
+  const offsets=orbitSegmentOffsets();
+  let orbitBasisMaxError=0;
+  for(let i=0;i<orbitDefs.length;i++){
+    for(const hours of [-100000,0,orbitHours,100000]){
+      const expected=orbitPath(orbitDefs[i],hours,1),basis=orbitBasis(orbitDefs[i],hours,1);
+      if(offsets.length!==expected.length*6)throw new Error('orbit segmentation mismatch');
+      for(let j=0;j<expected.length;j++){
+        for(let k=0;k<3;k++){
+          const current=offsets[j*6]*basis[0][k]+offsets[j*6+1]*basis[1][k];
+          orbitBasisMaxError=Math.max(orbitBasisMaxError,Math.abs(current-expected[j][k]));
+        }
+      }
+    }
+  }
+  if(orbitBasisMaxError>0.00003)throw new Error('orbit basis error '+orbitBasisMaxError);
+  let basisCalls=0;
+  orbitBatch.setOrbits(orbitDefs.map((orbit,i)=>({
+    bodyId:String(i),positionAt:()=>shifts[i],
+    basisAt:hours=>{basisCalls++;return orbitBasis(orbit,hours,1);}
+  })));
+  orbitBatch.show('0',1);
+  const orbitTarget=new WebGLRenderTarget(128,96,{depthBuffer:false});
+  const orbitCamera=new OrthographicCamera(-180,180,135,-135,.01,1000);
+  orbitCamera.position.set(1000000,2000350,-3000000);
+  orbitCamera.up.set(0,0,1);
+  orbitCamera.lookAt(1000000,2000000,-3000000);
+  orbitCamera.updateMatrixWorld();
+  let batchedCalls=0,orbitPixels=0,orbitMaskMismatch=0;
+  try {
+    renderer.setRenderTarget(orbitTarget);
+    renderer.setClearColor(0,0);renderer.clear();
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    batchedCalls=renderer.info.render.calls;
+    if(batchedCalls!==2||orbitBatch.drawCalls!==2)throw new Error('instanced orbit draw count '+batchedCalls);
+    const image=new Uint8Array(128*96*4);
+    renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,image);
+    orbitPixels=Array.from({length:128*96},(_,i)=>i).filter(i=>image[i*4]+image[i*4+1]+image[i*4+2]>0).length;
+    if(orbitPixels<50)throw new Error('missing instanced orbits');
+    const referenceScene=new Scene();
+    const referenceMaterials=[new LineBasicMaterial({color:mapColors.orbit}),new LineBasicMaterial({color:mapColors.selectedOrbit})];
+    for(let i=0;i<orbitDefs.length;i++){
+      const g=new BufferGeometry();
+      g.setAttribute('position',new Float32BufferAttribute(orbitPath(orbitDefs[i],orbitHours,1).flat(),3));
+      const line=new LineLoop(g,referenceMaterials[i===0?1:0]);
+      line.position.set(...shifts[i]);referenceScene.add(line);
+    }
+    try{
+      renderer.clear();renderer.render(referenceScene,orbitCamera);
+      const reference=new Uint8Array(image.length);
+      renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,reference);
+      const lit=(p,x,y)=>x>=0&&x<128&&y>=0&&y<96&&(p[4*(x+128*y)]+p[4*(x+128*y)+1]+p[4*(x+128*y)+2]>0);
+      let count=0;
+      for(let y=0;y<96;y++)for(let x=0;x<128;x++)for(const [a,b] of [[image,reference],[reference,image]]){
+        if(!lit(a,x,y))continue;count++;
+        let near=false;
+        for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++)near||=lit(b,x+i,y+j);
+        if(!near)orbitMaskMismatch++;
+      }
+      if(!count||orbitMaskMismatch>count*.01)throw new Error('instanced orbit mask differs from legacy lines');
+    }finally{
+      for(const line of referenceScene.children)line.geometry.dispose();
+      for(const m of referenceMaterials)m.dispose();
+    }
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(basisCalls!==5)throw new Error('static orbit basis recomputed');
+    orbitBatch.show(undefined,1);
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(renderer.info.render.calls!==1||basisCalls!==5)throw new Error('orbit selection did not batch');
+    orbitBatch.releaseGraphics();
+    orbitBatch.show('0',1);orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(renderer.info.render.calls!==2)throw new Error('orbit context resource recreation failed');
+    // Perspective and off-axis camera projection use the same view-space
+    // instance path. Large world translations must not erase local detail.
+    const perspective=new PerspectiveCamera(48,128/96,.01,1000);
+    perspective.position.copy(orbitCamera.position);
+    perspective.quaternion.copy(orbitCamera.quaternion);
+    perspective.setViewOffset(128,96,12,-7,128,96);perspective.updateMatrixWorld();
+    orbitBatch.draw(renderer,perspective,orbitHours);
+    if(renderer.info.render.calls!==2)throw new Error('perspective orbit submission');
+    if(gl.getError()!==gl.NO_ERROR)throw new Error('instanced orbit WebGL error');
+  }finally{renderer.setRenderTarget(null);orbitTarget.dispose();orbitBatch.dispose();}
   const start = performance.now();
   function captureExposure(time, brightness) {
     hdr.configure(settings, time);
@@ -306,7 +399,7 @@ try {
   const restored=readDisplay();
   if(!restored.every((v,i)=>v===withBloom[i]&&v===cached[i]))throw new Error('bloom cache/recreation image mismatch');
   if(gl.getError()!==gl.NO_ERROR)throw new Error('shared target WebGL error');
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, orbitMaskMismatch, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
