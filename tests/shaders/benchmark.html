@@ -125,12 +125,39 @@ try{
   // production stellar spectrum, radius and photosphere are retained.
   const lighting={...light,irradiance:100*100+40*40+100*100,radius:1};
   const view={projection:'perspective',position:[0,0,3.4],target:[0,0,0],near:.01,far:1000,verticalFov:48};
+  // The weather atlas arrives from a worker. Check the actual live
+  // material at submission time rather than benchmarking a race between
+  // the worker and the first timed draw. No production test hook needed.
+  let weatherReady=false;
+  const renderOriginal=renderer.render.bind(renderer);
+  const inspectRender=(scene,camera)=>{
+    scene.traverseVisible(object=>{
+      const u=object.material?.uniforms;
+      if(u?.weatherReady?.value && u.weatherMap?.value) weatherReady=true;
+    });
+    return renderOriginal(scene,camera);
+  };
   for(const [i,planet] of planets.entries()){
     const appearance=appearances[i];
     await system.setScene({planets:[{id:planet.id,position:[0,0,0],radius:1,appearance}],lights:[lighting]});
+    const hasLayers=Boolean(appearance.atmosphere?.layers?.length);
+    if(hasLayers){
+      renderer.render=inspectRender;
+      const deadline=performance.now()+60000;
+      do {
+        weatherReady=false;
+        system.draw(view,0,[0,0,0],clear,1,true,false);
+        gl.finish();
+        if(!weatherReady)await pause(50);
+      }while(!weatherReady&&performance.now()<deadline);
+      if(!weatherReady)throw Error('Weather atlas did not arrive: '+planet.id);
+    }
+    // Restore normal rendering before measurement. Both revisions now
+    // have the same initialized dynamic media at simulation time zero.
+    renderer.render=renderOriginal;
     for(const detail of [1,.4]){
       await measure('planet-'+planet.id+'-'+detail,4,()=>system.draw(view,0,[0,0,0],clear,detail,true,false),
-        {quality:detail,cloudDetail:true,appearance:planet.id});
+        {quality:detail,cloudDetail:true,appearance:planet.id,weatherReady:hasLayers});
     }
   }
   const stellarLight=createStellarLight(star,[0,0,0]);
