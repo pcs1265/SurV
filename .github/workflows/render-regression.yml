@@ -18,3 +18,22 @@ jobs:
       - run: npm ci
       - run: npm run test:render
       - run: npm run build
+      - name: WebGL2 shader smoke (SwiftShader)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run dev -- --port 4173 --strictPort > /tmp/surv-vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4173/scripts/webgl-smoke.html > /dev/null; then break; fi
+            sleep 1
+          done
+          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          timeout 180s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
+            --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+            --virtual-time-budget=60000 --dump-dom http://127.0.0.1:4173/scripts/webgl-smoke.html \
+            > /tmp/surv-webgl.html
+          cat /tmp/surv-webgl.html
+          grep -F '<pre id="result">PASS:' /tmp/surv-webgl.html
+

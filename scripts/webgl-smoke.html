@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
+<body><pre id="result">PENDING</pre>
+<script type="module">
+import { WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createGalaxyLayer } from '/src/galaxy-layer.ts';
+const result = document.getElementById('result');
+window.addEventListener('error', event => { result.textContent = 'FAIL: ' + event.message; });
+let renderer, layer, output;
+try {
+  renderer = new WebGLRenderer({ antialias: false });
+  renderer.setSize(33, 25);
+  renderer.debug.checkShaderErrors = true;
+  renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
+    throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vertex), gl.getShaderInfoLog(fragment)].join('\n'));
+  };
+  const gl = renderer.getContext();
+  layer = createGalaxyLayer(renderer, { value: 0.2 }, { value: 1 }, { value: 1 });
+  output = new WebGLRenderTarget(33, 25, { depthBuffer: false });
+  renderer.setRenderTarget(output);
+  const frame = { width: 33, height: 25, position: [0, 110000, 0], forward: [0, -1, 0],
+    up: [0, 0, -1], verticalFov: 48 };
+  function capture(budget) {
+    layer.draw(frame, 1, true, budget);
+    const pixels = new Uint8Array(33 * 25 * 4);
+    renderer.readRenderTargetPixels(output, 0, 0, 33, 25, pixels);
+    const error = gl.getError();
+    if (error !== gl.NO_ERROR) throw new Error('WebGL error: ' + error);
+    return pixels;
+  }
+  const baseline = capture(110001);
+  if (layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('baseline quality mismatch');
+  const checker = capture(110000);
+  if (!layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('checkerboard not selected');
+  let peak = 0, error = 0, lit = 0;
+  for (let i = 0; i < baseline.length; i++) {
+    if (i % 4 === 3) continue;
+    peak = Math.max(peak, baseline[i]);
+    error = Math.max(error, Math.abs(baseline[i] - checker[i]));
+    if (baseline[i] > 0) lit++;
+  }
+  if (lit === 0 || peak < 2) throw new Error('no visible radiance');
+  // This smoke check catches broken sampling/binding, not fine image error.
+  if (error > Math.max(8, peak * 0.15)) throw new Error('large checkerboard difference: ' + error);
+  capture(1100000);
+  if (layer.volumeCheckerboard || layer.volumeSampleCount !== 96) throw new Error('high quality not restored');
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, renderer: gl.getParameter(gl.RENDERER) });
+} catch (error) {
+  result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
+} finally {
+  renderer?.setRenderTarget(null);
+  layer?.dispose();
+  output?.dispose();
+  renderer?.dispose();
+}
+</script></body></html>

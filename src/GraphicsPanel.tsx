@@ -136,7 +136,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['해상도 비율', appliedScale],
     ...(snapshot?.galaxyVolumeSize ? [
       ['은하 볼륨 / 광선 샘플', `${snapshot.galaxyVolumeSize[0]} × ${snapshot.galaxyVolumeSize[1]}px / ${snapshot.galaxyVolumeSamples ?? '—'}회`],
-      ['은하 볼륨 재투영', snapshot.galaxyVolumeReprojection ? '시도 · 픽셀별 검증' : '직접 적분'],
+      ['은하 볼륨 재구성', snapshot.galaxyVolumeCheckerboard ? '체커보드 · 경계 직접 적분' : snapshot.galaxyVolumeReprojection ? '재투영 · 픽셀별 검증' : '직접 적분'],
     ] : []),
     ['광선 품질 / MSAA', snapshot
       ? `${snapshot.atmosphereDetail === undefined ? '—' : Math.round(snapshot.atmosphereDetail * 100) + '%'} / ${snapshot.samples ? snapshot.samples + '×' : '끔'}` : '—'],
