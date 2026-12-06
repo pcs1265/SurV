@@ -68,7 +68,7 @@ export const planetViewRay = /* glsl */ `
     uniform float bodyRadius;
   #endif
   uniform bool perspective;
-  #if PLANET_PROXY == 1
+  #ifdef PLANET_PROXY
     uniform mat4 planetProjection;
     uniform mat4 planetInverseProjection;
     uniform vec2 planetViewportSize;
@@ -81,7 +81,7 @@ export const planetViewRay = /* glsl */ `
   };
 
   ViewRay viewRay() {
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Derive the exact pixel ray instead of interpolating a varying across
       // rasterizer-snapped quad vertices. This also handles off-axis views.
       vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
@@ -98,7 +98,7 @@ export const planetViewRay = /* glsl */ `
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
-  #if PLANET_PROXY == 1
+  #ifdef PLANET_PROXY
     vec3 sphereFront(ViewRay ray, float radius) {
       return ray.closestPoint + sqrt(max(0.0, radius * radius - ray.radialSquared)) * ray.towardCamera;
     }
@@ -575,7 +575,7 @@ export const surfaceShader = /* glsl */ `
 
   void main() {
     ViewRay ray = viewRay();
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       vec3 point = sphereFront(ray, 1.0);
       vec3 direction = normalize(viewToBody * point);
     #else
@@ -588,7 +588,7 @@ export const surfaceShader = /* glsl */ `
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Derivatives above are evaluated before silhouette discard.
       if (ray.radialSquared >= 1.0) discard;
       writePlanetDepth(point);
@@ -701,7 +701,7 @@ export const gasDeckShader = /* glsl */ `
   void main() {
     ViewRay ray = viewRay();
     if (ray.radialSquared >= opaqueDeckRadius() * opaqueDeckRadius()) discard;
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Match the unit-sphere depth convention of the original gas deck.
       writePlanetDepth(sphereFront(ray, 1.0));
     #endif
@@ -716,7 +716,7 @@ export const atmosphereShader = /* glsl */ `
     ViewRay ray = viewRay();
     float radial = sqrt(ray.radialSquared);
     float edge = max(fwidth(radial), 0.0001);
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       if (radial >= atmosphereRadius) discard;
       writePlanetDepth(sphereFront(ray, atmosphereRadius));
     #endif
