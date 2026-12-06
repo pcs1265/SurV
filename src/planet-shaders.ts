@@ -302,6 +302,8 @@ const optics = /* glsl */ `
     vec3 bodyClosest;
     vec3 bodySlope;
     vec4 columnRay;
+    bool hasMolecularScattering;
+    bool hasAerosolScattering;
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       vec3 magneticClosest;
       vec3 magneticSlope;
@@ -319,6 +321,8 @@ const optics = /* glsl */ `
     phase.bodyClosest = viewToBody * ray.closestPoint;
     phase.bodySlope = viewToBody * ray.towardCamera;
     phase.columnRay = viewColumnRay(ray.radialSquared);
+    phase.hasMolecularScattering = any(greaterThan(molecularCoefficient, vec3(0.0)));
+    phase.hasAerosolScattering = any(greaterThan(aerosolScattering, vec3(0.0)));
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       phase.magneticClosest = viewToMagnetic * ray.closestPoint;
       phase.magneticSlope = viewToMagnetic * ray.towardCamera;
@@ -420,7 +424,10 @@ const optics = /* glsl */ `
       previous = next;
       vec3 segment = integrated.rgb * scaleHeights;
       vec3 gasExtinction = extinction(segment);
-      float deckDepth = integrated.a;
+      // The radial table contains no deck column for solid worlds.
+      // Make that physical zero visible to the shader compiler so all
+      // deck illumination and terrain sampling disappear from these programs.
+      float deckDepth = gasGiant ? integrated.a : 0.0;
       float cloudDepth = 0.0;
       vec3 cloudLight[MAX_SOLAR_LIGHTS];
       for (int source = 0; source < MAX_SOLAR_LIGHTS; source++) cloudLight[source] = vec3(0.0);
@@ -489,8 +496,8 @@ const optics = /* glsl */ `
       // independent sources, and all absorption is retained.
       bool needsDeckLight = deckDepth > 0.0002;
       bool needsCloudLight = cloudDepth > 0.0001;
-      bool needsGasLight = (segment.x > 0.0 && any(greaterThan(molecularCoefficient, vec3(0.0))))
-        || (segment.y > 0.0 && any(greaterThan(aerosolScattering, vec3(0.0))));
+      bool needsGasLight = (segment.x > 0.0 && phase.hasMolecularScattering)
+        || (segment.y > 0.0 && phase.hasAerosolScattering);
       float solarRow = 0.0;
       bool solarRowReady = false;
       for (int source = 0; source < solarCount; source++) {
