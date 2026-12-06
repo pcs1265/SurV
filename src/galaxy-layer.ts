@@ -7,6 +7,7 @@ import {
 import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
+import { galaxySupport } from './galaxy-support';
 import { broadNoiseLattice, broadNoiseMin, broadNoiseSize } from './galaxy-noise-lut';
 import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent, bulgeDensityLut, bulgeLutSize, bulgeLutExtent } from './galaxy-density-lut';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
@@ -546,7 +547,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         #if PACKED_SKY == 1
           return encodeStarColor(radiance);
         #else
-          return vec4(radiance, 0.0);
+          // Private volume alpha marks nonempty samples, not stellar
+          // coverage. The sky composite always writes zero HDR alpha.
+          return vec4(radiance, any(greaterThan(radiance, vec3(0.0))) ? 1.0 : 0.0);
         #endif
       }
 
@@ -631,9 +634,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const checkerTarget = createVolumeTarget();
   let usedCheckerboard = false;
   let historyFresh = false;
+  const supportUpscale = { value: false };
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama },
+    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama,
+      origin, projectionToView, viewToGalaxy, inverseArmSpan: medium.inverseArmSpan, supportUpscale },
     depthTest: false,
     depthWrite: false,
     vertexShader: volumeMaterial.vertexShader,
@@ -642,15 +647,36 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform float radianceScale;
       uniform float skyGain;
       uniform bool panorama;
+      uniform bool supportUpscale;
+      uniform vec3 origin;
+      uniform mat4 projectionToView;
+      uniform mat3 viewToGalaxy;
+      uniform float inverseArmSpan;
       varying vec2 screenPoint;
+      ${galaxySupport}
       #if PACKED_SKY == 1
         ${encodeStarRadiance}
         ${samplePackedRadiance}
       #endif
+
+      // Linear interpolation can leak light beyond the model's silhouette.
+      // Only mixed occupied/empty neighbourhoods need the exact support
+      // test. Interior radiance and the hardware bilinear fast path stay
+      // unchanged. Do not invent a single surface depth for a volume.
+      vec3 preserveSupport(vec3 radiance, float coverage) {
+        if (!supportUpscale || coverage <= 0.0 || coverage >= 1.0) return radiance;
+        vec3 ray = viewToGalaxy * normalize((projectionToView * vec4(screenPoint, 0.0, 1.0)).xyz);
+        vec2 span = galaxyInterval(origin, ray, 850000.0);
+        if (span.y <= span.x || missesRadialSupport(origin, ray, span, 0.5 / inverseArmSpan)) return vec3(0.0);
+        return radiance;
+      }
+
       void main() {
         vec2 uv = 0.5 + 0.5 * screenPoint;
         #if PACKED_SKY == 1
-          vec3 radiance = samplePackedSky(source, uv, panorama);
+          float coverage;
+          vec3 radiance = samplePackedSky(source, uv, panorama, coverage);
+          radiance = preserveSupport(radiance, coverage);
           if (panorama) {
             gl_FragColor = encodeStarColor(radiance);
           } else {
@@ -671,7 +697,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           }
         #else
           float scale = panorama ? 1.0 : radianceScale * skyGain;
-          gl_FragColor = vec4(texture2D(source, uv).rgb * scale, 0.0);
+          vec4 sampled = texture2D(source, uv);
+          gl_FragColor = vec4(preserveSupport(sampled.rgb, sampled.a) * scale, 0.0);
         #endif
       }
     `,
@@ -692,6 +719,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     volumeSamples.value = pixelBudget < (overview ? 1_100_000 : 220000) ? 64 : 96;
     const targetWidth = Math.max(1, Math.round(width * scale));
     const targetHeight = Math.max(1, Math.round(height * scale));
+    supportUpscale.value = !panorama.value && (targetWidth < width || targetHeight < height);
     // Reserve the additional pass for the lowest overview budget. No
     // checkerboard at high quality, in local skies, or in panoramas.
     const checker = overview && pixelBudget <= 110000 && targetWidth >= 4 && targetHeight >= 4;
@@ -762,6 +790,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get volumeReprojection() { return reuseVolumeHistory.value; },
     get volumeTranslatedReprojection() { return reuseVolumeHistory.value && historyTranslated.value; },
     get volumeCheckerboard() { return usedCheckerboard; },
+    get volumeSupportUpscale() { return supportUpscale.value; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
