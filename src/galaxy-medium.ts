@@ -3,6 +3,11 @@ export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
   uniform vec3 formationSpan;
   uniform sampler2D spiralArms;
+  uniform highp sampler2D radialDensity;
+  uniform vec2 radialLutUv;
+  uniform highp sampler2D barLaneDensity;
+  uniform vec2 barLaneExtent;
+  uniform vec2 barLaneUvScale;
   uniform float inverseArmSpan;
   uniform float armTexelsPerLightYear;
 
@@ -150,7 +155,6 @@ export const galacticMedium = /* glsl */ `
     // The dust/young/ionized fields are exactly zero beyond the edge.
     // Do not omit the old stellar disk or bulge, which extend farther.
     if (dustOnly && radius >= 69000.0) return result;
-    float flare = 1.0 + 0.60 * smoothstep(30000.0, 65000.0, radius);
     float warp = 850.0 * smoothstep(31000.0, 66000.0, radius)
       * point.z / max(1.0, radius);
     float altitude = point.y - warp;
@@ -170,7 +174,10 @@ export const galacticMedium = /* glsl */ `
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
     vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
       dot(point.xz, vec2(-0.9755, 0.22)));
-    float inverseFlare = 1.0 / flare;
+    // RGBA = old disk, young disk, diffuse dust, reciprocal disk flare.
+    // The table has endpoint samples and is independent of camera/filter.
+    vec4 radial = textureLod(radialDensity, vec2(radius * radialLutUv.x + radialLutUv.y, 0.5), 0.0);
+    float inverseFlare = radial.a;
     float normalizedAltitude = altitude * inverseFlare;
     float normalizedHalfSpan = halfSpan * inverseFlare;
     if (!dustOnly) {
@@ -178,7 +185,7 @@ export const galacticMedium = /* glsl */ `
       // 0.9 kpc) are illustrative Milky Way-like values, not fitted data.
       float thin = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 920.0);
       float thick = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 2900.0);
-      result.oldDisk = exp(-radius / 23800.0) * arms.a
+      result.oldDisk = radial.r * arms.a
         * (5.4 * thin + 0.48 * thick) * inverseFlare;
       // Triaxial bar connects the inner ends of the existing main arms.
       vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
@@ -189,7 +196,7 @@ export const galacticMedium = /* glsl */ `
     }
 
     if (noDustOrYoung) return result;
-    float radialYoung = exp(-radius / 36000.0);
+    float radialYoung = radial.g;
     float edge = 1.0 - smoothstep(61000.0, 69000.0, radius);
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
@@ -214,14 +221,18 @@ export const galacticMedium = /* glsl */ `
 
     // Dense molecular filaments must have enough optical depth to appear
     // in absorption even in a face-on view. Low-density gas stays optically thin.
-    float laneOffset = (barPlane.y - 900.0 * tanh(barPlane.x / 2300.0)) / 440.0;
-    float laneLength = barPlane.x / 9300.0;
-    float barLane = exp(-laneOffset * laneOffset - laneLength * laneLength * laneLength * laneLength);
+    float barLane = 0.0;
+    // Outside this rectangle the original lane is below 7e-16 of
+    // peak density (either the radial quartic or transverse Gaussian).
+    if (all(lessThanEqual(abs(barPlane), barLaneExtent))) {
+      vec2 uvLane = 0.5 + barPlane / barLaneExtent * barLaneUvScale;
+      barLane = textureLod(barLaneDensity, uvLane, 0.0).r;
+    }
     float laneColumn = arms.g * (38.0 + 92.0 * arms.g) * molecular;
     // A continuous, thin diffuse dust disk attenuates long in-plane paths.
     // A vertical crossing is only a few hundred light years; a midplane
     // sightline can cross tens of thousands. No observer-dependent sky gain.
-    float diffuseDust = 7.0 * exp(-radius / 28500.0) * (0.65 + .70 * broad);
+    float diffuseDust = radial.b * (0.65 + .70 * broad);
     result.dust = edge * (radialYoung * (laneColumn + 15.0 * barLane + 1.7 * tracer)
       + diffuseDust) * verticalDensity(normalizedAltitude + 85.0 * (cloud - 0.5) * inverseFlare,
         normalizedHalfSpan, 1.0 / 310.0) * inverseFlare;
@@ -297,6 +308,80 @@ export const galacticMedium = /* glsl */ `
     return distance;
   }
 
+  // Conservative support interval for the ORIGINAL quadrature grid.
+  // The convex radial support and dust slab are intersected analytically;
+  // cells touching the interval are retained, even if their midpoint is
+  // outside. Never resample the clipped interval or change the thin-disk
+  // cell widths. Guards cover highp rounding at the support boundaries.
+  vec2 radialContributingInterval(vec3 observer, vec3 ray, vec2 span, float radius) {
+    vec2 supportSpan = span;
+    float coordinateScale = max(max(abs(observer.x), abs(observer.y)), abs(observer.z))
+      + max(abs(span.x), abs(span.y)) * max(max(abs(ray.x), abs(ray.y)), abs(ray.z));
+    float guard = 8.0 + 0.0001 * coordinateScale;
+    float outer = radius + guard;
+    vec2 p0 = observer.xz + ray.xz * span.x;
+    vec2 p1 = observer.xz + ray.xz * span.y;
+    // If both endpoints are inside, the full segment is inside.
+    if (max(dot(p0,p0), dot(p1,p1)) > outer * outer) {
+      float a = dot(ray.xz, ray.xz);
+      // Nearly parallel radial directions are not clipped; this avoids
+      // cancellation in the intersection roots for almost-vertical rays.
+      if (a >= 0.0001) {
+        float closest = -dot(observer.xz, ray.xz) / a;
+        vec2 offset = observer.xz + ray.xz * closest;
+        float extent = outer * outer - dot(offset, offset);
+        if (extent < 0.0) return vec2(span.y, span.x);
+        float delta = sqrt(extent / a);
+        float distanceGuard = guard * (1.0 + inversesqrt(a));
+        supportSpan = vec2(max(supportSpan.x, closest - delta - distanceGuard),
+          min(supportSpan.y, closest + delta + distanceGuard));
+      }
+    }
+    return supportSpan;
+  }
+
+  vec2 dustHeightInterval(vec3 observer, vec3 ray, vec2 span) {
+    if (abs(ray.y) < 0.0001) return span;
+    // The existing dust cell test rejects abs(altitude)-halfSpan>10500.
+    // The maximum disk warp is 850 ly. Intersect the radial and vertical
+    // CELL ranges, not the continuous intervals: a wide cell can touch
+    // both supports even when those two intervals do not overlap.
+    float guard = 8.0 + 0.0001 * (abs(observer.y)
+      + max(abs(span.x), abs(span.y)) * abs(ray.y));
+    float height = 11350.0 + guard;
+    vec2 crossing = (vec2(-height, height) - observer.y) / ray.y;
+    float distanceGuard = guard * (1.0 + 1.0 / abs(ray.y));
+    return vec2(max(span.x, min(crossing.x,crossing.y) - distanceGuard),
+      min(span.y, max(crossing.x,crossing.y) + distanceGuard));
+  }
+
+  // Binary search the monotone grid only when an interval was clipped.
+  // 96 nodes need at most seven comparisons. Retain one neighbouring
+  // cell on each side as an extra guard against floating-point error.
+  int lowerSampleNode(float observerHeight, vec2 span, GalaxyRaySampling sampling,
+    int count, float inverseCount, float distance) {
+    int low = 0, high = count;
+    for (int j = 0; j < 7; j++) {
+      if (high - low <= 1) break;
+      int middle = (low + high) / 2;
+      float node = sampleDistance(observerHeight, span, sampling, float(middle) * inverseCount);
+      if (node <= distance) low = middle;
+      else high = middle;
+    }
+    return low;
+  }
+
+  ivec2 contributingCells(float observerHeight, vec2 span, GalaxyRaySampling sampling,
+    int count, float inverseCount, vec2 supportSpan) {
+    if (supportSpan.y < supportSpan.x) return ivec2(0);
+    int first = 0, last = count;
+    if (supportSpan.x > span.x) first = max(0,
+      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, supportSpan.x) - 1);
+    if (supportSpan.y < span.y) last = min(count,
+      lowerSampleNode(observerHeight, span, sampling, count, inverseCount, supportSpan.y) + 2);
+    return ivec2(first, last);
+  }
+
   float dustColumnToStar(vec3 observer, vec3 ray, float distance) {
     const int steps = 32;
     vec2 span = galaxyInterval(observer, ray, distance);
@@ -304,11 +389,18 @@ export const galacticMedium = /* glsl */ `
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 69000.0)
       && !missesDustHeight(observer, ray, span)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
+      const float inverseCount = 1.0 / float(steps);
+      vec2 supportSpan = radialContributingInterval(observer, ray, span, 69000.0);
+      ivec2 radialCells = contributingCells(observer.y, span, sampling, steps, inverseCount, supportSpan);
+      ivec2 heightCells = contributingCells(observer.y, span, sampling, steps, inverseCount, dustHeightInterval(observer, ray, span));
+      ivec2 cells = ivec2(max(radialCells.x,heightCells.x), min(radialCells.y,heightCells.y));
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
-      float start = span.x;
-      for (int i = 0; i < steps; i++) {
-        float end = sampleDistance(observer.y, span, sampling, float(i + 1) / float(steps));
+      float start = sampleDistance(observer.y, span, sampling, float(cells.x) * inverseCount);
+      for (int j = 0; j < steps; j++) {
+        int i = cells.x + j;
+        if (i >= cells.y) break;
+        float end = sampleDistance(observer.y, span, sampling, float(i + 1) * inverseCount);
         float segment = end - start;
         float midpoint = 0.5 * (start + end);
         start = end;
@@ -352,11 +444,14 @@ export const galacticMedium = /* glsl */ `
     vec3 transmission = vec3(1.0);
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
+      vec2 supportSpan = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
+      ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, supportSpan);
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
-      float start = span.x;
-      for (int i = 0; i < steps; i++) {
-        if (i >= count) break;
+      float start = sampleDistance(observer.y, span, sampling, float(cells.x) * inverseCount);
+      for (int j = 0; j < steps; j++) {
+        int i = cells.x + j;
+        if (i >= cells.y) break;
         float fraction = i + 1 == count ? 1.0 : float(i + 1) * inverseCount;
         float end = sampleDistance(observer.y, span, sampling, fraction);
         float stepLength = end - start;
