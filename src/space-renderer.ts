@@ -8,6 +8,7 @@ import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import { systems, type StarSystem } from './galaxy';
 import { clamp, planetAppearance } from './planets';
 import { createStartupAssets, type StartupProgress } from './startup-assets';
+import { createStartupStep, nextStartupPaint, waitForStartupGpu } from './startup-scheduler';
 import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
@@ -307,41 +308,44 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     });
   }
 
-  function nextPaint() {
-    return new Promise<void>(resolve => setTimeout(resolve, 0));
-  }
-
   function prepareStartup() {
     const revision = contextRevision;
     startupReady = sharedShadersReady = systemShadersReady = false;
     showingAssetProgress = false;
+    const isCurrent = () => !disposed && revision === contextRevision && !contextLost && !gl.isContextLost();
+    const step = createStartupStep(nextStartupPaint, isCurrent);
+    // Set the HDR capture target only while each compilation is submitted.
+    // Never keep a temporary renderer state across a browser paint.
+    const captureStep = (work: () => Promise<unknown>) => step(() => hdr.prepareCaptureShaders(work));
+    const gpuStep = (work: () => void) => step(async () => {
+      work();
+      await waitForStartupGpu(gl, isCurrent);
+    });
     events.onStartup({ label: '공통 셰이더 사전 컴파일' });
     void (async () => {
-      // Let the startup UI paint before issuing expensive driver calls.
-      await nextPaint();
-      if (disposed || revision !== contextRevision) return;
-      await Promise.all([hdr.prepareShaders(), hdr.prepareCaptureShaders(galaxyLayer.prepareShaders),
-        hdr.prepareCaptureShaders(() => systemLayer.prepareCatalogueShaders(appearances))]);
-      if (disposed || revision !== contextRevision) return;
+      await step(() => hdr.prepareShaders());
+      await galaxyLayer.prepareShaders(captureStep);
+      await systemLayer.prepareCatalogueShaders(appearances, captureStep);
+      if (!isCurrent()) return;
       events.onStartup({ label: '공통 GPU 리소스 생성' });
-      await nextPaint();
-      if (disposed || revision !== contextRevision) return;
-      resizeViewport();
-      resizeBuffer();
-      galaxyLayer.prepareResources();
-      systemLayer.prepareSharedResources(systems.find(system => system.blackHole)?.position);
+      await step(() => { resizeViewport(); resizeBuffer(); });
+      await gpuStep(() => galaxyLayer.prepareResources());
+      await systemLayer.prepareSharedResources(systems.find(system => system.blackHole)?.position, gpuStep);
+      if (!isCurrent()) return;
       showingAssetProgress = true;
       events.onStartup(assetProgress);
       await assetsReady;
       showingAssetProgress = false;
-      if (disposed || revision !== contextRevision) return;
+      if (!isCurrent()) return;
       if (shaderFailed) throw new Error('A WebGL shader failed during startup');
-      startupReady = sharedShadersReady = true;
       events.onStartup({ label: '첫 화면 준비', ready: true });
-      prepareSystem();
-      invalidate();
+      await step(() => {
+        startupReady = sharedShadersReady = true;
+        prepareSystem();
+        invalidate();
+      });
     })().catch(error => {
-      if (!disposed && revision === contextRevision) reportRenderError(error);
+      if (isCurrent()) reportRenderError(error);
     });
   }
 

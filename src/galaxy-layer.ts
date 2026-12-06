@@ -831,18 +831,21 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   return {
     lensedStars,
     prepareResources: bakeReferenceTransmission,
-    prepareShaders() {
-      const volumePrograms = volumeMaterials.map(material => {
-        volume.material = material;
-        return renderer.compileAsync(volumeScene, camera);
-      });
-      volume.material = volumeMaterial;
-      return Promise.all([
-        ...volumePrograms, renderer.compileAsync(scene, camera),
-        renderer.compileAsync(referenceScene, referenceCamera),
-        renderer.compileAsync(catalogScene, referenceCamera),
-        ...(observerCache.length ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
-      ]);
+    async prepareShaders(run: (work: () => Promise<unknown>) => Promise<unknown>) {
+      for (const material of volumeMaterials) {
+        await run(() => {
+          volume.material = material;
+          try {
+            return renderer.compileAsync(volumeScene, camera);
+          } finally {
+            volume.material = volumeMaterial;
+          }
+        });
+      }
+      await run(() => renderer.compileAsync(scene, camera));
+      await run(() => renderer.compileAsync(referenceScene, referenceCamera));
+      await run(() => renderer.compileAsync(catalogScene, referenceCamera));
+      if (observerCache.length) await run(() => renderer.compileAsync(observerScene, referenceCamera));
     },
     get volumeTargetBytes() { return (volumeTarget.width * volumeTarget.height
       + (scratchAllocated ? spareVolumeTarget.width * spareVolumeTarget.height : 0)) * (halfFloat ? 8 : 4); },

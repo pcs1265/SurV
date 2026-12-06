@@ -729,10 +729,29 @@ h1, h2, h3, p { margin: 0; }
   margin: 0; min-height: 1.5em; color: var(--color-secondary-strong); font-size: .78rem;
   font-variant-numeric: tabular-nums;
 }
-.startup-console progress { display: block; width: 100%; height: 5px; accent-color: var(--accent); }
+.startup-progress {
+  position: relative; height: 5px; width: 100%; overflow: hidden;
+  border-radius: 3px; background: var(--control-hover);
+}
+.startup-progress-fill {
+  position: absolute; inset: 0; display: block; border-radius: inherit;
+  background: var(--accent); transform-origin: left center;
+  will-change: transform;
+}
+.startup-progress[data-measured="true"] .startup-progress-fill {
+  transition: transform 180ms linear;
+}
+.startup-progress[data-measured="false"] .startup-progress-fill {
+  width: 35%; animation: startup-progress-sweep 1.25s ease-in-out infinite;
+}
+@keyframes startup-progress-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(286%); }
+}
 
 /* Keep the boot overlay over the already rendered scene until the reveal ends. */
 .startup-screen[data-exiting="true"] {
+  will-change: opacity;
   animation: startup-reveal 640ms cubic-bezier(.32, 0, .2, 1) both;
 }
 .startup-screen[data-exiting="true"] .startup-content {
@@ -757,7 +776,8 @@ h1, h2, h3, p { margin: 0; }
   .startup-console { gap: 8px; padding-top: 9px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .startup-console progress:indeterminate { appearance: none; background: var(--control-hover); border: 0; border-radius: 3px; }
-  .startup-console progress:indeterminate::-webkit-progress-bar { background: var(--control-hover); }
-  .startup-console progress:indeterminate::-moz-progress-bar { background: var(--secondary); }
+  .startup-progress[data-measured="true"] .startup-progress-fill { transition: none; }
+  .startup-progress[data-measured="false"] .startup-progress-fill {
+    animation: none; transform: translateX(93%); background: var(--secondary);
+  }
 }

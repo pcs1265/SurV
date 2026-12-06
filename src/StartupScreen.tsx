@@ -38,8 +38,14 @@ export function StartupScreen({ progress, exiting, onExited }: {
             {stages.map((stage, index) => <i key={stage} className={exiting || index + 1 < step ? 'is-done' : index + 1 === step ? 'is-current' : undefined} />)}
           </div>
           <p className="startup-label" role="status">{exiting ? '탐사 준비 완료' : progress.label}</p>
-          <progress aria-label={exiting ? '탐사 준비 완료' : measured ? '행성 리소스 준비 진행률' : progress.label}
-            max={exiting ? 1 : measured ? total : undefined} value={exiting ? 1 : measured ? completed : undefined} />
+          <div className="startup-progress" role="progressbar"
+            aria-label={exiting ? '탐사 준비 완료' : measured ? '행성 리소스 준비 진행률' : progress.label}
+            aria-valuemin={0} aria-valuemax={exiting ? 1 : measured ? total : undefined}
+            aria-valuenow={exiting ? 1 : measured ? completed : undefined}
+            data-measured={exiting || measured}>
+            <span aria-hidden="true" className="startup-progress-fill"
+              style={exiting || measured ? { transform: `scaleX(${exiting ? 1 : completed / total})` } : undefined} />
+          </div>
           <p className="startup-hint">{exiting ? '탐사를 시작합니다.' : measured
             ? `${number.format(completed)} / ${number.format(total)} · ${percent}%`
             : progress.ready ? '탐사 화면을 표시하는 중입니다.' : '탐사를 위한 시스템을 준비하고 있습니다.'}</p>
