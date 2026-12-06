@@ -1,6 +1,6 @@
 import type { PlanetAppearance } from './space-scene';
 import type { createGlobeTexture } from './terrain';
-import type { StartupRequest, StartupResponse } from './startup-assets-worker';
+import type { InitialDetail, StartupRequest, StartupResponse } from './startup-assets-worker';
 
 export type StartupProgress = { label: string; completed?: number; total?: number; ready?: boolean };
 export const surfaceAssetKey = (appearance: PlanetAppearance) =>
@@ -8,6 +8,7 @@ export const surfaceAssetKey = (appearance: PlanetAppearance) =>
 
 export function createStartupAssets() {
   const surfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();
+  const detailedSurfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();
   const columns = new Map<string, Uint16Array>();
   let worker: Worker | undefined;
   let nextId = 0;
@@ -26,8 +27,8 @@ export function createStartupAssets() {
   }
 
   return {
-    surfaces,
-    prepare(appearances: PlanetAppearance[], onProgress: (completed: number, total: number) => void) {
+    surfaces, detailedSurfaces,
+    prepare(appearances: PlanetAppearance[], onProgress: (completed: number, total: number) => void, detail?: InitialDetail) {
       return new Promise<void>((resolve, reject) => {
         finish = resolve;
         fail = reject;
@@ -35,6 +36,7 @@ export function createStartupAssets() {
         worker = new Worker(new URL('./startup-assets-worker.ts', import.meta.url), { type: 'module' });
         worker.addEventListener('message', ({ data }: MessageEvent<StartupResponse>) => {
           if (data.kind === 'surface') surfaces.set(data.key, data.data);
+          else if (data.kind === 'detail') detailedSurfaces.set(data.key, data.data);
           else if (data.kind === 'column-preloaded') columns.set(data.key, data.data);
           else if (data.kind === 'progress') progress?.(data.completed, data.total);
           else if (data.kind === 'prepared') {
@@ -54,7 +56,7 @@ export function createStartupAssets() {
         });
         worker.addEventListener('error', event => rejectAll(new Error(event.message || 'Resource worker failed')));
         worker.addEventListener('messageerror', () => rejectAll(new Error('Resource worker message failed')));
-        worker.postMessage({ kind: 'prepare', appearances } satisfies StartupRequest);
+        worker.postMessage({ kind: 'prepare', appearances, detail } satisfies StartupRequest);
       });
     },
     loadColumn(key: string) {
@@ -72,6 +74,7 @@ export function createStartupAssets() {
       worker = undefined;
       rejectAll(new Error('Resource preparation cancelled'));
       surfaces.clear();
+      detailedSurfaces.clear();
       columns.clear();
     },
   };

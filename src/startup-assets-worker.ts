@@ -1,16 +1,18 @@
 import { appearanceColumnKey, createAtmosphereColumnData } from './atmosphere-column';
 import { createGlobeTexture } from './terrain';
+import { loadOrCreateTerrain } from './terrain-cache';
 import type { PlanetAppearance } from './space-scene';
 
 const surfaceAssetKey = (appearance: PlanetAppearance) =>
   JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0]);
 
+export type InitialDetail = { appearance: PlanetAppearance; width: number };
 export type StartupRequest =
-  | { kind: 'prepare'; appearances: PlanetAppearance[] }
+  | { kind: 'prepare'; appearances: PlanetAppearance[]; detail?: InitialDetail }
   | { kind: 'column'; id: number; key: string };
 
 export type StartupResponse =
-  | { kind: 'surface'; key: string; data: ReturnType<typeof createGlobeTexture> }
+  | { kind: 'surface' | 'detail'; key: string; data: ReturnType<typeof createGlobeTexture> }
   | { kind: 'progress'; completed: number; total: number }
   | { kind: 'prepared' }
   | { kind: 'column-preloaded'; key: string; data: Uint16Array }
@@ -92,17 +94,17 @@ function send(message: StartupResponse, transfer: Transferable[] = []) {
   self.postMessage(message, { transfer });
 }
 
-async function prepare(appearances: PlanetAppearance[]) {
+async function prepare(appearances: PlanetAppearance[], detail?: InitialDetail) {
   const surfaces = new Map(appearances.map(appearance => [surfaceAssetKey(appearance), appearance]));
   // Physical profiles now vary by planet. Precompute only a bounded first
   // set; generate other columns lazily when a system is visited.
   const columns = [...new Set(appearances.map(appearanceColumnKey).filter(key => (JSON.parse(key)[0] as number) > 1))]
     .slice(0, Math.floor(residentBudget / columnBytes));
-  const total = surfaces.size + columns.length;
+  const total = surfaces.size + columns.length + Number(Boolean(detail));
   let completed = 0;
   send({ kind: 'progress', completed, total });
   for (const [key, appearance] of surfaces) {
-    const data = createGlobeTexture(appearance, 64);
+    const data = await loadOrCreateTerrain(appearance, 64);
     const transfer = data.faces ? [...data.faces, ...(data.liquidFaces ?? [])].map(face => face.buffer as ArrayBuffer)
       : [data.surface!.buffer as ArrayBuffer];
     send({ kind: 'surface', key, data }, transfer);
@@ -131,13 +133,20 @@ async function prepare(appearances: PlanetAppearance[]) {
     }
     send({ kind: 'progress', completed: ++completed, total });
   }
+  if (detail) {
+    const data = await loadOrCreateTerrain(detail.appearance, detail.width);
+    const transfer = data.faces ? [...data.faces, ...(data.liquidFaces ?? [])].map(face => face.buffer as ArrayBuffer)
+      : [data.surface!.buffer as ArrayBuffer];
+    send({ kind: 'detail', key: surfaceAssetKey(detail.appearance), data }, transfer);
+    send({ kind: 'progress', completed: ++completed, total });
+  }
   send({ kind: 'prepared' });
 }
 
 self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
   void (async () => {
     if (data.kind === 'prepare') {
-      await prepare(data.appearances);
+      await prepare(data.appearances, data.detail);
     } else {
       const cached = await cacheRead(data.key);
       let column: Uint16Array | undefined;

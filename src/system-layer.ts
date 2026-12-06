@@ -12,7 +12,7 @@ import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
 import { createCloudNoiseTable } from './cloud-noise';
-import { createAuroraIntegralTable } from './aurora-integral';
+import { createAuroraIntegralTable, loadAuroraIntegralData } from './aurora-integral';
 import { createTerrainHorizonBaker } from './terrain-horizon';
 import { appearanceColumnKey, createAtmosphereColumnTables } from './atmosphere-column';
 import { surfaceAssetKey, type createStartupAssets } from './startup-assets';
@@ -261,6 +261,13 @@ function createPlanetMesh(
     releaseGraphics,
     get columnReady() { return columnReady; },
     prepareOpticalResources,
+    async prepareHorizon(run: (work: () => void) => Promise<void>) {
+      const terrain = optics.surfaceTerrain.value;
+      const size = (terrain?.images[0] as DataTexture | undefined)?.image.width ?? 0;
+      if (!terrain || size < 128 || renderer.capabilities.maxCubemapSize < 128) return;
+      await run(() => { horizon ??= horizonBaker.create(terrain, size); });
+      while (horizon && !horizon.ready) await run(() => { horizon?.bakeNextFace(); });
+    },
     setGeometry(next: BufferGeometry, proxy = false) {
       if (surface.geometry === next && usingProxy === proxy) return;
       usingProxy = proxy;
@@ -648,12 +655,17 @@ export function createSystemLayer(
       constrained = true;
       stellarSurfaceMap.releaseGraphics();
       if (upgrading) stopTextureUpgrade();
+      startupAssets.detailedSurfaces.clear();
+      solarBaker.trimIdle(0);
       for (const key of detailedTextures) {
         replaceTexture(key, globeTexture(startupAssets.surfaces.get(key)!));
       }
       detailedTextures.clear();
     },
-    async setScene(world: SpaceScene) {
+    async prepareInitialHorizon(id: string, run: (work: () => void) => Promise<void>) {
+      if (!constrained && lights.length) await bodies.get(id)?.prepareHorizon(run);
+    },
+    async setScene(world: SpaceScene, initialPlanetId?: string) {
       const revision = ++sceneRevision;
       lights = world.lights ?? [];
       frameLights = lights.map(light => light.positionAt ? { ...light } : light);
@@ -673,7 +685,13 @@ export function createSystemLayer(
         if (!entry) {
           const prepared = startupAssets.surfaces.get(key);
           if (!prepared) throw new Error('Initial surface asset is missing');
-          const globe = globeTexture(prepared);
+          const detail = !constrained && planet.id === initialPlanetId
+            ? startupAssets.detailedSurfaces.get(key) : undefined;
+          const globe = globeTexture(detail ?? prepared);
+          if (detail) {
+            detailedTextures.add(key);
+            startupAssets.detailedSurfaces.delete(key);
+          }
           entry = { appearance, globe };
           textures.set(key, entry);
         }
@@ -777,9 +795,11 @@ export function createSystemLayer(
     },
     async prepareSharedResources(blackHolePosition: Vec3 | undefined,
       run: (work: () => void) => Promise<void>) {
+      const integralData = loadAuroraIntegralData();
       await run(() => cloudNoise.bake());
+      const pixels = await integralData;
       await run(() => {
-        auroraIntegral.prepare();
+        auroraIntegral.prepare(pixels);
         if (auroraIntegral.map.value) renderer.initTexture(auroraIntegral.map.value);
       });
       await run(() => blackHole?.prepare());

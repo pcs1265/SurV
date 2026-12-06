@@ -6,7 +6,8 @@ import { createGalaxyLayer } from './galaxy-layer';
 import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
 import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
 import { systems, type StarSystem } from './galaxy';
-import { clamp, planetAppearance } from './planets';
+import { clamp, planetAppearance, type Planet } from './planets';
+import { textureWidth } from './terrain';
 import { createStartupAssets, type StartupProgress } from './startup-assets';
 import { createStartupStep, nextStartupPaint, waitForStartupGpu } from './startup-scheduler';
 import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
@@ -94,7 +95,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onContextLost: (diagnostics: ContextLossDiagnostics) => void;
   onContextRestored: () => void;
   onError: (error: unknown) => void;
-}) {
+}, initialPlanet?: Planet) {
   const contextOptions = { alpha: false, antialias: false, premultipliedAlpha: false };
   let status = '';
   const onCreationError = (event: Event) => { status = (event as WebGLContextEvent).statusMessage; };
@@ -160,6 +161,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let contextLost = false;
   let failed = false;
   let presented: SpaceDestination = null;
+  let startupFrameComplete = false;
+  let pendingPresentation: object | undefined;
   let framesUntilCheck = 0;
   let constrained = recoveryPending;
   let startupReady = false;
@@ -283,13 +286,18 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     events.onError(error);
   }
 
-  const appearances = systems.flatMap(system => system.planets.map(planetAppearance));
+  const initialAppearance = initialPlanet ? planetAppearance(initialPlanet) : undefined;
+  const appearances = [...(initialAppearance ? [initialAppearance] : []),
+    ...systems.flatMap(system => system.planets.map(planetAppearance))];
+  const initialDetail = initialAppearance && !recoveryPending ? { appearance: initialAppearance,
+    width: Math.min(textureWidth, renderer.capabilities.maxTextureSize,
+      coarsePointer ? 1024 : textureWidth) } : undefined;
   let assetProgress: StartupProgress = { label: '행성 지형 및 대기 데이터 준비' };
   let showingAssetProgress = false;
   const assetsReady = startupAssets.prepare(appearances, (completed, total) => {
     assetProgress = { label: '행성 지형 및 대기 데이터 준비', completed, total };
     if (!disposed && showingAssetProgress) events.onStartup(assetProgress);
-  });
+  }, initialDetail);
   // Attach a handler immediately even while the GPU phase is in progress.
   void assetsReady.catch(() => {});
 
@@ -299,8 +307,20 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     systemShadersReady = false;
     const revision = ++systemRevision;
     const context = contextRevision;
-    void systemLayer.setScene(world).then(() => {
-      if (disposed || revision !== systemRevision || context !== contextRevision) return;
+    const current = () => !disposed && !contextLost && !gl.isContextLost()
+      && revision === systemRevision && context === contextRevision;
+    const firstPlanet = !startupFrameComplete && initialPlanet && world.planets.some(p => p.id === initialPlanet.id)
+      ? initialPlanet.id : undefined;
+    void systemLayer.setScene(world, firstPlanet).then(async () => {
+      if (!current()) return;
+      if (firstPlanet) {
+        const step = createStartupStep(nextStartupPaint, current);
+        await systemLayer.prepareInitialHorizon(firstPlanet, work => step(async () => {
+          work();
+          await waitForStartupGpu(gl, current);
+        }));
+      }
+      if (!current()) return;
       systemShadersReady = true;
       invalidate();
     }).catch(error => {
@@ -391,7 +411,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
 
   function renderFrame(time: number, frameRequestedAt: number) {
-    if (!destination || !sharedShadersReady) return;
+    if (!destination || !sharedShadersReady || pendingPresentation) return;
     const profile = settings.performanceOverlay;
     const dispatchDelay = profile ? Math.max(0, performance.now() - frameRequestedAt) : 0;
     const enteringGalaxy = destination === 'galaxy';
@@ -523,8 +543,29 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }
     completion.submit(profile);
     if (progress === end && presented !== destination) {
-      presented = destination;
-      events.onFrame(destination);
+      const target = destination;
+      if (startupFrameComplete) {
+        presented = target;
+        events.onFrame(target);
+      } else {
+        // Keep the overlay until the actual HDR scene has finished on the GPU.
+        const token = {};
+        const revision = contextRevision;
+        pendingPresentation = token;
+        const current = () => !disposed && !failed && !contextLost && !gl.isContextLost()
+          && contextRevision === revision && pendingPresentation === token && destination === target;
+        void waitForStartupGpu(gl, current).then(completed => {
+          if (!current()) return;
+          pendingPresentation = undefined;
+          if (!completed) { reportRenderError(new Error('First GPU frame could not be confirmed')); return; }
+          startupFrameComplete = true;
+          presented = target;
+          events.onFrame(target);
+          invalidate();
+        }).catch(error => {
+          if (current()) { pendingPresentation = undefined; reportRenderError(error); }
+        });
+      }
     }
     if (progress === end && recoveryPending) {
       recoveryPending = false;
@@ -551,7 +592,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       // The opaque sky pass overwrites every color pixel; both galaxy
       // materials disable depth writes/tests. Do not clear unused buffers.
       hdr.begin(canvas.width, canvas.height, undefined, false);
-      galaxyLayer.draw(overview, density, true, volumeBudget);
+      galaxyLayer.draw(overview, density, true, volumeBudget, !startupFrameComplete);
       galaxyCapture = { frame: overview, width: canvas.width, height: canvas.height, density,
         radianceScale: hdr.radianceScale.value, skyGain: policy.skyGain.value, pointGain: policy.pointGain.value,
         pixelBudget: volumeBudget };
@@ -583,7 +624,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       const drawSky = () => {
         const sky = systemGalaxyFrame(sample.view, system.position, width, height, flying);
-        galaxyLayer.draw(sky, density, false, settings.galaxyVolume === 'fast' || (flying && settings.galaxyVolume === 'auto') ? 110000 : 220000);
+        galaxyLayer.draw(sky, density, false, settings.galaxyVolume === 'fast' || (flying && settings.galaxyVolume === 'auto') ? 110000 : 220000, !startupFrameComplete && !flying);
       };
       if (sample.drawSystem) {
         const multisample = !flying && !system.blackHole
@@ -627,6 +668,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     galaxyMotionAt = -Infinity;
     performanceFrame = undefined;
     contextRevision++;
+    pendingPresentation = undefined;
+    startupFrameComplete = false;
     const diagnostics: ContextLossDiagnostics = {
       status: statusMessage,
       destination: typeof destination === 'string' ? destination : destination?.id,
@@ -702,6 +745,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
+      pendingPresentation = undefined;
       cancelGalaxySettle();
       galaxyMotionAt = -Infinity;
       galaxyCapture = localCapture = undefined;

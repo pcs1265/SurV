@@ -115,6 +115,15 @@ export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
   scene.add(quad);
   type Optics = typeof uniforms;
   const entries = new Map<string, { target: WebGLRenderTarget; users: number }>();
+  let idleLimit = 4;
+  function trimIdle(limit = idleLimit) {
+    const idle = [...entries].filter(([, entry]) => entry.users === 0);
+    while (idle.length > limit) {
+      const [key, entry] = idle.shift()!;
+      entry.target.dispose();
+      entries.delete(key);
+    }
+  }
   function key(optics: Optics) {
     // Only the inputs of the static solar transport equation participate.
     // Illumination direction, spin, weather and surface maps do not.
@@ -136,6 +145,7 @@ export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
   }
   return {
     key,
+    trimIdle(limit: number) { idleLimit = Math.max(0, limit); trimIdle(); },
     acquire(optics: Optics) {
       const id = key(optics);
       let entry = entries.get(id);
@@ -156,8 +166,10 @@ export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
           released = true;
           if (entries.get(id) !== acquired) return;
           if (--acquired.users === 0) {
-            acquired.target.dispose();
+            // Keep a small, bounded LRU of static optical profiles.
             entries.delete(id);
+            entries.set(id, acquired);
+            trimIdle();
           }
         },
       };

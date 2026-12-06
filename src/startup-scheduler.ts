@@ -35,16 +35,18 @@ export function createStartupStep(paint: () => Promise<void>, isCurrent: () => b
 // with a zero timeout, keeping the main thread and compositor responsive.
 export async function waitForStartupGpu(gl: WebGL2RenderingContext, isCurrent: () => boolean,
   paint: () => Promise<void> = nextStartupPaint) {
-  if (!isCurrent()) return;
+  if (!isCurrent()) return false;
   const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-  if (!fence) return;
+  if (!fence) return false;
   try {
     gl.flush();
     while (isCurrent()) {
       await paint();
-      if (!isCurrent()) return;
-      if (gl.clientWaitSync(fence, 0, 0) !== gl.TIMEOUT_EXPIRED) return;
+      if (!isCurrent()) return false;
+      const status = gl.clientWaitSync(fence, 0, 0);
+      if (status !== gl.TIMEOUT_EXPIRED) return status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED;
     }
+    return false;
   } finally {
     if (!gl.isContextLost()) gl.deleteSync(fence);
   }

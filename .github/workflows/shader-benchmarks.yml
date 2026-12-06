@@ -1,8 +1,5 @@
 name: Shader execution benchmarks
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

@@ -858,11 +858,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get submittedStars() { return visibleStarCount; },
     get totalStars() { return starVisibility.count; },
     draw(frame: GalaxyFrame, density: number, overview = false,
-      pixelBudget = overview ? 1_100_000 : 220000) {
+      pixelBudget = overview ? 1_100_000 : 220000, startup = false) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
       if (observerCache.length && !observerTransmissionReady.value) {
-        stableObserverDraws++;
+        stableObserverDraws = startup ? 3 : stableObserverDraws + 1;
         bakeObserverTransmission();
       }
       const [x, y] = frame.center ?? [.5, .5];
