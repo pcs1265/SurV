@@ -466,8 +466,8 @@ const optics = /* glsl */ `
       vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(deckDepth);
       vec3 clearThrough=exp(-tau);
       vec3 clearLight=vec3(0.0),deckLight=vec3(0.0);
-      float radius=max(groundRadius(),sqrt(max(0.0,ray.radialSquared+end*end)));
-      bool terminal=abs(end-back)<1e-6||(farSide&&shell==count-1)||(hitsGround&&shell==0);
+      float radius=clamp(sqrt(max(0.0,ray.radialSquared+end*end)),groundRadius(),atmosphereRadius);
+      bool terminal=(farSide&&shell==count-1)||(hitsGround&&shell==0);
       for(int source=0;source<solarCount;source++){
         if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
         CumulativeRadiance nextLight=CumulativeRadiance(vec3(0.0),vec3(0.0));
@@ -628,7 +628,7 @@ export const surfaceShader = /* glsl */ `
     }
     for (int source = 0; source < solarCount; source++) {
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
-      if(atmosphereRadius>1.0)illumination+=sunlight[source]*diffuseIrradiance(max(1.0,length(point)),dot(radialNormal,sunDirection[source]));
+      if(atmosphereRadius>1.0)illumination+=sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;

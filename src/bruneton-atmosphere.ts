@@ -343,7 +343,14 @@ export function createBrunetonBaker(renderer:WebGLRenderer){
     const single=atlas(grid,planes),density=atlas(multiGrid),delta=[atlas(multiGrid),atlas(multiGrid)],
       sum=[atlas(multiGrid),atlas(multiGrid)],E=[eTarget(),eTarget()],esum=[eTarget(),eTarget()];
     const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel();
-    function draw(t:WebGLRenderTarget,pass:number){uniforms.pass.value=pass;renderer.setRenderTarget(t);renderer.render(scene,camera);}
+    function draw(t:WebGLRenderTarget,pass:number){
+      uniforms.pass.value=pass;
+      // WebGL feedback-loop validation applies even to a sampler in a
+      // dynamically untaken branch. Unbind stale aliases before each draw.
+      for(const name of ['solarTransmissionTable','singleMap','previousMap','densityMap','previousIrradiance','accumulatedMap','deltaMap'] as const)
+        if(uniforms[name].value===t.texture)uniforms[name].value=null;
+      renderer.setRenderTarget(t);renderer.render(scene,camera);
+    }
     try{
       uniforms.atmosphereRadius.value=optics.atmosphereRadius.value;uniforms.gasGiant.value=optics.gasGiant.value;
       for(const name of ['scaleHeights','molecularCoefficient','aerosolExtinction','absorptionCoefficient','aerosolScattering','aerosolAsymmetry'] as const)
