@@ -7,7 +7,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "check": "npm run check:theme && tsc --noEmit",
     "check:theme": "node scripts/check-theme.mjs",
-    "test:render": "node scripts/test-render-work.mjs && node scripts/test-galaxy-integral.mjs && node scripts/test-galaxy-cell-ranges.mjs && node scripts/test-galaxy-column-cache.mjs && node scripts/test-galaxy-reprojection.mjs && node scripts/test-galaxy-noise-lut.mjs && node scripts/test-marker-layout.mjs && node scripts/test-shared-optics.mjs && node scripts/test-galaxy-checkerboard.mjs && node scripts/test-exposure-work.mjs"
+    "test:render": "node scripts/test-render-work.mjs && node scripts/test-galaxy-integral.mjs && node scripts/test-galaxy-cell-ranges.mjs && node scripts/test-galaxy-column-cache.mjs && node scripts/test-galaxy-reprojection.mjs && node scripts/test-galaxy-noise-lut.mjs && node scripts/test-marker-layout.mjs && node scripts/test-shared-optics.mjs && node scripts/test-galaxy-checkerboard.mjs && node scripts/test-exposure-work.mjs && node scripts/test-galaxy-support-upscale.mjs"
   },
   "type": "module",
   "private": true,

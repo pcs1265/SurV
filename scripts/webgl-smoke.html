@@ -70,6 +70,13 @@ try {
   if (layer.volumeTranslatedReprojection) throw new Error('interior history was reused');
   capture(1100000,translated);
   if (layer.volumeTranslatedReprojection || layer.volumeSampleCount!==96) throw new Error('full mode not restored after translation');
+  const distant = { ...frame, position: [0,220000,0] };
+  capture(200,distant);
+  if (!layer.volumeSupportUpscale) throw new Error('reduced volume support reconstruction not selected');
+  const upscale = capture(200,distant);
+  if (!upscale.some((v,i)=>i%4!==3&&v>0)) throw new Error('empty reconstructed sky');
+  capture(1100000,distant);
+  if (layer.volumeSupportUpscale) throw new Error('native resolution unexpectedly reconstructed');
   // Exercise real HDR capture, metering and composite shaders. Substitute
   // synchronous readback only in this smoke test for deterministic completion
   // with headless virtual time; production retains asynchronous readback.

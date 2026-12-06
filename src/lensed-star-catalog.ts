@@ -154,7 +154,7 @@ export const samplePackedRadiance = /* glsl */ `
     return encoded.rgb * exp2(round(encoded.a * 255.0) - 128.0);
   }
 
-  vec3 samplePackedSky(sampler2D source, vec2 uv, bool wrapX) {
+  vec3 samplePackedSky(sampler2D source, vec2 uv, bool wrapX, out float coverage) {
     ivec2 size = textureSize(source, 0);
     vec2 coordinate = uv * vec2(size) - 0.5;
     ivec2 base = ivec2(floor(coordinate));
@@ -165,11 +165,22 @@ export const samplePackedRadiance = /* glsl */ `
       b.x = (base.x + 1 + size.x) % size.x;
     }
     vec2 f = fract(coordinate);
-    vec3 bottom = mix(decodePackedRadiance(texelFetch(source, a, 0)),
-      decodePackedRadiance(texelFetch(source, ivec2(b.x, a.y), 0)), f.x);
-    vec3 top = mix(decodePackedRadiance(texelFetch(source, ivec2(a.x, b.y), 0)),
-      decodePackedRadiance(texelFetch(source, b, 0)), f.x);
+    vec4 c00 = texelFetch(source, a, 0);
+    vec4 c10 = texelFetch(source, ivec2(b.x, a.y), 0);
+    vec4 c01 = texelFetch(source, ivec2(a.x, b.y), 0);
+    vec4 c11 = texelFetch(source, b, 0);
+    vec3 bottom = mix(decodePackedRadiance(c00), decodePackedRadiance(c10), f.x);
+    vec3 top = mix(decodePackedRadiance(c01), decodePackedRadiance(c11), f.x);
+    // RGBE reserves alpha=0 for black; coverage is a local occupancy
+    // hint, NOT HDR stellar coverage or an opacity.
+    vec4 occupied = step(vec4(0.5 / 255.0), vec4(c00.a,c10.a,c01.a,c11.a));
+    coverage = mix(mix(occupied.x,occupied.y,f.x),mix(occupied.z,occupied.w,f.x),f.y);
     return mix(bottom, top, f.y);
+  }
+
+  vec3 samplePackedSky(sampler2D source, vec2 uv, bool wrapX) {
+    float ignored;
+    return samplePackedSky(source, uv, wrapX, ignored);
   }
 `;
 
