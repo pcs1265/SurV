@@ -284,7 +284,7 @@ try {
   orbitCamera.up.set(0,0,1);
   orbitCamera.lookAt(1000000,2000000,-3000000);
   orbitCamera.updateMatrixWorld();
-  let batchedCalls=0,orbitPixels=0;
+  let batchedCalls=0,orbitPixels=0,orbitMaskMismatch=0;
   try {
     renderer.setRenderTarget(orbitTarget);
     renderer.setClearColor(0,0);renderer.clear();
@@ -295,6 +295,31 @@ try {
     renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,image);
     orbitPixels=Array.from({length:128*96},(_,i)=>i).filter(i=>image[i*4]+image[i*4+1]+image[i*4+2]>0).length;
     if(orbitPixels<50)throw new Error('missing instanced orbits');
+    const referenceScene=new Scene();
+    const referenceMaterials=[new LineBasicMaterial({color:mapColors.orbit}),new LineBasicMaterial({color:mapColors.selectedOrbit})];
+    for(let i=0;i<orbitDefs.length;i++){
+      const g=new BufferGeometry();
+      g.setAttribute('position',new Float32BufferAttribute(orbitPath(orbitDefs[i],orbitHours,1).flat(),3));
+      const line=new LineLoop(g,referenceMaterials[i===0?1:0]);
+      line.position.set(...shifts[i]);referenceScene.add(line);
+    }
+    try{
+      renderer.clear();renderer.render(referenceScene,orbitCamera);
+      const reference=new Uint8Array(image.length);
+      renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,reference);
+      const lit=(p,x,y)=>x>=0&&x<128&&y>=0&&y<96&&(p[4*(x+128*y)]+p[4*(x+128*y)+1]+p[4*(x+128*y)+2]>0);
+      let count=0;
+      for(let y=0;y<96;y++)for(let x=0;x<128;x++)for(const [a,b] of [[image,reference],[reference,image]]){
+        if(!lit(a,x,y))continue;count++;
+        let near=false;
+        for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++)near||=lit(b,x+i,y+j);
+        if(!near)orbitMaskMismatch++;
+      }
+      if(!count||orbitMaskMismatch>count*.01)throw new Error('instanced orbit mask differs from legacy lines');
+    }finally{
+      for(const line of referenceScene.children)line.geometry.dispose();
+      for(const m of referenceMaterials)m.dispose();
+    }
     orbitBatch.draw(renderer,orbitCamera,orbitHours);
     if(basisCalls!==5)throw new Error('static orbit basis recomputed');
     orbitBatch.show(undefined,1);
@@ -374,7 +399,7 @@ try {
   const restored=readDisplay();
   if(!restored.every((v,i)=>v===withBloom[i]&&v===cached[i]))throw new Error('bloom cache/recreation image mismatch');
   if(gl.getError()!==gl.NO_ERROR)throw new Error('shared target WebGL error');
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, orbitMaskMismatch, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
