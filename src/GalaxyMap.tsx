@@ -41,9 +41,12 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   const markerLayer = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
-  const [camera, setCamera] = useState(initialCamera);
-  const currentCamera = useRef(camera);
-  const goal = useRef(camera);
+  // Camera animation is an imperative frame stream, not React state.
+  // React owns marker content and interaction state, not their per-frame pose.
+  const currentCamera = useRef(initialCamera);
+  const goal = useRef(initialCamera);
+  const updateFrame = useRef<(camera: GalaxyControls, settled: boolean) => void>(() => {});
+  const lastHud = useRef<{ time: number; status: GalaxyCameraStatus }>(undefined);
   const reframe = useRef<{ start: GalaxyControls; blend: ReturnType<typeof cameraEasing> }>(undefined);
   const wake = useRef<() => void>(undefined);
   const [dragging, setDragging] = useState(false);
@@ -75,7 +78,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       const blend = preference.matches ? 1 : transition?.blend(elapsed) ?? cameraBlend(elapsed);
       const next = approachMap(transition?.start ?? currentCamera.current, goal.current, blend, overviewDistance);
       currentCamera.current = next;
-      setCamera(next);
+      updateFrame.current(next, next === goal.current);
       if (next === goal.current) reframe.current = undefined;
       previous = next === goal.current ? undefined : timestamp;
       schedule();
@@ -140,9 +143,6 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     };
   }, [active, moveCamera]);
 
-  const galaxyFrame = useMemo(() => createGalaxyFrame(camera, width, height), [camera, width, height]);
-  const scale = galaxyScale(galaxyFrame, camera.pivot);
-  const project = useMemo(() => galaxyProjection(galaxyFrame), [galaxyFrame]);
   const markerButtons = useMemo(() => systems.map(system => (
     <button key={system.id} type="button" className="galaxy-marker" hidden data-black-hole={Boolean(system.blackHole)}
       aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
@@ -153,36 +153,62 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   )), [onSelect, selected]);
 
   useLayoutEffect(() => {
-    if (!active || width <= 1 || height <= 1) return;
-    const viewport = viewportCanvas.current?.getBoundingClientRect();
-    const stage = field.current?.getBoundingClientRect();
-    if (!renderer || !viewport?.width || !viewport.height || !stage) return;
-    const frame = fitGalaxyFrame(galaxyFrame, viewport.width, viewport.height);
-    renderer.setGalaxy({
-      ...frame,
-      center: [(stage.left - viewport.left + width / 2) / viewport.width,
-        (stage.top - viewport.top + height / 2) / viewport.height],
-    });
-  }, [active, galaxyFrame, height, renderer, viewportCanvas, width]);
-
-  useLayoutEffect(() => {
-    if (!active || travelling || !markerLayer.current) return;
-    const markers = markerLayer.current.children;
-    const labels: MarkerLabelElement[] = [];
-    for (const [index, system] of systems.entries()) {
-      const button = markers[index] as HTMLButtonElement;
-      const point = project(system.position);
-      const onScreen = point && point.x >= 13 && point.x <= width - 13 && point.y >= 13 && point.y <= height - 13;
-      if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
-      if (!onScreen) continue;
-      button.style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
-      const element = button.querySelector<HTMLElement>('span');
-      if (element) labels.push({ id: system.id, x: point.x, y: point.y, element,
-        anchorOffset: 13, preferLeft: point.x > width - 110,
-        priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
+    function renderCamera(camera: GalaxyControls, settled: boolean) {
+      if (!active || width <= 1 || height <= 1) return;
+      const galaxyFrame = createGalaxyFrame(camera, width, height);
+      const viewport = viewportCanvas.current?.getBoundingClientRect();
+      const stage = field.current?.getBoundingClientRect();
+      if (renderer && viewport?.width && viewport.height && stage) {
+        const frame = fitGalaxyFrame(galaxyFrame, viewport.width, viewport.height);
+        renderer.setGalaxy({
+          ...frame,
+          center: [(stage.left - viewport.left + width / 2) / viewport.width,
+            (stage.top - viewport.top + height / 2) / viewport.height],
+        });
+      }
+      if (!travelling && markerLayer.current) {
+        const project = galaxyProjection(galaxyFrame);
+        const markers = markerLayer.current.children;
+        const labels: MarkerLabelElement[] = [];
+        for (const [index, system] of systems.entries()) {
+          const button = markers[index] as HTMLButtonElement | undefined;
+          if (!button) continue;
+          const point = project(system.position);
+          const onScreen = point && point.x >= 13 && point.x <= width - 13 && point.y >= 13 && point.y <= height - 13;
+          if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
+          if (!onScreen) continue;
+          const transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
+          if (button.style.transform !== transform) button.style.transform = transform;
+          const element = button.querySelector<HTMLElement>('span');
+          if (element) labels.push({ id: system.id, x: point.x, y: point.y, element,
+            anchorOffset: 13, preferLeft: point.x > width - 110,
+            priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
+        }
+        layoutMarkerLabels(labels, width, height);
+      }
+      // The GPU and markers receive every pose. The noncritical scale HUD
+      // need not trigger an App-wide React render on every animation frame.
+      const scale = galaxyScale(galaxyFrame, camera.pivot);
+      const maxScaleDistance = Math.min(90, width * .3) / scale;
+      const magnitude = 10 ** Math.floor(Math.log10(maxScaleDistance));
+      const distance = ([5, 2, 1].find(step => step * magnitude <= maxScaleDistance) ?? 1) * magnitude;
+      const status = {
+        enabled: true, atMin: goal.current.zoom <= mapMinZoom, atMax: goal.current.zoom >= mapMaxZoom,
+        scale: { width: distance * scale, label: `${number.format(distance)} 광년` },
+      };
+      const now = performance.now(), previous = lastHud.current;
+      const changed = !previous || previous.status.atMin !== status.atMin || previous.status.atMax !== status.atMax
+        || previous.status.scale?.label !== status.scale.label;
+      const widthChanged = previous?.status.scale?.width !== status.scale.width;
+      if (changed || (widthChanged && (settled || now - (previous?.time ?? -Infinity) >= 100))) {
+        lastHud.current = { time: now, status };
+        onCameraStatus(status);
+      }
     }
-    layoutMarkerLabels(labels, width, height);
-  }, [active, height, project, selected, travelling, width]);
+    updateFrame.current = renderCamera;
+    renderCamera(currentCamera.current, true);
+    return () => { updateFrame.current = () => {}; };
+  }, [active, height, renderer, selected, travelling, viewportCanvas, width, onCameraStatus]);
 
   function rotate(longitude: number, latitude: number) {
     moveCamera(previous => ({
@@ -270,7 +296,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
 
   useImperativeHandle(ref, () => ({
     selectSystem(system) {
-      const point = project(system.position);
+      const point = galaxyProjection(createGalaxyFrame(currentCamera.current, width, height))(system.position);
       if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
         moveCamera(previous => ({ ...previous, pivot: system.position }), 390);
       }
@@ -279,17 +305,6 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     zoom: direction => zoom(zoomStep ** direction),
     reset,
   }));
-
-  const maxScaleDistance = Math.min(90, width * .3) / scale;
-  const scaleMagnitude = 10 ** Math.floor(Math.log10(maxScaleDistance));
-  const scaleDistance = ([5, 2, 1].find(step => step * scaleMagnitude <= maxScaleDistance) ?? 1) * scaleMagnitude;
-  useLayoutEffect(() => {
-    if (!active) return;
-    onCameraStatus({
-      enabled: true, atMin: goal.current.zoom <= mapMinZoom, atMax: goal.current.zoom >= mapMaxZoom,
-      scale: { width: scaleDistance * scale, label: `${number.format(scaleDistance)} 광년` },
-    });
-  }, [active, camera.zoom, onCameraStatus, scale, scaleDistance]);
 
   return (
     <div className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending || travelling}>

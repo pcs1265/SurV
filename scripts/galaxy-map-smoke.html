@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Galaxy map smoke</title>
+<style>
+body { margin: 0; }
+#stage { width: 640px; height: 480px; position: relative; }
+#canvas, .galaxy-screen, .galaxy-field, .galaxy-markers { position: absolute; inset: 0; width: 100%; height: 100%; }
+.galaxy-marker { position: absolute; left: 0; top: 0; width: 26px; height: 26px; padding: 0; }
+.galaxy-marker span { position: absolute; white-space: nowrap; }
+</style></head><body>
+<pre id="result">PENDING</pre><div id="stage"><canvas id="canvas"></canvas><div id="root"></div></div>
+<script type="module">
+import React, { Profiler, createRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { GalaxyMap } from '/src/GalaxyMap.tsx';
+import { systems } from '/src/galaxy.ts';
+import { createGalaxyFrame, galaxyProjection, moveGalaxyCamera } from '/src/galaxy-camera.ts';
+import { zoomStep, mapWheelFactor } from '/src/map-motion.ts';
+import { orbitStep } from '/src/camera-motion.ts';
+const result = document.getElementById('result');
+const root = createRoot(document.getElementById('root'));
+const controls = createRef(), viewportCanvas = { current: document.getElementById('canvas') };
+const frames = [], selected = [], statuses = [];
+const renderer = { setGalaxy: frame => frames.push(frame) };
+let commits = 0;
+const onRender = () => commits++;
+const onSelect = system => selected.push(system);
+const onCameraStatus = status => statuses.push(status);
+const render = (active = true, travelling = false) => flushSync(() => root.render(
+  React.createElement(Profiler, { id: 'map', onRender },
+    React.createElement(GalaxyMap, { ref: controls, viewportCanvas, active, pending: false,
+      selected: systems[0], onSelect, renderer, travelling, onCameraStatus }))));
+const realRequest = window.requestAnimationFrame, realCancel = window.cancelAnimationFrame;
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+try {
+  render();
+  // Allow the real ResizeObserver and passive event subscriptions to settle.
+  await new Promise(resolve => setTimeout(resolve, 30));
+  flushSync(() => {});
+  assert(frames.length > 0 && controls.current, 'initial frame missing');
+  let expected = { longitude: .24, latitude: .88, zoom: 1, pivot: [0,0,0] };
+  const pending = new Map();
+  let id = 0, clock = performance.now(), animationFrames = 0;
+  window.requestAnimationFrame = callback => { pending.set(++id, callback); return id; };
+  window.cancelAnimationFrame = handle => pending.delete(handle);
+  const field = document.querySelector('.galaxy-field');
+  function verifyPose() {
+    const frame = frames.at(-1);
+    const original = createGalaxyFrame(expected, 640, 480);
+    assert(frame.position.every((v,i)=>Math.abs(v-original.position[i])<1e-6), 'camera position mismatch');
+    assert(frame.forward.every((v,i)=>Math.abs(v-original.forward[i])<1e-10), 'camera orientation mismatch');
+    const project = galaxyProjection(original);
+    for (const [index, button] of Array.from(document.querySelectorAll('.galaxy-marker')).entries()) {
+      const p = project(systems[index].position);
+      const visible = !!p && p.x>=13 && p.x<=627 && p.y>=13 && p.y<=467;
+      assert(button.hidden === !visible, 'marker visibility mismatch');
+      if (visible) {
+        const m = new DOMMatrix(getComputedStyle(button).transform);
+        assert(Math.abs(m.e - (p.x-13)) < .005 && Math.abs(m.f - (p.y-13)) < .005, 'marker transform mismatch');
+      }
+    }
+  }
+  function settle() {
+    const before = commits;
+    for (let n=0; n<240 && pending.size; n++) {
+      clock += 1000/60;
+      const callbacks = [...pending.values()];
+      pending.clear();
+      for (const callback of callbacks) { callback(clock); animationFrames++; }
+    }
+    assert(pending.size===0,'camera did not settle');
+    assert(commits===before,'React committed during camera animation');
+    verifyPose();
+  }
+  verifyPose();
+  controls.current.zoom(1);
+  expected = moveGalaxyCamera(expected,640,480,zoomStep);
+  settle();
+  const wheel = new WheelEvent('wheel',{ bubbles:true,cancelable:true,deltaY:-180,clientX:field.getBoundingClientRect().left+160,clientY:field.getBoundingClientRect().top+360 });
+  field.dispatchEvent(wheel);
+  assert(wheel.defaultPrevented,'wheel not handled');
+  expected = moveGalaxyCamera(expected,640,480,mapWheelFactor(wheel,480),{x:-.25,y:.25});
+  settle();
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+  expected = {...expected,longitude:expected.longitude+orbitStep};
+  settle();
+  controls.current.reset();
+  expected = {longitude:.24,latitude:.88,zoom:1,pivot:[0,0,0]};
+  settle();
+  const visible = [...document.querySelectorAll('.galaxy-marker')].find(button=>!button.hidden);
+  assert(visible,'no visible marker');
+  visible.click();
+  assert(selected.length===1,'marker click failed');
+  render(true,true);
+  assert(document.querySelector('.galaxy-markers').hidden,'travel markers not hidden');
+  render(true,false);
+  verifyPose();
+  assert(animationFrames>=20 && statuses.length>1,'animation or HUD was not exercised');
+  result.textContent='PASS: '+JSON.stringify({animationFrames,reactCommits:commits,hudUpdates:statuses.length,rendererFrames:frames.length});
+} catch(error) { result.textContent='FAIL: '+(error.stack||String(error)); }
+finally { root.unmount();window.requestAnimationFrame=realRequest;window.cancelAnimationFrame=realCancel; }
+</script></body></html>

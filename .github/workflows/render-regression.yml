@@ -36,4 +36,9 @@ jobs:
             > /tmp/surv-webgl.html
           cat /tmp/surv-webgl.html
           grep -F '<pre id="result">PASS:' /tmp/surv-webgl.html
+          timeout 60s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
+            --virtual-time-budget=10000 --dump-dom http://127.0.0.1:4173/scripts/galaxy-map-smoke.html \
+            > /tmp/surv-map.html
+          cat /tmp/surv-map.html
+          grep -F '<pre id="result">PASS:' /tmp/surv-map.html
 
