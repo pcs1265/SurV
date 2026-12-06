@@ -49,7 +49,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     minFilter: LinearFilter, magFilter: LinearFilter });
   const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
     minFilter: LinearFilter, magFilter: LinearFilter });
-  const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  // Extraction is dead after the horizontal pass. Reuse its target for
+  // the vertical pass; the final glare stays there until the next extraction.
+  const glow = highlights;
+  let bloomAllocated = false;
   let glowReady = false;
   let glowPostExposure = 1;
   let captureEV: number | undefined;
@@ -183,12 +186,14 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     glowReady = false;
     captureEV = undefined;
     meter.releaseTargets();
-    for (const target of [capture, highlights, horizontal, glow]) target.dispose();
+    bloomAllocated = false;
+    for (const target of [capture, highlights, horizontal]) target.dispose();
   }
 
   return {
     radianceScale,
     get samples() { return capture.samples; },
+    get bloomTargetBytes() { return bloomAllocated ? 2 * highlights.width * highlights.height * (halfFloat ? 8 : 4) : 0; },
     get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; captureEV: number; postEV: number; backend?: 'gpu-histogram' | 'cpu-histogram'; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
       return {
         mode: effectiveMode, appliedEV: Math.log2(captureExposure.value * postExposure.value),
@@ -249,13 +254,28 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
       pixel.value.set(1 / blurWidth, 1 / blurHeight);
-      for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
+      if (bloomAllocated) for (const target of [highlights, horizontal]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
     present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number], reusedCapture = false) {
       const adapting = meter.sample(time, invalidate, center, reusedCapture);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
+      if (!bloomEnabled && bloomAllocated) {
+        highlights.dispose();
+        horizontal.dispose();
+        bloomAllocated = false;
+        glowReady = false;
+      }
+      if (bloomEnabled && !bloomAllocated) {
+        const downsample = Math.max(1, 1.5 * renderer.getPixelRatio());
+        const w = Math.max(1, Math.ceil(capture.width / downsample));
+        const h = Math.max(1, Math.ceil(capture.height / downsample));
+        pixel.value.set(1 / w, 1 / h);
+        highlights.setSize(w, h);
+        horizontal.setSize(w, h);
+        bloomAllocated = true;
+      }
       // The scatter shoulder is nonlinear in displayed brightness. A
       // reused scene does not imply reusable glare when post exposure changes.
       if (bloomEnabled && (!reusedCapture || !glowReady || glowPostExposure !== postExposure.value)) {
