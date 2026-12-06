@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { launchBrowser } from './cdp.mjs';
+
+const chrome=process.env.CHROME_BIN;
+const base=process.env.SURV_TEST_URL??'http://127.0.0.1:4173/';
+const output=process.env.SURV_TEST_RESULTS??'test-results/application';
+const mode=process.env.SURV_TEST_MODE??'gpu';
+const preferences={renderScale:50,atmosphere:'low',galaxyVolume:'fast',antialias:'off',
+  exposureMode:'hdr',exposureEV:0,bloom:false,cloudDetail:false,performanceOverlay:true};
+const visible=selector=>`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[inert]');})()`;
+
+test('production application navigation and rendering', {timeout:900000}, async()=>{
+  assert.ok(chrome,'Set CHROME_BIN to a Chromium executable');
+  await mkdir(output,{recursive:true});
+  const browser=await launchBrowser({chrome,log:join(output,'chromium.log'),gpu:mode==='gpu'});
+  const {call,evaluate}=browser;
+  const report={mode,settings:preferences,scenes:[],checks:[]};
+  let stage='launch';
+  try{
+    await call('Emulation.setDeviceMetricsOverride',{width:640,height:480,deviceScaleFactor:1,mobile:false});
+    await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    await call('Page.addScriptToEvaluateOnNewDocument',{source:`
+      if (!localStorage.getItem('space-graphics-settings')) localStorage.setItem('space-graphics-settings',${JSON.stringify(JSON.stringify(preferences))});
+    `});
+    async function waitFor(expression, label, timeout=180000, allowError=false){
+      const end=performance.now()+timeout;
+      let state;
+      do{
+        try { state=await evaluate(`({ok:Boolean(${expression}),error:(()=>{const e=document.querySelector('.error-page:not([hidden])');return e&&e.getClientRects().length?e.innerText+'\\n'+(e.querySelector('pre')?.textContent??''):''})(),status:document.querySelector('.startup-label')?.textContent??document.querySelector('.flight-status')?.textContent??'',title:document.title})`); } catch(error) {
+          if(!/Execution context|Cannot find context|Inspected target navigated/.test(String(error)))throw error;
+          await sleep(300);continue;
+        }
+        if(state.error&&!allowError)throw Error(label+': '+state.error);
+        if(state.ok)return;
+        await sleep(300);
+      }while(performance.now()<end);
+      throw Error(label+' timed out: '+JSON.stringify(state));
+    }
+    async function click(selector){
+      await waitFor(visible(selector),selector);
+      // Interact with the real DOM/React handler. Scroll into view for narrow
+      // panels, but never bypass inert/disabled controls.
+      await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(e.disabled)throw Error('disabled control');e.scrollIntoView({block:'nearest'});e.click();})()`);
+    }
+    async function go(hash){await evaluate('location.hash='+JSON.stringify(hash));}
+    async function openMenu(name){
+      const selector='button[aria-controls="explorer-'+name+'"]';
+      if(!await evaluate(visible('#explorer-'+name)))await click(selector);
+      await waitFor(visible('#explorer-'+name),'menu '+name);
+    }
+    async function sceneReady(title, target){
+      await waitFor(`!document.querySelector('.startup-screen')&&document.querySelector('#space-canvas')?.dataset.ready==='true'&&document.querySelector('#explorer-title')?.textContent===${JSON.stringify(title)}&&!document.querySelector('.flight-status')?.textContent&&${visible('.explorer')}`,'scene '+title,300000);
+      if(target)await waitFor(`document.querySelector('#explorer-target-title')?.textContent===${JSON.stringify(target)}`,'target '+target);
+      await waitFor(`!document.querySelector('.performance-overlay .graphics-panel-heading button')?.disabled&&!!document.querySelector('.performance-overlay')`,'performance snapshot');
+      await sleep(700);
+    }
+    async function screenshot(name,canvasOnly=false){
+      let clip;
+      if(canvasOnly){
+        clip=await evaluate(`(()=>{const c=document.querySelector('#space-canvas'),r=c.getBoundingClientRect();const style=document.createElement('style');style.id='surv-test-capture';style.textContent='.explorer,.topbar,.scale-flight-marker{visibility:hidden!important}';document.head.append(style);return {x:Math.max(0,r.x),y:Math.max(0,r.y),width:Math.min(r.width,innerWidth-r.x),height:Math.min(r.height,innerHeight-r.y),scale:1};})()`);
+      }
+      try{
+        await sleep(200);
+        const {data}=await call('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false,...(clip?{clip}:{})});
+        await writeFile(join(output,name+'.png'),Buffer.from(data,'base64'));
+        return data;
+      }finally{
+        if(canvasOnly)await evaluate("document.getElementById('surv-test-capture')?.remove()");
+      }
+    }
+    async function pixelStats(a,b=a){
+      return evaluate(`(async()=>{async function pixels(data){const img=new Image();img.src='data:image/png;base64,'+data;await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const ctx=c.getContext('2d');ctx.drawImage(img,0,0);return {w:c.width,h:c.height,data:ctx.getImageData(0,0,c.width,c.height).data};}const a=await pixels(${JSON.stringify(a)}),b=await pixels(${JSON.stringify(b)});if(a.w!==b.w||a.h!==b.h)throw Error('image size changed');let sum=0,peak=0,lit=0,error=0,changed=0;for(let i=0;i<a.data.length;i+=4){let max=0;for(let c=0;c<3;c++){const v=a.data[i+c],d=Math.abs(v-b.data[i+c]);sum+=v;peak=Math.max(peak,v);error+=d;max=Math.max(max,d);}if(Math.max(a.data[i],a.data[i+1],a.data[i+2])>8)lit++;if(max>8)changed++;}return {width:a.w,height:a.h,mean:sum/(a.w*a.h*3),peak,lit,mae:error/(a.w*a.h*3),changedFraction:changed/(a.w*a.h)};})()`);
+    }
+    async function record(name,sceneOnly=true){
+      const rows=await evaluate(`Object.fromEntries([...document.querySelectorAll('.performance-overlay dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]))`);
+      const canvas=await evaluate(`(()=>{const c=document.querySelector('#space-canvas');return {width:c.width,height:c.height,clientWidth:c.clientWidth,clientHeight:c.clientHeight};})()`);
+      assert.ok(canvas.width>0&&canvas.height>0);
+      assert.equal(canvas.width,Math.max(1,Math.floor(canvas.clientWidth*.5)));
+      assert.equal(canvas.height,Math.max(1,Math.floor(canvas.clientHeight*.5)));
+      assert.ok(rows['드로 콜 장면 / HDR']&&!rows['드로 콜 장면 / HDR'].includes('—'),'missing draw-call telemetry');
+      const image=await screenshot(name,sceneOnly);
+      const pixels=await pixelStats(image);
+      assert.ok(pixels.peak>24&&pixels.lit>0&&pixels.peak-pixels.mean>5,'blank/flat scene '+name);
+      report.scenes.push({name,hash:await evaluate('location.hash'),canvas,rows,pixels});
+      console.log('SCENE',name,JSON.stringify({canvas,pixels,draws:rows['드로 콜 장면 / HDR'],resources:rows['텍스처 / 지오메트리']}));
+      return image;
+    }
+    const started=performance.now();
+    if(mode==='no-webgl'){
+      for(const hash of ['#galaxy','#system/orion/planet/selene','#system/noctis/black-hole/observe']){
+        stage=hash;
+        const url=new URL(base);url.searchParams.set('test-route',hash.slice(1));url.hash=hash;
+        await call('Page.navigate',{url:url.href});
+        await waitFor(`location.href===${JSON.stringify(url.href)}&&${visible('.error-screen')}`,hash,60000,true);
+        assert.match(await evaluate("document.querySelector('.error-screen h1').textContent"),/그래픽 연결을 시작하지 못했습니다/);
+        await screenshot('unavailable-'+hash.split('/').at(-1).replace('#',''));
+        report.checks.push(hash+' unavailable');
+      }
+      return;
+    }
+
+    await call('Page.navigate',{url:base+'#galaxy'});
+    stage='galaxy startup';
+    await sceneReady('은하 지도');
+    report.startupMs=performance.now()-started;
+    const initial=await record('galaxy');
+    stage='galaxy zoom and reset';
+    await openMenu('camera');
+    await click('#explorer-camera button[aria-label="확대"]');
+    await sleep(1500);
+    const zoom=await record('galaxy-zoom');
+    const changed=await pixelStats(initial,zoom);
+    assert.ok(changed.mae>.1,'zoom did not visibly change the scene');
+    await click('#explorer-camera button[aria-label="시점 초기화"]');
+    await sleep(1500);
+    const reset=await record('galaxy-reset');
+    const difference=await pixelStats(initial,reset);
+    assert.ok(difference.mae<=1&&difference.changedFraction<=.02,'galaxy reset image differs '+JSON.stringify(difference));
+    report.checks.push({galaxyReset:difference,zoom:changed});
+
+    stage='settings persistence';
+    await openMenu('settings');
+    const primary=await evaluate("Array.from(document.querySelectorAll('#explorer-settings > .graphics-option select'),e=>e.value)");
+    assert.deepEqual(primary,['50','low']);
+    await click('.graphics-quality-details summary');
+    assert.equal(await evaluate("document.querySelector('.graphics-quality-details').open"),true);
+    await evaluate(`(()=>{const e=document.querySelector('#explorer-settings > .graphics-option select');e.value='60';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).renderScale===60",'resolution persisted');
+    await evaluate(`(()=>{const e=document.querySelector('#explorer-settings > .graphics-option select');e.value='50';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).renderScale===50",'resolution restored');
+    report.checks.push('resolution persistence and advanced menu');
+
+    stage='search and catalog';
+    await openMenu('directory');
+    await evaluate(`(()=>{const e=document.querySelector('#explorer-directory input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'ORI');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await waitFor("document.querySelectorAll('.explorer-results button').length===1",'catalog search filter');
+    await click('.explorer-results button');
+    await openMenu('target');
+    await click('#explorer-target .details-link');
+    await waitFor(visible('.catalog'),'catalog');
+    assert.equal(await evaluate("document.querySelectorAll('.planet-card').length"),4);
+    await screenshot('catalog');
+
+    stage='rocky planet';
+    await click('.planet-card[href="#system/orion/planet/selene"]');
+    await sceneReady('행성 관측','셀레네');
+    await record('planet-selene');
+    stage='planet details and history';
+    await openMenu('target');
+    await click('#explorer-target .details-link');
+    await waitFor(visible('.dossier'),'planet details');
+    assert.equal(await evaluate("document.querySelector('.dossier h1').textContent"),'셀레네');
+    await screenshot('planet-details');
+    await evaluate('history.back()');
+    await sceneReady('행성 관측','셀레네');
+    await record('planet-return');
+    report.checks.push('catalog, details and browser history');
+    for(const [id,name] of [['vesper','베스퍼'],['nereid','네레이드'],['eira','에이라']]){
+      stage='planet '+id;
+      await go('#system/orion/planet/'+id);await sceneReady('행성 관측',name);await record('planet-'+id);
+    }
+    stage='orbit map';
+    await go('#system/orion/orbits');await sceneReady('궤도 지도');await record('orbits');
+    stage='stellar surface';
+    await go('#system/orion/star/observe');await sceneReady('항성 관측');await record('star');
+    stage='binary system';
+    await go('#system/s064/orbits');await sceneReady('궤도 지도');await record('binary-orbits');
+    await go('#system/s064/star/star-b/observe');await sceneReady('항성 관측');await record('binary-companion');
+    stage='black hole';
+    await go('#system/noctis/black-hole/observe');await sceneReady('블랙홀 관측');await record('black-hole');
+    stage='galaxy return';
+    await go('#galaxy');await sceneReady('은하 지도');await record('galaxy-return');
+    assert.equal(await evaluate("!!document.querySelector('.error-page')"),false);
+    report.checks.push('all scene transitions');
+  }catch(error){
+    report.failure={stage,message:error.stack??String(error)};
+    console.error('FAILED STAGE',stage,error.message);
+    for(const event of browser.events.filter(e=>e.method==='Runtime.exceptionThrown'||e.method==='Log.entryAdded'&&e.params.entry.level==='error').slice(-10))console.error(JSON.stringify(event));
+    try{const data=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(output,'failure.png'),Buffer.from(data.data,'base64'));}catch{}
+    try{await writeFile(join(output,'failure.html'),await evaluate('document.documentElement.outerHTML'));}catch{}
+    throw error;
+  }finally{
+    await writeFile(join(output,'report.json'),JSON.stringify(report,null,2));
+    await writeFile(join(output,'browser-events.json'),JSON.stringify(browser.events,null,2));
+    await browser.close();
+  }
+});

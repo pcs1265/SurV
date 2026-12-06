@@ -152,12 +152,61 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
+  application:
+    name: Production E2E / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [gpu, no-webgl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run production browser scenarios
+        shell: bash
+        env:
+          SURV_TEST_MODE: ${{ matrix.mode }}
+          SURV_TEST_RESULTS: test-results/application
+        run: |
+          set -euo pipefail
+          mkdir -p "$SURV_TEST_RESULTS"
+          export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          "$CHROME_BIN" --version > "$SURV_TEST_RESULTS/chrome-version.log"
+          npm run preview -- --port 4173 --strictPort > "$SURV_TEST_RESULTS/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/ > /dev/null
+          npm run test:e2e 2>&1 | tee "$SURV_TEST_RESULTS/test.log"
+      - name: Report scene diagnostics
+        if: always()
+        shell: bash
+        run: |
+          if [ -f test-results/application/report.json ]; then
+            node tests/browser/summarize.mjs test-results/application/report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: application-${{ matrix.mode }}
+          path: test-results/application/
+          if-no-files-found: ignore
+          retention-days: 14
   # Preserve the old aggregate check name for existing branch protection.
   build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     if: always()
-    needs: [unit, numerical, build, browser]
+    needs: [unit, numerical, build, browser, application]
     steps:
       - name: Require every test job to succeed
         env:
@@ -165,6 +214,7 @@ jobs:
           NUMERICAL: ${{ needs.numerical.result }}
           BUILD: ${{ needs.build.result }}
           BROWSER: ${{ needs.browser.result }}
+          APPLICATION: ${{ needs.application.result }}
         run: |
-          echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER"
-          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success && test "$BROWSER" = success
+          echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER; Application: $APPLICATION"
+          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success && test "$BROWSER" = success && test "$APPLICATION" = success
