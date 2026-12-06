@@ -127,6 +127,47 @@ for (let i = 0; i <= 1000; i++) {
   assert.ok(difference < 5e-8);
 }
 
+// Conservative ray rejection must not alter any contributing quadrature cell.
+function missesRadialSupport(observer, ray, near, far, radius) {
+  const speedSquared = ray[0] ** 2 + ray[2] ** 2;
+  const closest = speedSquared > 0
+    ? clamp(-(observer[0] * ray[0] + observer[2] * ray[2]) / speedSquared, near, far) : near;
+  const guard = 2 + 1e-5 * Math.max(Math.abs(observer[0]), Math.abs(observer[2]),
+    Math.max(Math.abs(ray[0]), Math.abs(ray[2])) * Math.max(Math.abs(near), Math.abs(far)));
+  return (observer[0] + ray[0] * closest) ** 2 + (observer[2] + ray[2] * closest) ** 2
+    >= (radius + guard) ** 2;
+}
+function missesDustHeight(observer, ray, near, far) {
+  const y0 = observer[1] + ray[1] * near, y1 = observer[1] + ray[1] * far;
+  const outer = 11350 + 2 + 1e-5 * Math.max(Math.abs(observer[1]),
+    Math.abs(ray[1]) * Math.max(Math.abs(near), Math.abs(far)));
+  return Math.min(y0, y1) > outer || Math.max(y0, y1) < -outer;
+}
+let seed = 613;
+const random = () => {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+};
+let radialRejected = 0, heightRejected = 0;
+for (let i = 0; i < 12000; i++) {
+  const observer = [(random() - .5) * 160000, (random() - .5) * 40000, (random() - .5) * 160000];
+  const y = 2 * random() - 1, az = random() * 2 * Math.PI;
+  const ray = [Math.sqrt(1 - y * y) * Math.cos(az), y, Math.sqrt(1 - y * y) * Math.sin(az)];
+  const near = random() * 20000, far = near + random() * 160000;
+  const radial = missesRadialSupport(observer, ray, near, far, 69000);
+  const vertical = missesDustHeight(observer, ray, near, far);
+  if (radial) radialRejected++;
+  if (vertical) heightRejected++;
+  for (let j = 0; j < 96; j++) {
+    const midpoint = near + (far - near) * (j + .5) / 96;
+    const half = .5 * (far - near) / 96 * Math.abs(ray[1]);
+    const point = observer.map((v, axis) => v + ray[axis] * midpoint);
+    if (radial) assert.ok(Math.hypot(point[0], point[2]) >= 69000);
+    if (vertical) assert.ok(Math.abs(point[1]) - half - 850 > 10500);
+  }
+}
+assert.ok(radialRejected > 0 && heightRejected > 0);
+
 function vertical(y, w, h) {
   y = Math.abs(y) / h; w /= h;
   if (w < 1e-5) return Math.exp(-y);
@@ -233,4 +274,4 @@ assert.ok(!shader.includes('planarHalfSpan'));
 assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
 assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
-  maxIntegratedRelativeDifference, results }, null, 2));
+  maxIntegratedRelativeDifference, radialRejected, heightRejected, results }, null, 2));
