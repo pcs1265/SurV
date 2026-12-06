@@ -30,8 +30,10 @@ export const auroraShader = /* glsl */ `
       // suffices, before center/curvature, exp and integral-table work.
       vec2 l = lateral.x + lateral.y * bounds;
       vec2 v = vertical.x + vertical.y * bounds;
-      if (min(l.x, l.y) > 4.00001 || max(l.x, l.y) < -4.00001
-        || min(v.x, v.y) > 4.00001 || max(v.x, v.y) < -4.00001) return 0.0;
+      vec2 guard = 1e-5 * (vec2(1.0) + abs(vec2(lateral.x, vertical.x))
+        + 0.5 * abs(vec2(lateral.y, vertical.y)));
+      if (min(l.x, l.y) > 4.0 + guard.x || max(l.x, l.y) < -4.0 - guard.x
+        || min(v.x, v.y) > 4.0 + guard.y || max(v.x, v.y) < -4.0 - guard.y) return 0.0;
       vec2 offset = vec2(lateral.x, vertical.x);
       vec2 slope = vec2(lateral.y, vertical.y);
       float curvature = dot(slope, slope);
@@ -163,7 +165,8 @@ export const auroraShader = /* glsl */ `
         // curtain rejection above is not sufficient to reject sharp bands.
         // A bound on the lateral coordinate avoids evaluating up to three
         // Gaussian columns whose original support is provably empty.
-        bool sharp = abs(offset) <= 4.00001 * width + .5 * abs(arcStep) + 1e-5;
+        bool sharp = abs(offset) <= 4.00001 * width + .5 * abs(arcStep)
+          + 1e-5 * (1.0 + abs(offset) + .5 * abs(arcStep));
         if (hydrogen) {
           if (sharp && strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
           if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
