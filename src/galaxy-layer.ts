@@ -8,7 +8,7 @@ import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { broadNoiseLattice, broadNoiseMin, broadNoiseSize } from './galaxy-noise-lut';
-import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent } from './galaxy-density-lut';
+import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent, bulgeDensityLut, bulgeLutSize, bulgeLutExtent } from './galaxy-density-lut';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
@@ -63,7 +63,16 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   broadNoiseTexture.format = RedFormat;
   broadNoiseTexture.minFilter = broadNoiseTexture.magFilter = LinearFilter;
   broadNoiseTexture.needsUpdate = true;
+  const bulgeTexture = new Data3DTexture(Uint16Array.from(bulgeDensityLut(), value => DataUtils.toHalfFloat(value)), ...bulgeLutSize);
+  bulgeTexture.type = HalfFloatType;
+  bulgeTexture.format = RedFormat;
+  bulgeTexture.minFilter = bulgeTexture.magFilter = LinearFilter;
+  bulgeTexture.needsUpdate = true;
   const medium = {
+    bulgeDensityField: { value: bulgeTexture },
+    bulgeInverseExtent: { value: new Vector3(...bulgeLutExtent.map(value => 1 / value) as [number, number, number]) },
+    bulgeUvScale: { value: new Vector3(...bulgeLutSize.map(value => (value - 1) / value) as [number, number, number]) },
+    bulgeUvOffset: { value: new Vector3(...bulgeLutSize.map(value => .5 / value) as [number, number, number]) },
     broadNoise: { value: broadNoiseTexture },
     broadNoiseMin: { value: new Vector3(...broadNoiseMin) },
     broadNoiseInverseSize: { value: new Vector3(...broadNoiseSize.map(value => 1 / value) as [number, number, number]) },
@@ -848,6 +857,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       radialTexture.dispose();
       laneTexture.dispose();
       broadNoiseTexture.dispose();
+      bulgeTexture.dispose();
       historyFresh = false;
       reuseVolumeHistory.value = false;
       historySource.value = null;
