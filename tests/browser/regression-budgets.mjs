@@ -31,12 +31,14 @@ export function counters(rows){
   if(!draws||!geometry||!resources)throw Error('Missing or invalid structural telemetry');
   return {sceneDraws:draws[0],postDraws:draws[1],triangles:geometry[0],points:geometry[1],textures:resources[0],geometries:resources[1]};
 }
-export function compareCounters(base,head){
+export function compareCounters(base,head,stableScene=false){
   const a=counters(base),b=counters(head);
   // An idle HDR cache hit is not comparable to a fresh scene submission.
   // Post and resource counts are still reported; only matched fresh scene
   // submissions enforce scene geometry/draw budgets.
-  const fresh=base['HDR 장면 캐시']==='새 캡처'&&head['HDR 장면 캐시']==='새 캡처';
+  // Local observations also include variable resource-bake passes; only
+  // the settled galaxy checkpoints have a fixed submission workload here.
+  const fresh=stableScene&&base['HDR 장면 캐시']==='새 캡처'&&head['HDR 장면 캐시']==='새 캡처';
   return Object.keys(counterBudgets).map(key=>{
     const comparable=fresh||!['sceneDraws','triangles','points'].includes(key);
     const maximum=limit(a[key],counterBudgets[key]);
