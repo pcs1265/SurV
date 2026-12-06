@@ -192,21 +192,28 @@ export function createEmissiveStar(
         float edge = max(fwidth(radius) * 0.72, 0.0001);
         float disk = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
         float cosine = sqrt(max(0.0, 1.0 - radius * radius));
-        vec3 body = diskToStar * vec3(point, cosine);
-        vec3 dx = dFdx(body), dy = dFdy(body);
-        float footprint = 32.0 * max(length(dx), length(dy));
-        float detail = 1.0 - smoothstep(0.36, 0.9, footprint);
         float textureContrast = 0.0;
-        if (radius < 1.0 && detail > 0.0 && surfaceContrast > 0.0) {
-          float contrast;
-          if (surfaceMapReady) {
-            vec2 encoded = textureGrad(surfaceMap, body, dx, dy).rg;
-            contrast = dot(encoded, vec2(65280.0, 255.0)) * (2.5 / 65535.0) - 1.25;
-          } else {
-            contrast = photospherePattern(body);
+        // The uniform branch keeps derivatives valid and avoids body-space
+        // transforms/derivatives for stars with no surface contrast.
+        if (surfaceContrast > 0.0) {
+          vec3 body = diskToStar * vec3(point, cosine);
+          vec3 dx = dFdx(body), dy = dFdy(body);
+          float footprint = 32.0 * max(length(dx), length(dy));
+          float detail = 1.0 - smoothstep(0.36, 0.9, footprint);
+          if (radius < 1.0 && detail > 0.0) {
+            float contrast;
+            if (surfaceMapReady) {
+              vec2 encoded = textureGrad(surfaceMap, body, dx, dy).rg;
+              contrast = dot(encoded, vec2(65280.0, 255.0)) * (2.5 / 65535.0) - 1.25;
+            } else {
+              contrast = photospherePattern(body);
+            }
+            textureContrast = contrast * surfaceContrast * detail;
           }
-          textureContrast = contrast * surfaceContrast * detail;
         }
+        // Fully transparent fragments have no effect on the HDR destination
+        // (normal blending, no depth writes). Keep the entire smooth limb.
+        if (disk <= 0.0) discard;
         float brightness = (1.0 - limbDarkening * (1.0 - cosine)) * (1.0 + textureContrast);
         vec3 captured = emission * brightness * radianceScale;
         // A bright star entering a dark-adapted view can temporarily exceed
