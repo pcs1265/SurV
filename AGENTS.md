@@ -20,7 +20,8 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 
 - `npm ci` installs the locked dependencies.
 - `npm run dev` starts the Vite development server on `http://127.0.0.1:5173/`.
-- `npm run check` runs the TypeScript compiler without emitting files.
+- `npm run check` validates theme consistency and runs the TypeScript compiler without emitting files.
+- `npm run check:theme` checks the interface palette and app metadata.
 - `npm run build` checks types and builds the static site into `dist/`.
 - `npm run preview` serves the build on `http://127.0.0.1:4173/`.
 
@@ -39,6 +40,13 @@ Use TypeScript and keep data and rendering independent of React. Use PascalCase 
 The renderer takes a scene and an independent camera. The observation screen uses a perspective camera with a fixed field of view. Observation zoom moves the camera along the orbit radius. Maps rotate with a single-pointer drag. They pan with a two-finger or Shift drag and zoom around the pointer or touch midpoint. Each planet has a world position and radius. Atmospheric heights are expressed as fractions of that radius. Optical depths are vertical columns at 550 nm for molecular and aerosol scattering, or three representative wavelengths for absorption. The shader integrates incoming and outgoing light paths using the same equations for every planet. The catalog uses illustrative optical parameters for its fictional atmospheres. The model uses single scattering and a spherical density profile.
 
 The HDR capture stores linear radiance in RGB and visible stellar coverage in alpha. Opaque non-emissive surfaces write zero coverage, atmospheric extinction attenuates it, and distant background stars leave it unchanged. Atmosphere blending adds scattered light to RGB separately from extinction. Bloom combines the visible stellar coverage and bright radiance before the display tone curve. When changing render layers, verify the composited frame with the star visible, occulted, and outside the frame.
+
+## Interface Color System
+
+- SurV uses amber `#e9b86a` as the primary brand and action color, slate `#8b9caf` as secondary UI, deep navy `#090d16` as background, and `#141b25` for panels. The CSS tokens in `style.css` are the interface palette; use semantic variables rather than hardcoded interaction colors.
+- Primary is for focus, selection, navigation targets and principal actions. Secondary is for non-selected annotations and supporting information. Reserve the gameplay tokens for energy (teal), life support/normal (lime), science (ice blue), warning (yellow), danger (red) and anomalies (violet); pair status colors with labels or icons, not color alone.
+- WebGL map annotations use `src/ui-colors.ts` and are checked against the CSS palette. Never recolor stellar spectra, planetary surfaces, atmospheric optics, accretion disks or radiance using UI tokens.
+- Keep PWA metadata and the 192/512 px app icons aligned with the palette. Run `npm run check:theme` to validate token parity, icon dimensions and palette, and baseline text contrast.
 
 ## Rendering Optimization Principles
 

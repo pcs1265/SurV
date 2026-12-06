@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build && node scripts/build-service-worker.mjs",
+    "build": "npm run check && vite build && node scripts/build-service-worker.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "check": "tsc --noEmit"
+    "check": "npm run check:theme && tsc --noEmit",
+    "check:theme": "node scripts/check-theme.mjs"
   },
   "type": "module",
   "private": true,

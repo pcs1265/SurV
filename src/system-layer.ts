@@ -23,6 +23,7 @@ import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker, createSolarTransmissionTarget } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
+import { mapColors } from './ui-colors';
 
 const detailTextureLimit = 2;
 function sceneTexture(data: Uint8Array, width: number, height: number) {
@@ -394,13 +395,13 @@ export function createSystemLayer(
   orbitGroup.visible = false;
   annotationScene.add(orbitGroup);
   const orbitMaterial = new LineBasicMaterial({
-    color: 0xb7c9ed, opacity: .78, transparent: true,
+    color: mapColors.orbit, opacity: .78, transparent: true,
     depthTest: false, depthWrite: false, toneMapped: false,
     blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
     blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
   });
   const selectedOrbitMaterial = orbitMaterial.clone();
-  selectedOrbitMaterial.color.setHex(0xcafa89);
+  selectedOrbitMaterial.color.set(mapColors.selectedOrbit);
   selectedOrbitMaterial.opacity = .95;
   const orbits = new Map<string, {
     line: LineLoop<BufferGeometry, LineBasicMaterial>;
