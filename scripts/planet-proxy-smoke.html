@@ -16,7 +16,7 @@ try{
   const scene=new Scene();
   const cameras=[new PerspectiveCamera(48,w/h,.1,500),new OrthographicCamera(-8,8,5.6,-5.6,.1,500)];
   cameras[0].setViewOffset(w,h,19,-11,w,h);
-  let checked=0,ambiguous=0,errors=0,visible=0;
+  let checked=0,ambiguous=0,errors=0,visible=0,depthBits=0;const mismatches=[];
   for(const camera of cameras){
     for(const translate of [false,true]){
       camera.position.set(translate?1e6:0,translate?-3e6:0,translate?2e6:0);
@@ -42,25 +42,36 @@ try{
       }
       renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
       renderer.render(scene,camera);
+      depthBits=gl.getParameter(gl.DEPTH_BITS);
       renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
       for(let y=0;y<h;y++)for(let x=0;x<w;x++){
         const p=new Vector3(2*(x+.5)/w-1,2*(y+.5)/h-1,0).applyMatrix4(camera.projectionMatrixInverse);
         const direction=camera.isPerspectiveCamera?p.clone().normalize():new Vector3(0,0,-1);
         const origin=camera.isPerspectiveCamera?new Vector3():new Vector3(p.x,p.y,0);
-        let nearest=Infinity,best=-1,edge=false;
+        let nearest=Infinity,best=-1,edge=false;const depths=[],tangents=[];
         for(let i=0;i<bodies.length;i++){
           const {center,r}=bodies[i],d=center.clone().sub(origin),t=d.dot(direction),b2=d.lengthSq()-t*t;
+          tangents.push(b2-r*r);
           if(Math.abs(b2-r*r)<1e-4)edge=true;
-          if(b2<r*r){const front=t-Math.sqrt(r*r-b2);if(Math.abs(front-nearest)<.0001)edge=true;if(front<nearest){nearest=front;best=i;}}
+          if(b2<r*r){
+            const front=t-Math.sqrt(r*r-b2),point=origin.clone().addScaledVector(direction,front);
+            const depth=.5+.5*point.applyMatrix4(camera.projectionMatrix).z;
+            depths.push({i,depth});
+            if(front<nearest){nearest=front;best=i;}
+          }
         }
+        // Depth ties within the actual framebuffer's quantization are not a
+        // meaningful occlusion disagreement; LEQUAL and draw order decide them.
+        depths.sort((a,b)=>a.depth-b.depth);
+        if(depths.length>1&&depths[1].depth-depths[0].depth<=2/(2**depthBits-1))edge=true;
         if(edge){ambiguous++;continue;}
         checked++;if(best>=0)visible++;
-        for(let k=0;k<3;k++)if(pixels[4*(y*w+x)+k] !== (best===k?255:0)){errors++;break;}
+        for(let k=0;k<3;k++)if(pixels[4*(y*w+x)+k] !== (best===k?255:0)){errors++;if(mismatches.length<10)mismatches.push({x,y,perspective:camera.isPerspectiveCamera===true,translate,best,actual:Array.from(pixels.subarray(4*(y*w+x),4*(y*w+x)+3)),depths,tangents});break;}
       }
       scene.clear();for(const m of materials)m.dispose();
     }
   }
-  if(errors||visible<1000)throw Error('analytic sphere mask/depth mismatch '+JSON.stringify({errors,visible,checked,ambiguous}));
+  if(errors||visible<1000)throw Error('analytic sphere mask/depth mismatch '+JSON.stringify({errors,visible,checked,ambiguous,depthBits,mismatches}));
   // Compile and execute all three production proxy shader families, not
   // only the test's diagnostic fragment. Null samplers receive the correct
   // Three.js fallback texture for their declared sampler type.
@@ -84,7 +95,7 @@ try{
     if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
     productionShaders++;
   }
-  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,productionShaders});
+  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,depthBits,productionShaders});
 }catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
 finally{renderer?.setRenderTarget(null);quad?.dispose();target?.dispose();renderer?.dispose();}
 </script></body></html>
