@@ -1,5 +1,5 @@
 import {
-  Camera, HalfFloatType, Matrix3, Matrix4, Mesh, NearestFilter, PerspectiveCamera, PlaneGeometry, RepeatWrapping,
+  BufferGeometry, Camera, Float32BufferAttribute, HalfFloatType, Matrix3, Matrix4, Mesh, NearestFilter, PerspectiveCamera, RepeatWrapping,
   Scene, ShaderMaterial, Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { galaxyFocalLength } from './galaxy-camera';
@@ -37,7 +37,8 @@ export function createBlackHoleSky(
   renderer: WebGLRenderer, scene: Scene, radianceScale: { value: number }, drawPanorama: (position: Vec3) => void,
   lensedStars: ReturnType<typeof createLensedStarCatalog>, skyGain: { value: number }, pointGain: { value: number },
 ) {
-  const geometry = new PlaneGeometry(2, 2);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0], 3));
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const texture = new WebGLRenderTarget(1, 1, {
     depthBuffer: false, wrapS: RepeatWrapping,
@@ -93,16 +94,17 @@ export function createBlackHoleSky(
       lensedStars.prepare(position, focal, renderer.getPixelRatio());
       const limit = constrained ? Math.min(maxSkyWidth, 1536) : maxSkyWidth;
       const width = Math.min(limit, Math.max(2048, 512 * Math.ceil(2 * Math.PI * focal / 512)));
-      if (bakedAt !== position || texture.width !== width) {
+      if (!bakedAt || position.some((value, i) => value !== bakedAt![i]) || texture.width !== width) {
         texture.setSize(width, width / 2);
         const previousTarget = renderer.getRenderTarget();
+        const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
         renderer.setRenderTarget(texture);
         try {
           drawPanorama(position);
         } finally {
-          renderer.setRenderTarget(previousTarget);
+          renderer.setRenderTarget(previousTarget, face, level);
         }
-        bakedAt = position;
+        bakedAt = [position[0], position[1], position[2]];
       }
       background.visible = true;
       perspective.value = camera instanceof PerspectiveCamera;
