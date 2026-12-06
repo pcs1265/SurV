@@ -13,6 +13,7 @@ import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
 import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { createSystemLayer } from './system-layer';
+import { sameSpaceCamera, snapshotSpaceCamera } from './space-camera-cache';
 
 const scaleFlightDuration = 1800;
 const frameHistoryWindow = 2000;
@@ -555,7 +556,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     galaxyCapture = undefined;
     if (local && sceneSystem) {
       const revision = localSceneRevision;
-      const canReuse = progress === 1 && !flying && settings.exposureMode === 'auto';
+      // The capture revision includes all scene/asset changes. Manual and
+      // artistic HDR modes can reuse an unchanged capture just like auto.
+      const canReuse = progress === 1 && !flying;
       const last = localCapture;
       if (canReuse && last && last.revision === revision
         && last.width === canvas.width && last.height === canvas.height && last.density === density
@@ -739,8 +742,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       invalidate();
     },
     setPlanetPosition(id: string, position: Vec3) {
-      localSceneRevision++;
-      systemLayer.setPlanetPosition(id, position);
+      if (systemLayer.setPlanetPosition(id, position)) localSceneRevision++;
     },
     prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
     showOrbits: systemLayer.showOrbits,
@@ -754,9 +756,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setCamera(camera: SpaceCamera, hours: number) {
       resizeViewport();
-      systemLayer.prepareCamera(camera);
+      if (local && local.hours === hours && sameSpaceCamera(local.camera, camera)) {
+        systemLayer.prepareCamera(local.camera);
+        return;
+      }
+      const snapshot = snapshotSpaceCamera(camera);
+      systemLayer.prepareCamera(snapshot);
       localSceneRevision++;
-      local = { camera, hours };
+      local = { camera: snapshot, hours };
     },
     dispose() {
       disposed = true;
