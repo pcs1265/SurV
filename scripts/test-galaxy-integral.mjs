@@ -81,6 +81,93 @@ function filtered(p, foot, freq) {
   const w = Math.hypot(...foot.map((v, i) => v * freq[i]));
   return w >= 1.5 ? .5 : mix(cloud(p.map((v, i) => v * freq[i])), .5, smooth(.5, 1.5, w));
 }
+const noiseFrequencies = [[.00043, .0018, .00043], [.0016, .004, .0016], [.0054, .011, .0054]];
+function rayNoiseWidths(ray, band) {
+  return noiseFrequencies.map(freq => ray.reduce((sum, value, i) => sum + (2 * band * value * freq[i]) ** 2, 0));
+}
+function filteredHoisted(p, pixel, freq, longitudinalSquared) {
+  const squared = longitudinalSquared + pixel * pixel * freq.reduce((sum, v) => sum + v * v, 0);
+  if (squared >= 2.25) return .5;
+  return mix(cloud(p.map((v, i) => v * freq[i])), .5, smooth(.5, 1.5, Math.sqrt(squared)));
+}
+function meanTransmission(tau, through) {
+  if (tau < 1e-12) return 1;
+  const absorbed = tau < .01 ? tau * (1 - tau * (.5 - tau / 6)) : 1 - through;
+  return absorbed / tau;
+}
+
+// Exercise the original and factored footprint on arbitrary directions,
+// including almost-zero and non-unit directions in the point shader.
+let maxFilterDifference = 0;
+for (let i = 0; i <= 500; i++) {
+  const y = -1 + 2 * i / 500, az = i * 2.399963229728653;
+  const base = [Math.sqrt(1 - y * y) * Math.cos(az), y, Math.sqrt(1 - y * y) * Math.sin(az)];
+  for (const scale of [0, 1e-5, .1, .5, .999, 1, 1.5]) {
+    const ray = base.map(v => v * scale);
+    const band = mix(1000, 300, smooth(.12, .70, Math.abs(ray[1])));
+    const widths = rayNoiseWidths(ray, band);
+    const p = [20000 * Math.sin(az), 3000 * y, 27000 * Math.cos(az)];
+    for (const pixel of [0, 1, 150, 500, 3000, 10000]) {
+      const foot = ray.map(v => Math.hypot(2 * band * v, pixel));
+      for (let n = 0; n < noiseFrequencies.length; n++) {
+        const f = noiseFrequencies[n];
+        const difference = Math.abs(filtered(p, foot, f) - filteredHoisted(p, pixel, f, widths[n]));
+        maxFilterDifference = Math.max(maxFilterDifference, difference);
+        assert.ok(difference < 1e-12);
+      }
+    }
+  }
+}
+let maxMeanDifference = 0;
+for (let i = 0; i <= 1000; i++) {
+  const tau = 10 ** (-15 + 18 * i / 1000);
+  const reference = tau < 1e-12 ? 1 : -Math.expm1(-tau) / tau;
+  const difference = Math.abs(meanTransmission(tau, Math.exp(-tau)) - reference);
+  maxMeanDifference = Math.max(maxMeanDifference, difference);
+  assert.ok(difference < 5e-8);
+}
+
+// Conservative ray rejection must not alter any contributing quadrature cell.
+function missesRadialSupport(observer, ray, near, far, radius) {
+  const speedSquared = ray[0] ** 2 + ray[2] ** 2;
+  const closest = speedSquared > 0
+    ? clamp(-(observer[0] * ray[0] + observer[2] * ray[2]) / speedSquared, near, far) : near;
+  const guard = 2 + 1e-5 * Math.max(Math.abs(observer[0]), Math.abs(observer[2]),
+    Math.max(Math.abs(ray[0]), Math.abs(ray[2])) * Math.max(Math.abs(near), Math.abs(far)));
+  return (observer[0] + ray[0] * closest) ** 2 + (observer[2] + ray[2] * closest) ** 2
+    >= (radius + guard) ** 2;
+}
+function missesDustHeight(observer, ray, near, far) {
+  const y0 = observer[1] + ray[1] * near, y1 = observer[1] + ray[1] * far;
+  const outer = 11350 + 2 + 1e-5 * Math.max(Math.abs(observer[1]),
+    Math.abs(ray[1]) * Math.max(Math.abs(near), Math.abs(far)));
+  return Math.min(y0, y1) > outer || Math.max(y0, y1) < -outer;
+}
+let seed = 613;
+const random = () => {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+};
+let radialRejected = 0, heightRejected = 0;
+for (let i = 0; i < 12000; i++) {
+  const observer = [(random() - .5) * 160000, (random() - .5) * 40000, (random() - .5) * 160000];
+  const y = 2 * random() - 1, az = random() * 2 * Math.PI;
+  const ray = [Math.sqrt(1 - y * y) * Math.cos(az), y, Math.sqrt(1 - y * y) * Math.sin(az)];
+  const near = random() * 20000, far = near + random() * 160000;
+  const radial = missesRadialSupport(observer, ray, near, far, 69000);
+  const vertical = missesDustHeight(observer, ray, near, far);
+  if (radial) radialRejected++;
+  if (vertical) heightRejected++;
+  for (let j = 0; j < 96; j++) {
+    const midpoint = near + (far - near) * (j + .5) / 96;
+    const half = .5 * (far - near) / 96 * Math.abs(ray[1]);
+    const point = observer.map((v, axis) => v + ray[axis] * midpoint);
+    if (radial) assert.ok(Math.hypot(point[0], point[2]) >= 69000);
+    if (vertical) assert.ok(Math.abs(point[1]) - half - 850 > 10500);
+  }
+}
+assert.ok(radialRejected > 0 && heightRejected > 0);
+
 function vertical(y, w, h) {
   y = Math.abs(y) / h; w /= h;
   if (w < 1e-5) return Math.exp(-y);
@@ -90,7 +177,7 @@ function vertical(y, w, h) {
 
 const observer = armPosition(1, .45, -.3, 55);
 const az0 = Math.atan2(-observer[2], -observer[0]);
-function integrate(angle, az, steps, oldGrid = false) {
+function integrate(angle, az, steps, oldGrid = false, hoisted = false) {
   const ray = [Math.cos(angle) * Math.cos(az), Math.sin(angle), Math.cos(angle) * Math.sin(az)];
   const ext = [76000, 14500, 76000], p = observer.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
   const a = v.reduce((s, x) => s + x * x, 0), b = p.reduce((s, x, i) => s + x * v[i], 0);
@@ -104,6 +191,7 @@ function integrate(angle, az, steps, oldGrid = false) {
   const clo = Math.asinh(-closest / scale), chi = Math.asinh((far - closest) / scale);
   const cb = .35 * (1 - smooth(.015, .13, slope)) * (1 - smooth(4000, 18000, impact));
   const band = mix(1000, 300, smooth(.12, .70, slope));
+  const widths = hoisted ? rayNoiseWidths(ray, band) : undefined;
   let start = 0, L = [0, 0, 0], T = [1, 1, 1];
   for (let i = 0; i < steps; i++) {
     const f = (i + 1) / steps;
@@ -128,9 +216,11 @@ function integrate(angle, az, steps, oldGrid = false) {
     const boxy = ((bx / 11800) ** 4 + (by / 2700) ** 4 + (y / 1600) ** 4) ** .25;
     const old = rd * A * (5.4 * V(920) + .48 * V(2900));
     const bulge = 7.2 * Math.exp(-1.7 * boxy) + 15 * Math.exp(-1.35 * Math.hypot(x / 1900, y / 1150, z / 1900));
-    const tr = tracer(x, y, z), foot = ray.map(v => Math.hypot(2 * band * v, pixel));
-    const br = filtered(point, foot, [.00043, .0018, .00043]), cl = filtered(point, foot, [.0016, .004, .0016]);
-    const fi = filtered(point, foot, [.0054, .011, .0054]);
+    const tr = tracer(x, y, z), foot = hoisted ? undefined : ray.map(v => Math.hypot(2 * band * v, pixel));
+    const noise = n => hoisted
+      ? filteredHoisted(point, pixel, noiseFrequencies[n], widths[n])
+      : filtered(point, foot, noiseFrequencies[n]);
+    const br = noise(0), cl = noise(1), fi = noise(2);
     const molecular = .35 + 1.3 * smooth(.25, .75, .48 * br + .34 * cl + .18 * fi);
     const young = edge * ry * (.085 * A + 15 * R + 5 * tr + 6 * B) * V(440);
     const ion = edge * ry * (57 * B + 4.5 * tr) * V(175);
@@ -143,21 +233,29 @@ function integrate(angle, az, steps, oldGrid = false) {
       const emission = old * [.91, .76, .56][c] + bulge * [1.35, .95, .53][c]
         + young * [.46, .79, 1.58][c] + ion * [1.35, .23, .54][c]
         + ((.08 * old + .04 * bulge) * [.91, .76, .56][c] + .045 * young * [.55, .81, 1.25][c]) * (1 - Math.exp(-.2 * dust)) * .1;
-      L[c] += T[c] * emission * ds / 48000 * (tau > 1e-12 ? -Math.expm1(-tau) / tau : 1);
-      T[c] *= Math.exp(-tau);
+      const through = Math.exp(-tau);
+      const mean = hoisted ? meanTransmission(tau, through) : (tau > 1e-12 ? -Math.expm1(-tau) / tau : 1);
+      L[c] += T[c] * emission * ds / 48000 * mean;
+      T[c] *= through;
     }
   }
   return L.reduce((s, x, i) => s + x * [.2126, .7152, .0722][i], 0);
 }
 
 const results = [];
+let maxIntegratedRelativeDifference = 0;
 for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
   const old = [], current = [];
   for (let i = -120; i <= 120; i++) {
     const angle = i * .1 * Math.PI / 180, fine = integrate(angle, az, 640);
     assert.ok(fine > 0 && Number.isFinite(fine));
     old.push(100 * (integrate(angle, az, 40, true) / fine - 1));
-    current.push(100 * (integrate(angle, az, 96) / fine - 1));
+    const baseline = integrate(angle, az, 96);
+    const optimized = integrate(angle, az, 96, false, true);
+    const difference = Math.abs(optimized / baseline - 1);
+    maxIntegratedRelativeDifference = Math.max(maxIntegratedRelativeDifference, difference);
+    assert.ok(difference < 1e-6);
+    current.push(100 * (optimized / fine - 1));
   }
   const stats = errors => {
     const absolute = errors.map(Math.abs).sort((a, b) => a - b);
@@ -173,4 +271,7 @@ const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
 assert.ok(!shader.includes('planarHalfSpan'));
-console.log(JSON.stringify({ restoredArm, restoredFormation, results }, null, 2));
+assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
+assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
+console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
+  maxIntegratedRelativeDifference, radialRejected, heightRejected, results }, null, 2));
