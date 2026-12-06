@@ -47,7 +47,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const fract = x => x - Math.floor(x);
 const densityTables = new Function(plain(source('galaxy-density-lut.ts')) +
-  '\nreturn { radialLutSize, radialLutRadius, barLutWidth, barLutHeight, barLutExtent, radialDensityLut, barLaneLut, radialFactors, barLaneDensity };')();
+  '\nreturn { radialLutSize, radialLutRadius, barLutWidth, barLutHeight, barLutExtent, radialDensityLut, barLaneLut, radialFactors, barLaneDensity, bulgeLutSize, bulgeLutExtent, bulgeDensity, bulgeDensityLut };')();
 // Positive half-float truncation bounds the storage error (round-to-nearest
 // implementations have smaller per-texel error).
 const half = x => {
@@ -58,6 +58,29 @@ const half = x => {
 const radialTable = Float32Array.from(densityTables.radialDensityLut(), half);
 const barTable = Float32Array.from(densityTables.barLaneLut(), half);
 const { radialLutSize, radialLutRadius, barLutWidth, barLutHeight, barLutExtent } = densityTables;
+const { bulgeLutSize, bulgeLutExtent } = densityTables;
+const bulgeTable = Float32Array.from(densityTables.bulgeDensityLut(), x => Math.sign(x) * half(Math.abs(x)));
+function sampleBulge(x, z, y) {
+  const [w,h,d] = bulgeLutSize;
+  const p = [x,z,y].map((v,i)=>clamp(Math.sqrt(Math.abs(v)/bulgeLutExtent[i]),0,1)*(bulgeLutSize[i]-1));
+  const a=p.map(Math.floor), b=a.map((v,i)=>Math.min(v+1,bulgeLutSize[i]-1)), f=p.map((v,i)=>v-a[i]);
+  const read=(i,j,k)=>bulgeTable[i+w*(j+h*k)];
+  const row=(j,k)=>mix(read(a[0],j,k),read(b[0],j,k),f[0]);
+  return 2**mix(mix(row(a[1],a[2]),row(b[1],a[2]),f[1]),
+    mix(row(a[1],b[2]),row(b[1],b[2]),f[1]),f[2]);
+}
+let bulgeSeed=629;
+const bulgeRandom=()=>{bulgeSeed=(Math.imul(bulgeSeed,1664525)+1013904223)>>>0;return bulgeSeed/4294967296};
+let bulgeMaxRelative=0,bulgeBrightRelative=0,bulgeMaxAbsolute=0;
+for(let i=0;i<200000;i++){
+  const p=bulgeLutExtent.map(v=>v*bulgeRandom()**(i%3+1)*(bulgeRandom()<.5?-1:1));
+  const expected=densityTables.bulgeDensity(...p),actual=sampleBulge(...p);
+  const relative=Math.abs(actual/expected-1);
+  bulgeMaxRelative=Math.max(bulgeMaxRelative,relative);
+  if(expected>.001)bulgeBrightRelative=Math.max(bulgeBrightRelative,relative);
+  bulgeMaxAbsolute=Math.max(bulgeMaxAbsolute,Math.abs(actual-expected));
+}
+assert.ok(bulgeMaxRelative<.025&&bulgeBrightRelative<.012&&bulgeMaxAbsolute<.1);
 function sampleRadial(r) {
   const u = clamp(r / radialLutRadius, 0, 1) * (radialLutSize - 1);
   const i = Math.floor(u), j = Math.min(radialLutSize - 1, i + 1);
@@ -216,7 +239,7 @@ function vertical(y, w, h) {
 
 const observer = armPosition(1, .45, -.3, 55);
 const az0 = Math.atan2(-observer[2], -observer[0]);
-function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025, rgb = false) {
+function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025, rgb = false, bakedBulge = false, adaptive = false, work = undefined) {
   const ray = [Math.cos(angle) * Math.cos(az), Math.sin(angle), Math.cos(angle) * Math.sin(az)];
   const ext = [76000, 14500, 76000], p = camera.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
   const a = v.reduce((s, x) => s + x * x, 0), b = p.reduce((s, x, i) => s + x * v[i], 0);
@@ -225,6 +248,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
   const near = Math.max(0, (-b - Math.sqrt(determinant)) / a);
   const far = (-b + Math.sqrt(determinant)) / a;
   if (far <= near) return rgb ? [0,0,0] : 0;
+  if (adaptive && steps === 64) steps = Math.min(64,32+32*Math.max((far-near)*Math.hypot(ray[0],ray[2])/30000,(far-near)/85000));
   const lo = Math.asinh((camera[1] + ray[1] * near) / 330), hi = Math.asinh((camera[1] + ray[1] * far) / 330);
   const slope = Math.abs(ray[1]), blend = smooth(oldGrid ? .006 : .00005, oldGrid ? .065 : .0002, slope);
   const planar = Math.max(.0001, Math.hypot(ray[0], ray[2]));
@@ -237,9 +261,10 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
   const widths = hoisted ? rayNoiseWidths(ray, band) : undefined;
   let start = near, L = [0, 0, 0], T = [1, 1, 1];
   for (let i = 0; i < steps; i++) {
-    const f = (i + 1) / steps;
+    if(work) work.cells++;
+    const f = Math.min(1,(i + 1) / steps);
     let end = mix(near, far, f);
-    if (i === steps - 1) end = far;
+    if (f >= 1) end = far;
     else {
       if (blend > 0) end = mix(end, clamp((Math.sinh(mix(lo, hi, f)) * 330 - camera[1]) / ray[1], near, far), blend);
       if (!oldGrid && cb > 0) end = mix(end, clamp(closest + scale * Math.sinh(mix(clo, chi, f)), near, far), cb);
@@ -259,7 +284,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
     const bx = .22 * x + .9755 * z, by = -.9755 * x + .22 * z;
     const boxy = ((bx / 11800) ** 4 + (by / 2700) ** 4 + (y / 1600) ** 4) ** .25;
     const old = rd * A * (5.4 * V(920) + .48 * V(2900));
-    const bulge = 7.2 * Math.exp(-1.7 * boxy) + 15 * Math.exp(-1.35 * Math.hypot(x / 1900, y / 1150, z / 1900));
+    const bulge = bakedBulge ? sampleBulge(bx, by, y) : 7.2 * Math.exp(-1.7 * boxy) + 15 * Math.exp(-1.35 * Math.hypot(x / 1900, y / 1150, z / 1900));
     const tr = tracer(x, y, z), foot = hoisted ? undefined : ray.map(v => Math.hypot(2 * band * v, pixel));
     const noise = n => hoisted
       ? filteredHoisted(point, pixel, noiseFrequencies[n], widths[n])
@@ -342,7 +367,7 @@ for (const [camera, angle, az] of [
 ]) for (const spacing of [.0025,.008]) {
   const w=25,h=25, grid=[];
   for(let y=0;y<h;y++) for(let x=0;x<w;x++)
-    grid.push(integrate(angle+(y-12)*spacing,az+(x-12)*spacing,64,false,true,true,camera,spacing,true));
+    grid.push(integrate(angle+(y-12)*spacing,az+(x-12)*spacing,64,false,true,true,camera,spacing,true,true,true));
   const peak=Math.max(1e-12,...grid.flat());
   let accepted=0, maximum=0, sum=0;
   for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
@@ -379,7 +404,7 @@ const translationResults = [];
     function ray(x,y){return norm(add(add(forward,mul(right,(2*(x+.5)/w-1)/sx)),mul(up,(2*(y+.5)/h-1)/sy)));}
     function project(d){const z=dot(d,forward);if(z<=0)return;return [(sx*dot(d,right)/z+1)*w/2-.5,(sy*dot(d,up)/z+1)*h/2-.5];}
     function angle(x,y){const d=ray(x,y);return Math.max(length(sub(ray(x+(Math.floor(x)%2?-1:1),y),d)),length(sub(ray(x,y+(Math.floor(y)%2?-1:1)),d)));}
-    function integrateAt(x,y){const d=ray(x,y);return integrate(Math.asin(d[1]),Math.atan2(d[2],d[0]),64,false,true,true,position,angle(x,y),true);}
+    function integrateAt(x,y){const d=ray(x,y);return integrate(Math.asin(d[1]),Math.atan2(d[2],d[0]),64,false,true,true,position,angle(x,y),true,true,true);}
     return {position,ray,project,angle,integrateAt,w,h};
   }
   function translationGuard(before,after,d,pa){
@@ -430,6 +455,52 @@ const translationResults = [];
   assert.equal(translationGuard(far,jump,jump.ray(240,180),jump.angle(240,180)),undefined);
 }
 
+// Isolate the new bulge field at full quality and compare the continuous
+// performance grid against the previous fixed 64-cell grid.
+let bulgeRayRelative=0,bulgeRayRgbRelative=0,bulgeRays=0;
+let adaptiveMax=0,adaptiveRGBMax=0,adaptiveRays=0;
+const baselineWork={cells:0},adaptiveWork={cells:0};
+const adaptiveErrors=[];
+const luminance=v=>v.reduce((sum,x,k)=>sum+x*[.2126,.7152,.0722][k],0);
+function compareAdaptive(angle,az,camera,spacing){
+  const a=integrate(angle,az,64,false,true,true,camera,spacing,true,true,false,baselineWork);
+  const b=integrate(angle,az,64,false,true,true,camera,spacing,true,true,true,adaptiveWork);
+  const peak=Math.max(...a);
+  if(peak<=1e-9)return;
+  adaptiveRays++;
+  const error=Math.abs(luminance(b)/luminance(a)-1);
+  adaptiveErrors.push(error);
+  adaptiveMax=Math.max(adaptiveMax,error);
+  adaptiveRGBMax=Math.max(adaptiveRGBMax,...a.map((v,k)=>Math.abs(v-b[k])/peak));
+}
+for(const camera of [[0,120000,0],[0,30000,0],[0,5000,0],[0,1000,0],[0,0,0],
+  [27000,55,0],[60000,5000,0],[0,-30000,0],[0,2000,120000],[40000,600,30000]]){
+  for(const spacing of [.0005,.0025,.008])for(let j=0;j<144;j++){
+    const az=j*2.399963229728653,angle=Math.asin(-1+2*(j+.5)/144);
+    const a=integrate(angle,az,96,false,true,true,camera,spacing,true,false);
+    const b=integrate(angle,az,96,false,true,true,camera,spacing,true,true);
+    const peak=Math.max(...a);
+    if(peak>1e-9){
+      bulgeRays++;
+      bulgeRayRelative=Math.max(bulgeRayRelative,Math.abs(luminance(b)/luminance(a)-1));
+      bulgeRayRgbRelative=Math.max(bulgeRayRgbRelative,...a.map((v,k)=>Math.abs(v-b[k])/peak));
+    }
+    compareAdaptive(angle,az,camera,spacing);
+  }
+}
+for(let j=0;j<180;j++)compareAdaptive((j%15-7)*.0002,j*2.399963229728653,[27000,55,0],.0025);
+assert.ok(bulgeRayRelative<.012&&bulgeRayRgbRelative<.012);
+adaptiveErrors.sort((a,b)=>a-b);
+const adaptiveP95=adaptiveErrors[Math.floor(.95*adaptiveErrors.length)];
+assert.ok(adaptiveMax<.008&&adaptiveRGBMax<.008&&adaptiveP95<.003);
+assert.ok(adaptiveWork.cells<.9*baselineWork.cells);
+// At an integer crossing all previous node coordinates tend continuously
+// to their old positions; the extra final cell starts with zero width.
+for(let n=32;n<64;n++){
+  const e=1e-7, left=n-e,right=n+e;
+  for(let j=0;j<=n;j++)assert.ok(Math.abs(Math.min(1,j/left)-Math.min(1,j/right))<1e-8);
+  assert.ok(1-n/right<1e-8);
+}
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
@@ -438,4 +509,5 @@ assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
 assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
   maxIntegratedRelativeDifference, radialRejected, heightRejected, radialLutError, laneLutError,
-  maxLutRelativeDifference, extraLutRays, checkerResults, translationResults, results }, null, 2));
+  maxLutRelativeDifference, extraLutRays, checkerResults, translationResults, bulgeRays, bulgeMaxRelative, bulgeBrightRelative, bulgeMaxAbsolute,
+  bulgeRayRelative, bulgeRayRgbRelative, adaptiveRays, adaptiveMax, adaptiveRGBMax, adaptiveP95, baselineWork, adaptiveWork, results }, null, 2));

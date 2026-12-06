@@ -2,6 +2,10 @@
 export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
   uniform highp sampler3D broadNoise;
+  uniform highp sampler3D bulgeDensityField;
+  uniform vec3 bulgeInverseExtent;
+  uniform vec3 bulgeUvScale;
+  uniform vec3 bulgeUvOffset;
   uniform vec3 broadNoiseMin;
   uniform vec3 broadNoiseInverseSize;
   uniform vec3 formationSpan;
@@ -208,12 +212,11 @@ export const galacticMedium = /* glsl */ `
       float thick = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 2900.0);
       result.oldDisk = radial.r * arms.a
         * (5.4 * thin + 0.48 * thick) * inverseFlare;
-      // Triaxial bar connects the inner ends of the existing main arms.
-      vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
-      vec3 barSquared = bar * bar;
-      float boxy = sqrt(sqrt(dot(barSquared, barSquared)));
-      vec3 nucleus = vec3(point.xz / 1900.0, point.y / 1150.0);
-      result.bulge = 7.2 * exp(-1.7 * boxy) + 15.0 * exp(-1.35 * length(nucleus));
+      // Logarithmic positive-octant 3D field for the same triaxial bar
+      // and compact nucleus. Keep the analytic thin-disk cell averages.
+      vec3 bulgeUv = sqrt(abs(vec3(barPlane, point.y)) * bulgeInverseExtent)
+        * bulgeUvScale + bulgeUvOffset;
+      result.bulge = exp2(textureLod(bulgeDensityField, bulgeUv, 0.0).r);
     }
 
     if (noDustOrYoung) return result;
@@ -483,18 +486,24 @@ export const galacticMedium = /* glsl */ `
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, int sampleCount) {
-    // A fixed quadrature grid avoids horizontal bands at the integer
-    // sample-count boundaries. Keep the continuous altitude mapping to
-    // concentrate samples in the disk, without changing the grid topology.
+    // High quality retains the 96-cell grid. In performance passes,
+    // the analytic vertical cell average needs fewer samples when the
+    // planar path is short. Use a continuous effective count: at integer
+    // crossings the final cell shrinks to zero, instead of redistributing
+    // every node abruptly. The density filter remains independent of count.
     const int steps = 96;
-    // The reduced grid is uniform for the entire volume pass, never
-    // selected per pixel. This avoids integer sample-count bands.
-    int count = clamp(sampleCount, 1, steps);
-    float inverseCount = 1.0 / float(count);
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
+      float effectiveCount = float(clamp(sampleCount, 1, steps));
+      if (sampleCount == 64) {
+        float totalLength = span.y - span.x;
+        float planarLength = totalLength * length(ray.xz);
+        effectiveCount = min(effectiveCount, 32.0 + 32.0 * max(planarLength / 30000.0, totalLength / 85000.0));
+      }
+      int count = int(ceil(effectiveCount));
+      float inverseCount = 1.0 / effectiveCount;
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       vec2 supportSpan = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
       ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, supportSpan);
