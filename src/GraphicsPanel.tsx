@@ -134,6 +134,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['GPU 합계', gpuTotal],
     ['렌더링 해상도', buffer],
     ['해상도 비율', appliedScale],
+    ...(snapshot?.galaxyVolumeSize ? [['은하 볼륨 / 광선 샘플', `${snapshot.galaxyVolumeSize[0]} × ${snapshot.galaxyVolumeSize[1]}px / ${snapshot.galaxyVolumeSamples ?? '—'}회`]] : []),
     ['광선 품질 / MSAA', snapshot
       ? `${snapshot.atmosphereDetail === undefined ? '—' : Math.round(snapshot.atmosphereDetail * 100) + '%'} / ${snapshot.samples ? snapshot.samples + '×' : '끔'}` : '—'],
   ];
@@ -161,7 +162,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
-      `설정 — 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
+      `설정 — 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 은하 볼륨 ${settings.galaxyVolume}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
       `카메라 거리 — ${snapshot?.cameraDistance?.toPrecision(4) ?? '—'} (장면 단위)`,
       `WebGL — ${snapshot?.renderer ?? '—'}`,
     ].join('\n');
