@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
+  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
@@ -119,7 +119,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 fromReference = (position - reference) + positionLow;
         float distance = length(fromReference);
         float column = distance > 0.0
-          ? dustColumnToStar(reference, fromReference / distance, distance) : 0.0;
+          ? dustColumnToStar(reference, fromReference / distance, distance, referenceColumnRange) : 0.0;
         encodedColumn = encodeReferenceColumn(column);
         vec2 cell = vec2(mod(referenceIndex, referenceSize.x), floor(referenceIndex / referenceSize.x));
         gl_Position = vec4(2.0 * (cell + 0.5) / referenceSize - 1.0, 0.0, 1.0);
@@ -161,13 +161,18 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const observerWidth = Math.min(1024, positions.length / 3, renderer.capabilities.maxTextureSize);
   const observerHeight = Math.ceil(positions.length / 3 / observerWidth);
   const observerSize = { value: new Vector2(observerWidth, observerHeight) };
-  const observerTarget = renderer.extensions.has('EXT_color_buffer_float')
-    && observerHeight <= renderer.capabilities.maxTextureSize
-    ? new WebGLRenderTarget(observerWidth, observerHeight, {
-      type: FloatType, depthBuffer: false, stencilBuffer: false,
-      minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
-    }) : undefined;
-  const observerTransmissionMap = { value: observerTarget?.texture ?? null as Texture | null };
+  // A 24-bit column in RGBA8 reconstructs all RGB transmission channels.
+  // Retain a small LRU of exact observer positions (no spatial rounding).
+  // RGBA8 is renderable on every supported WebGL2 device.
+  const observerCache: { target: WebGLRenderTarget; position?: Vec3 }[] =
+    observerHeight <= renderer.capabilities.maxTextureSize
+      ? Array.from({ length: 3 }, () => ({
+        target: new WebGLRenderTarget(observerWidth, observerHeight, {
+          depthBuffer: false, stencilBuffer: false,
+          minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
+        }),
+      })) : [];
+  const observerTransmissionMap = { value: observerCache[0]?.target.texture ?? null as Texture | null };
   const observerTransmissionReady = { value: false };
   const observerScene = new Scene();
   const observerMaterial = new ShaderMaterial({
@@ -179,7 +184,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 origin;
       uniform vec3 originLow;
       uniform vec2 observerSize;
-      varying vec3 cachedTransmission;
+      varying vec3 cachedColumn;
       ${galacticMedium}
 
       void main() {
@@ -187,7 +192,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 offset = isBackground ? position : (position - origin) + (positionLow - originLow);
         float distance = length(offset);
         vec3 direction = offset / max(distance, 0.000001);
-        cachedTransmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
+        float column = distance > 0.0
+          ? dustColumnToStar(origin, direction, isBackground ? 1.0e20 : distance, observerColumnRange) : 0.0;
+        cachedColumn = encodeObserverColumn(column);
         int width = int(observerSize.x);
         ivec2 cell = ivec2(gl_VertexID % width, gl_VertexID / width);
         gl_Position = vec4(2.0 * (vec2(cell) + 0.5) / observerSize - 1.0, 0.0, 1.0);
@@ -195,8 +202,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       }
     `,
     fragmentShader: /* glsl */ `
-      varying vec3 cachedTransmission;
-      void main() { gl_FragColor = vec4(cachedTransmission, 1.0); }
+      varying vec3 cachedColumn;
+      void main() { gl_FragColor = vec4(cachedColumn, 1.0); }
     `,
   });
   const observerPoints = new Points(pointsGeometry, observerMaterial);
@@ -206,16 +213,21 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   let stableObserverDraws = 0;
 
   function bakeObserverTransmission() {
-    if (!observerTarget || observerTransmissionReady.value || stableObserverDraws < 3) return;
+    const slot = observerCache[0];
+    if (!slot || !observerPosition || observerTransmissionReady.value || stableObserverDraws < 3) return;
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace();
     const level = renderer.getActiveMipmapLevel();
     try {
-      renderer.setRenderTarget(observerTarget);
+      slot.position = undefined;
+      renderer.setRenderTarget(slot.target);
       renderer.render(observerScene, referenceCamera);
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
+    slot.position = observerPosition;
+    observerCache.push(observerCache.shift()!);
+    observerTransmissionMap.value = slot.target.texture;
     observerTransmissionReady.value = true;
   }
 
@@ -281,7 +293,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         // Background light travels through the full galactic volume along this ray.
         if (observerTransmissionReady) {
           int width = int(observerSize.x);
-          transmission = texelFetch(observerTransmissionMap, ivec2(gl_VertexID % width, gl_VertexID / width), 0).rgb;
+          transmission = decodeObserverTransmission(texelFetch(observerTransmissionMap,
+            ivec2(gl_VertexID % width, gl_VertexID / width), 0).rgb);
         } else {
           transmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
         }
@@ -495,7 +508,14 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     if (observerPosition?.[0] === x && observerPosition[1] === y && observerPosition[2] === z) return;
     observerPosition = [x, y, z];
     stableObserverDraws = 0;
-    observerTransmissionReady.value = false;
+    const hit = observerCache.findIndex(slot => slot.position?.[0] === x
+      && slot.position[1] === y && slot.position[2] === z);
+    observerTransmissionReady.value = hit >= 0;
+    if (hit >= 0) {
+      const [slot] = observerCache.splice(hit, 1);
+      observerCache.push(slot);
+      observerTransmissionMap.value = slot.target.texture;
+    }
     origin.value.set(Math.fround(x), Math.fround(y), Math.fround(z));
     originLow.value.set(x - origin.value.x, y - origin.value.y, z - origin.value.z);
   }
@@ -508,7 +528,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),
         renderer.compileAsync(referenceScene, referenceCamera),
         renderer.compileAsync(catalogScene, referenceCamera),
-        ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
+        ...(observerCache.length ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
     get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
@@ -517,7 +537,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
-      if (observerTarget && !observerTransmissionReady.value) {
+      if (observerCache.length && !observerTransmissionReady.value) {
         stableObserverDraws++;
         bakeObserverTransmission();
       }
@@ -567,7 +587,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       observerPosition = undefined;
       stableObserverDraws = 0;
       observerTransmissionReady.value = false;
-      observerTarget?.dispose();
+      for (const slot of observerCache) {
+        slot.position = undefined;
+        slot.target.dispose();
+      }
       observerMaterial.dispose();
       referenceTarget.dispose();
       referenceGeometry.dispose();
