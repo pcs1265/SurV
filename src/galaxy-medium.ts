@@ -3,6 +3,11 @@ export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
   uniform vec3 formationSpan;
   uniform sampler2D spiralArms;
+  uniform highp sampler2D radialDensity;
+  uniform vec2 radialLutUv;
+  uniform highp sampler2D barLaneDensity;
+  uniform vec2 barLaneExtent;
+  uniform vec2 barLaneUvScale;
   uniform float inverseArmSpan;
   uniform float armTexelsPerLightYear;
 
@@ -150,7 +155,6 @@ export const galacticMedium = /* glsl */ `
     // The dust/young/ionized fields are exactly zero beyond the edge.
     // Do not omit the old stellar disk or bulge, which extend farther.
     if (dustOnly && radius >= 69000.0) return result;
-    float flare = 1.0 + 0.60 * smoothstep(30000.0, 65000.0, radius);
     float warp = 850.0 * smoothstep(31000.0, 66000.0, radius)
       * point.z / max(1.0, radius);
     float altitude = point.y - warp;
@@ -170,7 +174,10 @@ export const galacticMedium = /* glsl */ `
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
     vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
       dot(point.xz, vec2(-0.9755, 0.22)));
-    float inverseFlare = 1.0 / flare;
+    // RGBA = old disk, young disk, diffuse dust, reciprocal disk flare.
+    // The table has endpoint samples and is independent of camera/filter.
+    vec4 radial = textureLod(radialDensity, vec2(radius * radialLutUv.x + radialLutUv.y, 0.5), 0.0);
+    float inverseFlare = radial.a;
     float normalizedAltitude = altitude * inverseFlare;
     float normalizedHalfSpan = halfSpan * inverseFlare;
     if (!dustOnly) {
@@ -178,7 +185,7 @@ export const galacticMedium = /* glsl */ `
       // 0.9 kpc) are illustrative Milky Way-like values, not fitted data.
       float thin = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 920.0);
       float thick = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 2900.0);
-      result.oldDisk = exp(-radius / 23800.0) * arms.a
+      result.oldDisk = radial.r * arms.a
         * (5.4 * thin + 0.48 * thick) * inverseFlare;
       // Triaxial bar connects the inner ends of the existing main arms.
       vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
@@ -189,7 +196,7 @@ export const galacticMedium = /* glsl */ `
     }
 
     if (noDustOrYoung) return result;
-    float radialYoung = exp(-radius / 36000.0);
+    float radialYoung = radial.g;
     float edge = 1.0 - smoothstep(61000.0, 69000.0, radius);
     vec3 uv = point / formationSpan + 0.5;
     float tracer = 0.0;
@@ -214,14 +221,18 @@ export const galacticMedium = /* glsl */ `
 
     // Dense molecular filaments must have enough optical depth to appear
     // in absorption even in a face-on view. Low-density gas stays optically thin.
-    float laneOffset = (barPlane.y - 900.0 * tanh(barPlane.x / 2300.0)) / 440.0;
-    float laneLength = barPlane.x / 9300.0;
-    float barLane = exp(-laneOffset * laneOffset - laneLength * laneLength * laneLength * laneLength);
+    float barLane = 0.0;
+    // Outside this rectangle the original lane is below 7e-16 of
+    // peak density (either the radial quartic or transverse Gaussian).
+    if (all(lessThanEqual(abs(barPlane), barLaneExtent))) {
+      vec2 uvLane = 0.5 + barPlane / barLaneExtent * barLaneUvScale;
+      barLane = textureLod(barLaneDensity, uvLane, 0.0).r;
+    }
     float laneColumn = arms.g * (38.0 + 92.0 * arms.g) * molecular;
     // A continuous, thin diffuse dust disk attenuates long in-plane paths.
     // A vertical crossing is only a few hundred light years; a midplane
     // sightline can cross tens of thousands. No observer-dependent sky gain.
-    float diffuseDust = 7.0 * exp(-radius / 28500.0) * (0.65 + .70 * broad);
+    float diffuseDust = radial.b * (0.65 + .70 * broad);
     result.dust = edge * (radialYoung * (laneColumn + 15.0 * barLane + 1.7 * tracer)
       + diffuseDust) * verticalDensity(normalizedAltitude + 85.0 * (cloud - 0.5) * inverseFlare,
         normalizedHalfSpan, 1.0 / 310.0) * inverseFlare;
