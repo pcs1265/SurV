@@ -46,4 +46,10 @@ jobs:
             > /tmp/surv-settings.html
           cat /tmp/surv-settings.html
           grep -F '<pre id="result">PASS:' /tmp/surv-settings.html
+          timeout 90s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
+            --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+            --virtual-time-budget=20000 --dump-dom http://127.0.0.1:4173/scripts/planet-proxy-smoke.html \
+            > /tmp/surv-proxy.html
+          cat /tmp/surv-proxy.html
+          grep -F '<pre id="result">PASS:' /tmp/surv-proxy.html
 

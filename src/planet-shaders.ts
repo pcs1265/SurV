@@ -20,11 +20,39 @@ export const vertexShader = /* glsl */ `
   }
 `;
 
-const planetViewRay = /* glsl */ `
+// Camera-facing conservative rectangle. Its perspective bound includes
+// the nearest possible sphere depth and off-axis displacement. The fragment
+// shader uses the same physical ray/optics as the tessellated sphere.
+export const planetProxyVertexShader = /* glsl */ `
+  varying vec3 viewPoint;
+  varying vec3 localPoint;
+  uniform vec3 centerInView;
+  uniform bool perspective;
+  uniform vec2 planetViewportSize;
+  void main() {
+    float radius = length(modelViewMatrix[0].xyz);
+    float depth = -centerInView.z;
+    vec2 extent = vec2(radius);
+    if (perspective) extent *= (depth + abs(centerInView.xy)) / max(1e-8, depth - radius);
+    // A one-pixel conservative guard covers rasterizer subpixel snapping.
+    extent += (perspective ? depth : 1.0) * 2.0 /
+      (abs(vec2(projectionMatrix[0][0], projectionMatrix[1][1])) * planetViewportSize);
+    localPoint = position;
+    viewPoint = centerInView + vec3(position.xy * extent, 0.0);
+    gl_Position = projectionMatrix * vec4(viewPoint, 1.0);
+  }
+`;
+
+export const planetViewRay = /* glsl */ `
   varying vec3 viewPoint;
   uniform vec3 centerInView;
   uniform float bodyRadius;
   uniform bool perspective;
+  #if PLANET_PROXY == 1
+    uniform mat4 planetProjection;
+    uniform mat4 planetInverseProjection;
+    uniform vec2 planetViewportSize;
+  #endif
 
   struct ViewRay {
     vec3 towardCamera;
@@ -33,11 +61,32 @@ const planetViewRay = /* glsl */ `
   };
 
   ViewRay viewRay() {
-    vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
-    vec3 point = (viewPoint - centerInView) / bodyRadius;
+    #if PLANET_PROXY == 1
+      // Derive the exact pixel ray instead of interpolating a varying across
+      // rasterizer-snapped quad vertices. This also handles off-axis views.
+      vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
+      vec4 unprojected = planetInverseProjection * vec4(ndc, 0.0, 1.0);
+      vec3 towardCamera = perspective ? normalize(-unprojected.xyz) : vec3(0.0, 0.0, 1.0);
+      vec3 planePoint = perspective ? unprojected.xyz * (centerInView.z / unprojected.z)
+        : vec3(unprojected.xy / unprojected.w, centerInView.z);
+      vec3 point = (planePoint - centerInView) / bodyRadius;
+    #else
+      vec3 towardCamera = perspective ? normalize(-viewPoint) : vec3(0.0, 0.0, 1.0);
+      vec3 point = (viewPoint - centerInView) / bodyRadius;
+    #endif
     vec3 closestPoint = point - dot(point, towardCamera) * towardCamera;
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
+
+  #if PLANET_PROXY == 1
+    vec3 sphereFront(ViewRay ray, float radius) {
+      return ray.closestPoint + sqrt(max(0.0, radius * radius - ray.radialSquared)) * ray.towardCamera;
+    }
+    void writePlanetDepth(vec3 point) {
+      vec4 clip = planetProjection * vec4(centerInView + bodyRadius * point, 1.0);
+      gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
+    }
+  #endif
 `;
 
 const optics = /* glsl */ `
@@ -506,14 +555,24 @@ export const surfaceShader = /* glsl */ `
 
   void main() {
     ViewRay ray = viewRay();
-    vec3 point = (viewPoint - centerInView) / bodyRadius;
-    vec3 direction = normalize(localPoint);
+    #if PLANET_PROXY == 1
+      vec3 point = sphereFront(ray, 1.0);
+      vec3 direction = normalize(viewToBody * point);
+    #else
+      vec3 point = (viewPoint - centerInView) / bodyRadius;
+      vec3 direction = normalize(localPoint);
+    #endif
     vec3 textureDirection = surfaceTextureDirection(direction);
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
+    #if PLANET_PROXY == 1
+      // Derivatives above are evaluated before silhouette discard.
+      if (ray.radialSquared >= 1.0) discard;
+      writePlanetDepth(point);
+    #endif
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
@@ -618,6 +677,10 @@ export const gasDeckShader = /* glsl */ `
   void main() {
     ViewRay ray = viewRay();
     if (ray.radialSquared >= opaqueDeckRadius() * opaqueDeckRadius()) discard;
+    #if PLANET_PROXY == 1
+      // Match the unit-sphere depth convention of the original gas deck.
+      writePlanetDepth(sphereFront(ray, 1.0));
+    #endif
     gl_FragColor = vec4(0.0);
   }
 `;
@@ -629,6 +692,10 @@ export const atmosphereShader = /* glsl */ `
     ViewRay ray = viewRay();
     float radial = sqrt(ray.radialSquared);
     float edge = max(fwidth(radial), 0.0001);
+    #if PLANET_PROXY == 1
+      if (radial >= atmosphereRadius) discard;
+      writePlanetDepth(sphereFront(ray, atmosphereRadius));
+    #endif
     if (!gasGiant && radial < 1.0 - 0.75 * edge) {
       // The surface pass already includes this atmosphere. Return without
       // tracing the shell again, and leave the HDR blend destination intact.

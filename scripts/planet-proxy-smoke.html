@@ -1,0 +1,101 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
+<script type="module">
+import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader } from '/src/planet-shaders.ts';
+const result=document.getElementById('result');
+let renderer,target,quad;
+try{
+  renderer=new WebGLRenderer({antialias:false});
+  renderer.setSize(160,112);
+  renderer.debug.checkShaderErrors=true;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
+  const gl=renderer.getContext(),w=160,h=112;
+  target=new WebGLRenderTarget(w,h,{depthBuffer:true});
+  quad=new PlaneGeometry(2,2);
+  const pixels=new Uint8Array(w*h*4);
+  const scene=new Scene();
+  const cameras=[new PerspectiveCamera(48,w/h,.1,500),new OrthographicCamera(-8,8,5.6,-5.6,.1,500)];
+  cameras[0].setViewOffset(w,h,19,-11,w,h);
+  let checked=0,ambiguous=0,errors=0,visible=0,depthBits=0;const mismatches=[];
+  for(const camera of cameras){
+    for(const translate of [false,true]){
+      camera.position.set(translate?1e6:0,translate?-3e6:0,translate?2e6:0);
+      camera.quaternion.identity();camera.updateMatrixWorld();camera.updateProjectionMatrix();
+      const bodies=[{center:new Vector3(-1.0,0,-20),r:2.3,color:0xff0000},{center:new Vector3(1.4,.5,-19),r:2.0,color:0x00ff00},
+        {center:new Vector3(-2.7,-.8,-24),r:1.7,color:0x0000ff}];
+      const materials=[];
+      for(const body of bodies){
+        const material=new ShaderMaterial({
+          defines:{PLANET_PROXY:1},
+          uniforms:{bodyRadius:{value:body.r},centerInView:{value:body.center},perspective:{value:camera.isPerspectiveCamera===true},
+            planetProjection:{value:camera.projectionMatrix},planetInverseProjection:{value:camera.projectionMatrixInverse},planetViewportSize:{value:new Vector2(w,h)},color:{value:new Color(body.color)}},
+          vertexShader:planetProxyVertexShader,
+          fragmentShader:planetViewRay+`
+            uniform vec3 color;
+            void main(){ViewRay ray=viewRay();if(ray.radialSquared>=1.0)discard;
+              writePlanetDepth(sphereFront(ray,1.0));gl_FragColor=vec4(color,1.0);}`,
+          toneMapped:false
+        });
+        materials.push(material);
+        const mesh=new Mesh(quad,material);mesh.position.copy(camera.position).add(body.center);mesh.scale.setScalar(body.r);
+        mesh.frustumCulled=false;scene.add(mesh);
+      }
+      renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
+      renderer.render(scene,camera);
+      depthBits=gl.getParameter(gl.DEPTH_BITS);
+      renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        const p=new Vector3(2*(x+.5)/w-1,2*(y+.5)/h-1,0).applyMatrix4(camera.projectionMatrixInverse);
+        const direction=camera.isPerspectiveCamera?p.clone().normalize():new Vector3(0,0,-1);
+        const origin=camera.isPerspectiveCamera?new Vector3():new Vector3(p.x,p.y,0);
+        let nearest=Infinity,best=-1,edge=false;const depths=[],tangents=[];
+        for(let i=0;i<bodies.length;i++){
+          const {center,r}=bodies[i],d=center.clone().sub(origin),t=d.dot(direction),b2=d.lengthSq()-t*t;
+          tangents.push(b2-r*r);
+          if(Math.abs(b2-r*r)<1e-4)edge=true;
+          if(b2<r*r){
+            const front=t-Math.sqrt(r*r-b2),point=origin.clone().addScaledVector(direction,front);
+            const depth=.5+.5*point.applyMatrix4(camera.projectionMatrix).z;
+            depths.push({i,depth});
+            if(front<nearest){nearest=front;best=i;}
+          }
+        }
+        // Depth ties within the actual framebuffer's quantization are not a
+        // meaningful occlusion disagreement; LEQUAL and draw order decide them.
+        depths.sort((a,b)=>a.depth-b.depth);
+        if(depths.length>1&&depths[1].depth-depths[0].depth<=2/(2**depthBits-1))edge=true;
+        if(edge){ambiguous++;continue;}
+        checked++;if(best>=0)visible++;
+        for(let k=0;k<3;k++)if(pixels[4*(y*w+x)+k] !== (best===k?255:0)){errors++;if(mismatches.length<10)mismatches.push({x,y,perspective:camera.isPerspectiveCamera===true,translate,best,actual:Array.from(pixels.subarray(4*(y*w+x),4*(y*w+x)+3)),depths,tangents});break;}
+      }
+      scene.clear();for(const m of materials)m.dispose();
+    }
+  }
+  if(errors||visible<1000)throw Error('analytic sphere mask/depth mismatch '+JSON.stringify({errors,visible,checked,ambiguous,depthBits,mismatches}));
+  // Compile and execute all three production proxy shader families, not
+  // only the test's diagnostic fragment. Null samplers receive the correct
+  // Three.js fallback texture for their declared sampler type.
+  const camera=cameras[0];camera.position.set(0,0,0);camera.updateMatrixWorld();
+  const center=new Vector3(0,0,-20);
+  const v3=()=>({value:new Vector3()}),v2=()=>({value:new Vector2()}),scalar=value=>({value}),tex=()=>({value:null});
+  const u={centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),planetInverseProjection:scalar(camera.projectionMatrixInverse),planetViewportSize:scalar(new Vector2(w,h)),perspective:scalar(true),
+    atmosphereRadius:scalar(1.1),gasGiant:scalar(false),scaleHeights:scalar(new Vector3(.02,.015,.03)),solarCount:scalar(0),
+    sunDirection:scalar([new Vector3(),new Vector3()]),bodySunDirection:scalar([new Vector3(),new Vector3()]),
+    sunlight:scalar([new Vector3(),new Vector3()]),solarAngularRadius:scalar([.005,.005]),radianceScale:scalar(1),planetGain:scalar(1),
+    molecularCoefficient:v3(),aerosolExtinction:v3(),absorptionCoefficient:v3(),aerosolScattering:v3(),aerosolAsymmetry:v3(),
+    emission:v3(),emissionLayer:scalar(new Vector2(0,1)),viewToBody:scalar(new Matrix3()),atmosphereMotion:v2(),
+    sampleQuality:scalar(1),terrain:tex(),solarTransmissionTable:tex(),viewColumnMap:tex(),surfaceTerrain:tex(),liquidMask:tex(),
+    hasLiquid:scalar(false),liquidOptics:scalar(new Vector2(.02,.1)),terrainHorizonA:tex(),terrainHorizonB:tex(),terrainHorizonReady:scalar(false)};
+  let productionShaders=0;
+  for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
+    const material=new ShaderMaterial({uniforms:u,defines:{PLANET_PROXY:1,ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
+      vertexShader:planetProxyVertexShader,fragmentShader:shader,toneMapped:false});
+    const mesh=new Mesh(quad,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
+    scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
+    if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
+    productionShaders++;
+  }
+  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,depthBits,productionShaders});
+}catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
+finally{renderer?.setRenderTarget(null);quad?.dispose();target?.dispose();renderer?.dispose();}
+</script></body></html>

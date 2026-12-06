@@ -1,12 +1,12 @@
 import {
-  CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, RGFormat, RepeatWrapping,
+  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
+  OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
 } from 'three';
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
-import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader } from './planet-shaders';
+import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader } from './planet-shaders';
 import { type createGlobeTexture, textureWidth } from './terrain';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
@@ -81,6 +81,9 @@ function opticalUniforms() {
   return {
     bodyRadius: { value: 1 },
     centerInView: { value: new Vector3() },
+    planetProjection: { value: new Matrix4() },
+    planetInverseProjection: { value: new Matrix4() },
+    planetViewportSize: { value: new Vector2(1, 1) },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
     solarCount: { value: 0 },
@@ -145,7 +148,7 @@ function createPlanetMesh(
     fragmentShader: surfaceShader,
   });
   const gasDeckMaterial = new ShaderMaterial({
-    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective, scaleHeights: optics.scaleHeights },
+    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective, scaleHeights: optics.scaleHeights, planetProjection: optics.planetProjection, planetInverseProjection: optics.planetInverseProjection, planetViewportSize: optics.planetViewportSize },
     vertexShader,
     fragmentShader: gasDeckShader,
   });
@@ -162,8 +165,19 @@ function createPlanetMesh(
     blendSrcAlpha: ZeroFactor,
     blendDstAlpha: OneMinusSrcAlphaFactor,
   });
-  const atmosphere = new Mesh(geometry, atmosphereMaterial);
-  const surface = new Mesh(geometry, surfaceMaterial);
+  function proxyMaterial(material: ShaderMaterial) {
+    const proxy = material.clone();
+    proxy.uniforms = material.uniforms;
+    proxy.defines = { ...material.defines, PLANET_PROXY: 1 };
+    proxy.vertexShader = planetProxyVertexShader;
+    return proxy;
+  }
+  const proxySurface = proxyMaterial(surfaceMaterial);
+  const proxyGasDeck = proxyMaterial(gasDeckMaterial);
+  const proxyAtmosphere = proxyMaterial(atmosphereMaterial);
+  let usingProxy = false;
+  const atmosphere = new Mesh<BufferGeometry, ShaderMaterial>(geometry, atmosphereMaterial);
+  const surface = new Mesh<BufferGeometry, ShaderMaterial>(geometry, surfaceMaterial);
   const group = new Group();
   group.add(surface, atmosphere);
   const rotation = new Euler();
@@ -208,6 +222,9 @@ function createPlanetMesh(
     surfaceMaterial.dispose();
     gasDeckMaterial.dispose();
     atmosphereMaterial.dispose();
+    proxySurface.dispose();
+    proxyGasDeck.dispose();
+    proxyAtmosphere.dispose();
   }
 
   function prepareOpticalResources() {
@@ -235,8 +252,14 @@ function createPlanetMesh(
     releaseGraphics,
     get columnReady() { return columnReady; },
     prepareOpticalResources,
-    setGeometry(next: SphereGeometry) {
+    setGeometry(next: BufferGeometry, proxy = false) {
+      if (surface.geometry === next && usingProxy === proxy) return;
+      usingProxy = proxy;
       surface.geometry = atmosphere.geometry = next;
+      surface.frustumCulled = atmosphere.frustumCulled = !proxy;
+      surface.material = optics.gasGiant.value
+        ? (proxy ? proxyGasDeck : gasDeckMaterial) : (proxy ? proxySurface : surfaceMaterial);
+      atmosphere.material = proxy ? proxyAtmosphere : atmosphereMaterial;
     },
     setTexture,
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
@@ -274,7 +297,8 @@ function createPlanetMesh(
       }) : undefined;
       optics.gasGiant.value = gasGiant;
       // The unit sphere covers the smaller cloud deck even at low tessellation.
-      surface.material = gasGiant ? gasDeckMaterial : surfaceMaterial;
+      surface.material = gasGiant ? (usingProxy ? proxyGasDeck : gasDeckMaterial)
+        : (usingProxy ? proxySurface : surfaceMaterial);
       setOptics(optics, planet.appearance.atmosphere);
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
@@ -311,7 +335,7 @@ function createPlanetMesh(
       }
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
-      for (const material of [surfaceMaterial, atmosphereMaterial]) {
+      for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere]) {
         const { defines } = material;
         if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
           && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine) continue;
@@ -340,6 +364,11 @@ function createPlanetMesh(
         direction.transformDirection(camera.matrixWorldInverse);
       }
       optics.perspective.value = perspective;
+      if (usingProxy) {
+        optics.planetProjection.value.copy(camera.projectionMatrix);
+        optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
+        renderer.getDrawingBufferSize(optics.planetViewportSize.value);
+      }
       optics.sampleQuality.value = Math.max(.55, quality);
       optics.cloudDetail.value = cloudDetail;
       const terrain = optics.surfaceTerrain.value;
@@ -417,6 +446,7 @@ export function createSystemLayer(
   const geometry = new SphereGeometry(1, 80, 56);
   const smallGeometry = new SphereGeometry(1, 24, 16);
   const tinyGeometry = new SphereGeometry(1, 12, 8);
+  const proxyGeometry = new PlaneGeometry(2, 2);
   const mediumGeometry = new SphereGeometry(1, 40, 28);
   const largeGeometry = new SphereGeometry(1, 56, 40);
   const orthographicCamera = new OrthographicCamera();
@@ -586,6 +616,7 @@ export function createSystemLayer(
       geometry.dispose();
       smallGeometry.dispose();
       tinyGeometry.dispose();
+      proxyGeometry.dispose();
       mediumGeometry.dispose();
       largeGeometry.dispose();
       for (const star of stars) star.releaseGraphics();
@@ -681,8 +712,9 @@ export function createSystemLayer(
       // program from Three.js's reference-counted program cache.
       if (!warmMaterials.length) {
         const variants = new Set<string>();
-        function add(fragmentShader: string, defines: Record<string, number>, atmosphere = false) {
-          const material = new ShaderMaterial({ defines, vertexShader, fragmentShader,
+        function add(fragmentShader: string, defines: Record<string, number>, atmosphere = false, proxy = false) {
+          const material = new ShaderMaterial({ defines: proxy ? { ...defines, PLANET_PROXY: 1 } : defines,
+            vertexShader: proxy ? planetProxyVertexShader : vertexShader, fragmentShader,
             ...(atmosphere ? { transparent: true, depthWrite: false, blending: CustomBlending,
               blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: ZeroFactor,
               blendDstAlpha: OneMinusSrcAlphaFactor } : {}) });
@@ -700,10 +732,11 @@ export function createSystemLayer(
           const key = JSON.stringify(defines);
           if (variants.has(key)) continue;
           variants.add(key);
-          if (!giant) add(surfaceShader, defines);
-          if (radius > 1) add(atmosphereShader, defines, true);
+          if (!giant) { add(surfaceShader, defines); add(surfaceShader, defines, false, true); }
+          if (radius > 1) { add(atmosphereShader, defines, true); add(atmosphereShader, defines, true, true); }
         }
         add(gasDeckShader, {});
+        add(gasDeckShader, {}, false, true);
       }
       getBlackHoleSky();
       return Promise.all([
@@ -726,7 +759,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false,
     ) {
       const camera = prepareCamera(view);
       annotationHours = elapsedHours;
@@ -763,15 +796,17 @@ export function createSystemLayer(
           const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, radius));
           body.group.visible = visible;
           if (visible) {
-            const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
+            const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
             // Shared mesh tiers for every planet and atmosphere. The new
             // tiers keep nominal sphere silhouette sagitta below .35px
             // at their upper radius; the original close-up mesh remains.
-            body.setGeometry(screenRadius < 4 ? tinyGeometry
+            const proxy = allowPlanetProxy && screenRadius < 24
+              && depth - radius > camera.near && depth + radius < camera.far;
+            body.setGeometry(proxy ? proxyGeometry : screenRadius < 4 ? tinyGeometry
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
-              : screenRadius < 128 ? largeGeometry : geometry);
+              : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
           }
         }
@@ -796,6 +831,7 @@ export function createSystemLayer(
       geometry.dispose();
       smallGeometry.dispose();
       tinyGeometry.dispose();
+      proxyGeometry.dispose();
       mediumGeometry.dispose();
       largeGeometry.dispose();
       orbitBatch.dispose();
