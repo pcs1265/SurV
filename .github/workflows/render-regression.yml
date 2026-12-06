@@ -41,4 +41,9 @@ jobs:
             > /tmp/surv-map.html
           cat /tmp/surv-map.html
           grep -F '<pre id="result">PASS:' /tmp/surv-map.html
+          timeout 60s "$chrome" --headless --no-sandbox --disable-dev-shm-usage \
+            --virtual-time-budget=10000 --dump-dom http://127.0.0.1:4173/scripts/graphics-settings-smoke.html \
+            > /tmp/surv-settings.html
+          cat /tmp/surv-settings.html
+          grep -F '<pre id="result">PASS:' /tmp/surv-settings.html
 
