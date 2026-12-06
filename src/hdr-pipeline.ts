@@ -189,10 +189,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   return {
     radianceScale,
     get samples() { return capture.samples; },
-    get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; captureEV: number; postEV: number; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
+    get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; captureEV: number; postEV: number; backend?: 'gpu-histogram' | 'cpu-histogram'; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
       return {
         mode: effectiveMode, appliedEV: Math.log2(captureExposure.value * postExposure.value),
         captureEV: Math.log2(captureExposure.value), postEV: Math.log2(postExposure.value),
+        backend: effectiveMode === 'auto' ? meter.diagnostics.backend : undefined,
         targetEV: effectiveMode === 'auto' ? meter.diagnostics.targetEV : undefined,
         status: effectiveMode === 'auto' ? meter.diagnostics.status as 'failed' | 'sampling' | 'ready' | 'waiting' : 'fixed',
         buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
