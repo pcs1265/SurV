@@ -139,6 +139,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['해상도 비율', appliedScale],
     ...(snapshot?.galaxyVolumeSize ? [
       ['은하 업스케일', snapshot.galaxyVolumeSupportUpscale ? '기하학적 경계 보존' : '원본 해상도'],
+      ['별 정점 제출', `${snapshot.galaxySubmittedStars ?? '—'} / ${snapshot.galaxyTotalStars ?? '—'}`],
       ['은하 볼륨 / 광선 샘플', `${snapshot.galaxyVolumeSize[0]} × ${snapshot.galaxyVolumeSize[1]}px / ${snapshot.galaxyVolumeSamples === 64 ? '32–64' : snapshot.galaxyVolumeSamples ?? '—'}회`],
       ['은하 볼륨 재구성', snapshot.galaxyVolumeCheckerboard ? '체커보드 · 경계 직접 적분' : snapshot.galaxyVolumeTranslatedReprojection ? '이동 재투영 · 시차 검증' : snapshot.galaxyVolumeReprojection ? '재투영 · 픽셀별 검증' : '직접 적분'],
     ] : []),
