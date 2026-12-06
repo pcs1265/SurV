@@ -105,7 +105,7 @@ export const auroraShader = /* glsl */ `
     vec3 auroraEmission(vec3 magnetic, float radius, vec3 magneticStep, int layer) {
       vec4 parameters = layerParameters[layer];
       // Follow the dipole field line down to its footprint on the base of the curtain.
-      bool hydrogen = hydrogenAuroras[layer];
+      bool hydrogen = isHydrogenAurora(layer);
       float horizontal = max(1e-6, dot(magnetic.xz, magnetic.xz));
       float footCos = sqrt(parameters.x / radius * horizontal);
       float latitudeOffset = degrees(acos(clamp(footCos, 0.0, 1.0))) - parameters.y;
