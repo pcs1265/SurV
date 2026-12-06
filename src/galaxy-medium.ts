@@ -313,7 +313,7 @@ export const galacticMedium = /* glsl */ `
   // cells touching the interval are retained, even if their midpoint is
   // outside. Never resample the clipped interval or change the thin-disk
   // cell widths. Guards cover highp rounding at the support boundaries.
-  vec2 contributingInterval(vec3 observer, vec3 ray, vec2 span, float radius, bool dustOnly) {
+  vec2 radialContributingInterval(vec3 observer, vec3 ray, vec2 span, float radius) {
     vec2 active = span;
     float coordinateScale = max(max(abs(observer.x), abs(observer.y)), abs(observer.z))
       + max(abs(span.x), abs(span.y)) * max(max(abs(ray.x), abs(ray.y)), abs(ray.z));
@@ -337,17 +337,22 @@ export const galacticMedium = /* glsl */ `
           min(active.y, closest + delta + distanceGuard));
       }
     }
-    if (dustOnly && abs(ray.y) >= 0.0001) {
-      // The existing dust cell test rejects abs(altitude)-halfSpan>10500.
-      // The maximum disk warp is 850 ly, so all cells outside this slab
-      // have exactly zero dust in the current model.
-      float height = 11350.0 + guard;
-      vec2 crossing = (vec2(-height, height) - observer.y) / ray.y;
-      float distanceGuard = guard * (1.0 + 1.0 / abs(ray.y));
-      active = vec2(max(active.x, min(crossing.x,crossing.y) - distanceGuard),
-        min(active.y, max(crossing.x,crossing.y) + distanceGuard));
-    }
     return active;
+  }
+
+  vec2 dustHeightInterval(vec3 observer, vec3 ray, vec2 span) {
+    if (abs(ray.y) < 0.0001) return span;
+    // The existing dust cell test rejects abs(altitude)-halfSpan>10500.
+    // The maximum disk warp is 850 ly. Intersect the radial and vertical
+    // CELL ranges, not the continuous intervals: a wide cell can touch
+    // both supports even when those two intervals do not overlap.
+    float guard = 8.0 + 0.0001 * (abs(observer.y)
+      + max(abs(span.x), abs(span.y)) * abs(ray.y));
+    float height = 11350.0 + guard;
+    vec2 crossing = (vec2(-height, height) - observer.y) / ray.y;
+    float distanceGuard = guard * (1.0 + 1.0 / abs(ray.y));
+    return vec2(max(span.x, min(crossing.x,crossing.y) - distanceGuard),
+      min(span.y, max(crossing.x,crossing.y) + distanceGuard));
   }
 
   // Binary search the monotone grid only when an interval was clipped.
@@ -385,8 +390,10 @@ export const galacticMedium = /* glsl */ `
       && !missesDustHeight(observer, ray, span)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       const float inverseCount = 1.0 / float(steps);
-      vec2 active = contributingInterval(observer, ray, span, 69000.0, true);
-      ivec2 cells = contributingCells(observer.y, span, sampling, steps, inverseCount, active);
+      vec2 active = radialContributingInterval(observer, ray, span, 69000.0);
+      ivec2 radialCells = contributingCells(observer.y, span, sampling, steps, inverseCount, active);
+      ivec2 heightCells = contributingCells(observer.y, span, sampling, steps, inverseCount, dustHeightInterval(observer, ray, span));
+      ivec2 cells = ivec2(max(radialCells.x,heightCells.x), min(radialCells.y,heightCells.y));
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
       float start = sampleDistance(observer.y, span, sampling, float(cells.x) * inverseCount);
@@ -437,7 +444,7 @@ export const galacticMedium = /* glsl */ `
     vec3 transmission = vec3(1.0);
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
-      vec2 active = contributingInterval(observer, ray, span, 0.5 / inverseArmSpan, false);
+      vec2 active = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
       ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, active);
       GalaxyRayFilter rayFilter = galaxyRayFilter(ray);
       float halfSlope = 0.5 * abs(ray.y);
