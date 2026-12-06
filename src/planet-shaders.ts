@@ -155,7 +155,7 @@ const optics = /* glsl */ `
   ${atmosphereColumnLookup}
   ${scatteringAtlasLookup}
   uniform sampler2D terrain;
-  uniform sampler2D solarTransmissionTable;
+  uniform highp sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
   // Longitude drift in turns and the gas deck's weather phase in radians.
   uniform vec2 atmosphereMotion;

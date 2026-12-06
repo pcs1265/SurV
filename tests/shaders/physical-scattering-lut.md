@@ -32,3 +32,7 @@ The live renderer now uses `src/scattering-atlas.ts` for a static physical-space
 ### Additional hot-path reductions
 
 Density-only boundaries are no longer live shell events: their static variation is integrated at bake time. Runtime shell boundaries are dynamic cloud/aurora and airglow cuts, plus pressure/deck cuts on gas worlds. The clear-source compositor bypasses homogeneous-weight division for cloud-free intervals, and reuses the already-computed RGB transmission when a dynamic source requires its weight. These changes reduce lookup/exp counts but are not measured performance claims. Large smooth intervals need catalog-wide quadrature and image inspection.
+
+### Thin-atmosphere backlight regression
+
+User screenshots show a nearly bare solid silhouette in the new renderer. A synthetic thin-atmosphere comparison identified severe angular undersampling near backlight: at slope -.99 the former 21-point linear-cosine atlas underestimated some channels by more than 70%. The atlas now uses 33 nonuniform slope samples clustered toward both forward/backward extrema. The bake and shader use inverse mappings, with unchanged source-fetch count. Solar transmission samplers explicitly request high precision. A GPU smoke check exercises both halves of a thin tangent chord in exact and oblique backlight, requiring nonzero physical source radiance. This fixes a demonstrated numerical deficiency; it does not yet establish that the reported mobile screenshot is fully resolved. No pixel-perfect or performance gate is introduced.

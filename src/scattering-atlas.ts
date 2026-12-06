@@ -6,7 +6,7 @@ import { solarOptics } from './solar-transmission';
 // history, reconstruction, or fallback ray marcher in the live planet shader.
 export const maxScatteringShells = 32;
 const impactCount = 24;
-const slopeCount = 21;
+const slopeCount = 33;
 const azimuthCount = 25;
 
 export function scatteringShellRadii(outer: number, scaleHeight: number, giant: boolean, boundaries: readonly number[]) {
@@ -23,7 +23,31 @@ export function scatteringShellRadii(outer: number, scaleHeight: number, giant: 
   return sorted;
 }
 
+// Cluster the angular samples around forward/back scattering without changing
+// the number of lookups. Near backlight a linear cosine grid aliases the
+// narrow illuminated tangent region of a thin atmosphere.
+export function scatteringSlopeAt(u: number) {
+  const q = 2 * Math.max(0, Math.min(1, u)) - 1;
+  return Math.sign(q) * Math.abs(q) * (2 - Math.abs(q));
+}
+export function scatteringSlopeCoordinate(slope: number) {
+  const s = Math.max(-1, Math.min(1, slope));
+  return .5 + .5 * Math.sign(s) * (1 - Math.sqrt(1 - Math.abs(s)));
+}
+
+const scatteringSlopeMapping = /* glsl */ `
+  float scatteringSlopeAt(float u) {
+    float q = 2.0*clamp(u,0.0,1.0)-1.0;
+    return sign(q)*abs(q)*(2.0-abs(q));
+  }
+  float scatteringSlopeCoordinate(float slope) {
+    float s = clamp(slope,-1.0,1.0);
+    return .5+.5*sign(s)*(1.0-sqrt(max(0.0,1.0-abs(s))));
+  }
+`;
+
 export const scatteringAtlasLookup = /* glsl */ `
+  ${scatteringSlopeMapping}
   uniform highp sampler2D scatteringAtlas;
   uniform vec4 scatteringGrid; // impact, slope, azimuth, shell count
   uniform bool scatteringEncoded;
@@ -46,7 +70,7 @@ export const scatteringAtlasLookup = /* glsl */ `
     float rows = scatteringGrid.w*4.0*n.y;
     vec2 size = vec2(n.x*n.z, rows*(gasGiant?2.0:1.0));
     vec2 xy = vec2((clamp(azimuth,-1.0,1.0)*.5+.5)*(n.z-1.0)+.5,
-      slot*n.y+(clamp(slope,-1.0,1.0)*.5+.5)*(n.y-1.0)+.5+(deck?rows:0.0));
+      slot*n.y+scatteringSlopeCoordinate(slope)*(n.y-1.0)+.5+(deck?rows:0.0));
     vec3 a = decodeScattering(textureLod(scatteringAtlas,(xy+vec2(first*n.z,0.0))/size,0.0).rgb);
     vec3 b = decodeScattering(textureLod(scatteringAtlas,(xy+vec2(second*n.z,0.0))/size,0.0).rgb);
     return mix(a,b,fract(p));
@@ -78,13 +102,14 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
   const camera = new OrthographicCamera(), scene = new Scene(), geometry = new BufferGeometry();
   geometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
   const material = new ShaderMaterial({
-    uniforms, depthTest: false, depthWrite: false, toneMapped: false,
+    uniforms, precision: 'highp', depthTest: false, depthWrite: false, toneMapped: false,
     vertexShader: 'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
     fragmentShader: /* glsl */ `
       ${solarOptics}
+      ${scatteringSlopeMapping}
       uniform vec3 aerosolScattering;
       uniform vec3 aerosolAsymmetry;
-      uniform sampler2D solarTransmissionTable;
+      uniform highp sampler2D solarTransmissionTable;
       uniform vec4 scatteringGrid;
       uniform bool scatteringEncoded;
       uniform float scatteringRadii[${maxScatteringShells + 1}];
@@ -104,7 +129,7 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
         int slot=y/ns, shell=slot/4;
         bool grazing=(slot%4)>=2, farSide=(slot%2)==1;
         float u=float(pixel.x/na)/(scatteringGrid.x-1.0);
-        float slope=2.0*float(y%ns)/(scatteringGrid.y-1.0)-1.0;
+        float slope=scatteringSlopeAt(float(y%ns)/(scatteringGrid.y-1.0));
         float azimuth=2.0*float(pixel.x%na)/(scatteringGrid.z-1.0)-1.0;
         float low=scatteringRadii[shell], high=scatteringRadii[shell+1];
         float b2=grazing?mix(low*low,high*high,u*u):low*low*u*(2.0-u);
