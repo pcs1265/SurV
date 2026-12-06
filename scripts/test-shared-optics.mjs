@@ -159,3 +159,56 @@ for (let i = 0; i < 10000; i++) {
 }
 assert.ok(darkIntervals > 1000);
 console.log(JSON.stringify({darkCases, darkIntervals, absorptionCases: 10000}, null, 2));
+
+// Check the selective source-sampling policy against analytic exponential
+// columns, separately from the real shader comparison. Unit incident light;
+// the optical column and final transmission are unchanged by subdivision.
+let clearSeed = 6371;
+const clearRandom = () => {
+  clearSeed = (Math.imul(clearSeed, 1664525) + 1013904223) >>> 0;
+  return clearSeed / 4294967296;
+};
+const smooth = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+const clearCases = 30000;
+let clearReduced = 0, clearOldSamples = 0, clearNewSamples = 0;
+let maxClearError = 0, sumClearError = 0;
+for (let i = 0; i < clearCases; i++) {
+  const b2 = clearRandom() * .8, mu = .45 + .55 * clearRandom();
+  const tau = clearRandom() * .3, baselineSteps = 3 + Math.floor(clearRandom() * 7);
+  const height = .03 + .5 * clearRandom(), g = .75 * clearRandom(), cosine = 2 * clearRandom() - 1;
+  const phase = .1875 * (1 + cosine * cosine)
+    + .25 * (1 - g * g) / (1 + g * g - 2 * g * cosine) ** 1.5;
+  const weight = (1 - smooth(.35, .65, b2)) * smooth(.55, .85, mu)
+    * (1 - smooth(.06, .22, tau));
+  const candidateSteps = Math.max(2, Math.ceil(baselineSteps * (1 - .5 * weight)));
+  if (b2 >= .65 || mu <= .55 || tau >= .22) assert.equal(candidateSteps, baselineSteps);
+  assert.ok(candidateSteps >= 2 && candidateSteps <= baselineSteps);
+  clearOldSamples += baselineSteps;
+  clearNewSamples += candidateSteps;
+  if (candidateSteps < baselineSteps) clearReduced++;
+  const normalization = 1 - Math.exp(-1 / height);
+  const column = z => tau * (Math.exp(-z / height) - Math.exp(-1 / height)) / normalization;
+  function integrate(steps) {
+    let light = 0, transmission = 1;
+    for (let j = 0; j < steps; j++) {
+      const a = 1 - j / steps, b = 1 - (j + 1) / steps;
+      const depth = column(b) - column(a);
+      const source = Math.exp(-column((a + b) / 2) / mu) * phase;
+      const through = Math.exp(-depth);
+      light += transmission * (1 - through) * source;
+      transmission *= through;
+    }
+    assert.ok(Math.abs(transmission - Math.exp(-tau)) < 1e-12);
+    return light;
+  }
+  const error = Math.abs(integrate(baselineSteps) - integrate(candidateSteps));
+  maxClearError = Math.max(maxClearError, error);
+  sumClearError += error;
+}
+assert.ok(clearReduced > 5000 && clearNewSamples < clearOldSamples);
+assert.ok(maxClearError < .003 && sumClearError / clearCases < .00003);
+console.log(JSON.stringify({clearCases, clearReduced, clearOldSamples, clearNewSamples,
+  maxClearError, meanClearError: sumClearError / clearCases}, null, 2));
