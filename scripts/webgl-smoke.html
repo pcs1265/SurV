@@ -170,17 +170,17 @@ try {
     aerosolExtinction:{value:new Vector3(1,1,1)},
     absorptionCoefficient:{value:new Vector3(.1,.2,.1)}
   };
-  let disposed=0, solarCacheCheck=false;
+  let solarCacheCheck=false;
   try {
     const first=baker.acquire(optics);
-    first.texture.addEventListener('dispose',()=>disposed++);
     const second=baker.acquire({...optics,scaleHeights:{value:optics.scaleHeights.value.clone()}});
     const different=baker.acquire({...optics,molecularCoefficient:{value:new Vector3(3,4,8)}});
     if(first.texture!==second.texture||first.texture===different.texture)throw new Error('solar profile cache identity');
+    const allocated=renderer.info.memory.textures;
     first.release();first.release();
-    if(disposed!==0)throw new Error('shared solar table disposed early');
+    if(renderer.info.memory.textures!==allocated)throw new Error('shared solar table disposed early');
     second.release();
-    if(disposed!==1)throw new Error('solar table not released');
+    if(renderer.info.memory.textures!==allocated-1)throw new Error('solar target GPU texture not released');
     different.release();
     solarCacheCheck=true;
   } finally { baker.dispose(); }
