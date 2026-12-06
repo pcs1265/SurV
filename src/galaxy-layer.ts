@@ -1,7 +1,7 @@
 import {
   BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
-  OneFactor, PerspectiveCamera, PlaneGeometry, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
+  OneFactor, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
@@ -350,10 +350,14 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     }
   });
 
-  const volumeGeometry = new PlaneGeometry(2, 2);
+  // One oversized fullscreen triangle avoids duplicated fragment quads
+  // at a two-triangle diagonal in the expensive volume pass.
+  const volumeGeometry = new BufferGeometry();
+  volumeGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const volumeSamples = { value: 96 };
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -368,6 +372,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
       uniform bool panorama;
+      uniform int volumeSamples;
       varying vec2 screenPoint;
       ${galacticMedium}
       #if PACKED_SKY == 1
@@ -385,7 +390,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
-        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle);
+        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle, volumeSamples);
         #if PACKED_SKY == 1
           gl_FragColor = encodeStarColor(radiance);
         #else
@@ -450,18 +455,23 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  let cachedView: { frame: GalaxyFrame; density: number; overview: boolean } | undefined;
+  let cachedView: { frame: GalaxyFrame; density: number; overview: boolean; pixelBudget: number } | undefined;
 
-  function renderVolume(width: number, height: number, overview = false) {
+  function renderVolume(width: number, height: number, overview = false,
+    pixelBudget = overview ? 1_100_000 : 220000) {
     const previous = renderer.getRenderTarget();
-    // Keep the map's sampling grid at a fixed resolution throughout a camera gesture.
-    const scale = overview
-      ? Math.min(1, Math.sqrt(1_100_000 / (width * height)))
-      : Math.min(.70, Math.sqrt(220000 / (width * height)));
+    const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    // Only the diffuse volume is reconstructed at a reduced grid. Point
+    // sprites and all overlays still use the original capture resolution.
+    const scale = Math.min(overview ? 1 : .70, Math.sqrt(pixelBudget / (width * height)));
+    volumeSamples.value = pixelBudget < (overview ? 1_100_000 : 220000) ? 64 : 96;
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-    renderer.setRenderTarget(volumeTarget);
-    renderer.render(volumeScene, camera);
-    renderer.setRenderTarget(previous);
+    try {
+      renderer.setRenderTarget(volumeTarget);
+      renderer.render(volumeScene, camera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
   }
 
   function placeObserver(x: number, y: number, z: number) {
@@ -484,7 +494,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
-    draw(frame: GalaxyFrame, density: number, overview = false) {
+    get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
+    get volumeSampleCount() { return volumeSamples.value; },
+    draw(frame: GalaxyFrame, density: number, overview = false,
+      pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
       if (observerTarget && !observerTransmissionReady.value) {
@@ -493,7 +506,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       }
       const [x, y] = frame.center ?? [.5, .5];
       const last = cachedView;
-      const sameView = last && last.density === density && last.overview === overview
+      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -513,8 +526,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        renderVolume(frame.width * density, frame.height * density, overview);
-        cachedView = { frame, density, overview };
+        renderVolume(frame.width * density, frame.height * density, overview, pixelBudget);
+        cachedView = { frame, density, overview, pixelBudget };
       }
       renderer.render(scene, camera);
     },
