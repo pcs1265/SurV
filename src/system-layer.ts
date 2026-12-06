@@ -82,6 +82,8 @@ function opticalUniforms() {
     bodyRadius: { value: 1 },
     centerInView: { value: new Vector3() },
     planetProjection: { value: new Matrix4() },
+    planetInverseProjection: { value: new Matrix4() },
+    planetViewportSize: { value: new Vector2(1, 1) },
     perspective: { value: false },
     atmosphereRadius: { value: 1 },
     solarCount: { value: 0 },
@@ -146,7 +148,7 @@ function createPlanetMesh(
     fragmentShader: surfaceShader,
   });
   const gasDeckMaterial = new ShaderMaterial({
-    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective, scaleHeights: optics.scaleHeights, planetProjection: optics.planetProjection },
+    uniforms: { bodyRadius: optics.bodyRadius, centerInView: optics.centerInView, perspective: optics.perspective, scaleHeights: optics.scaleHeights, planetProjection: optics.planetProjection, planetInverseProjection: optics.planetInverseProjection, planetViewportSize: optics.planetViewportSize },
     vertexShader,
     fragmentShader: gasDeckShader,
   });
@@ -362,7 +364,11 @@ function createPlanetMesh(
         direction.transformDirection(camera.matrixWorldInverse);
       }
       optics.perspective.value = perspective;
-      optics.planetProjection.value.copy(camera.projectionMatrix);
+      if (usingProxy) {
+        optics.planetProjection.value.copy(camera.projectionMatrix);
+        optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
+        renderer.getDrawingBufferSize(optics.planetViewportSize.value);
+      }
       optics.sampleQuality.value = Math.max(.55, quality);
       optics.cloudDetail.value = cloudDetail;
       const terrain = optics.surfaceTerrain.value;
