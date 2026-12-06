@@ -28,6 +28,7 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 - `npm run test:unit` runs `tests/unit/*.test.mjs` against the production TypeScript modules.
 - `npm run test:coverage` additionally enforces targeted line/function/branch coverage.
 - `npm run test:render` runs the existing high-volume numerical regression scripts as independent named tests.
+- `npm run test:e2e` exercises the production app with a real Chromium instance and saves scene diagnostics. Set `CHROME_BIN` and serve the build first; see `tests/README.md`.
 
 ## Deployment
 
