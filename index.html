@@ -11,11 +11,20 @@
 </head>
 <body>
   <div id="root">
-    <div class="startup-screen" id="boot-loading" role="status" aria-busy="true">
-      <div class="startup-content"><span class="brand-mark startup-mark" aria-hidden="true"></span>
-        <h1>SurV</h1><p>앱 초기화 중</p><progress aria-label="앱 초기화"></progress>
+    <section class="startup-screen" id="boot-loading" aria-label="SurV 시작">
+      <div class="startup-content">
+        <div class="startup-orbit" aria-hidden="true"><span class="startup-orbit-track"></span><span class="startup-orbit-satellite"></span><span class="startup-orbit-core"></span></div>
+        <p class="startup-kicker">SPACE ADVENTURE</p>
+        <h1>SurV</h1>
+        <div class="startup-console">
+          <div class="startup-meta"><span>FLIGHT SYSTEM / BOOT</span><span>01 / 05</span></div>
+          <div class="startup-stages" aria-hidden="true"><i class="is-current"></i><i></i><i></i><i></i><i></i></div>
+          <p class="startup-label" role="status">앱 초기화 중</p>
+          <progress aria-label="앱 초기화"></progress>
+          <p class="startup-hint">탐사를 위한 시스템을 준비하고 있습니다.</p>
+        </div>
       </div>
-    </div>
+    </section>
     <main class="error-page" id="boot-error" hidden>
       <section class="error-screen" aria-labelledby="boot-title">
         <div role="alert">
@@ -29,7 +38,7 @@
         <a class="details-link" id="boot-retry" href="./">다시 시도</a>
       </section>
     </main>
-    <noscript><div class="error-page"><div class="error-screen"><p>브라우저에서 JavaScript를 켜면 SurV를 열 수 있습니다.</p></div></div></noscript>
+    <noscript><style>#boot-loading { display: none; }</style><div class="error-page"><div class="error-screen"><p>브라우저에서 JavaScript를 켜면 SurV를 열 수 있습니다.</p></div></div></noscript>
   </div>
   <script>
     const retry = new URL(window.location.href);

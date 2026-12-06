@@ -17,6 +17,7 @@ import { luminosityOf, orbitalPeriodHours } from './stellar-system';
 import { planetHostMass } from './system-simulation';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
 import type { StartupProgress } from './startup-assets';
+import { StartupScreen } from './StartupScreen';
 import { ExplorerHud, type TargetEntry, type TargetPanel } from './ExplorerHud';
 import { MapGestureHelp } from './MapGestureHelp';
 import { criticalImpact, diskInclinations, diskInnerRadius, eventHorizonKm } from './black-hole';
@@ -456,16 +457,7 @@ export function App() {
 
   return (
     <>
-      {booting && <div className="startup-screen" role="status" aria-live="polite" aria-busy="true">
-        <div className="startup-content">
-          <span className="brand-mark startup-mark" aria-hidden="true" />
-          <h1>SurV</h1>
-          <p>{startup.label}</p>
-          <progress aria-label="리소스 준비 진행률" max={startup.total || undefined} value={startup.completed} />
-          {startup.total !== undefined && <small>{number.format(startup.completed ?? 0)} / {number.format(startup.total)} · {Math.floor(100 * (startup.completed ?? 0) / Math.max(1, startup.total))}%</small>}
-          <small>첫 실행에서 관측 데이터를 준비합니다.</small>
-        </div>
-      </div>}
+      {booting && <StartupScreen progress={startup} />}
       <header className="topbar" hidden={unavailable} inert={recovering || booting}>
         <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
