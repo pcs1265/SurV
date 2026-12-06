@@ -6,7 +6,8 @@
     "build": "npm run check && vite build && node scripts/build-service-worker.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "check": "npm run check:theme && tsc --noEmit",
-    "check:theme": "node scripts/check-theme.mjs"
+    "check:theme": "node scripts/check-theme.mjs",
+    "test:render": "node scripts/test-render-work.mjs && node scripts/test-galaxy-integral.mjs && node scripts/test-galaxy-cell-ranges.mjs && node scripts/test-galaxy-column-cache.mjs && node scripts/test-galaxy-reprojection.mjs && node scripts/test-galaxy-noise-lut.mjs && node scripts/test-marker-layout.mjs"
   },
   "type": "module",
   "private": true,

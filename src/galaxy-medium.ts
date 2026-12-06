@@ -1,6 +1,9 @@
 // The same spatial model serves the galaxy camera, the local sky and the lensed panorama.
 export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
+  uniform highp sampler3D broadNoise;
+  uniform vec3 broadNoiseMin;
+  uniform vec3 broadNoiseInverseSize;
   uniform vec3 formationSpan;
   uniform sampler2D spiralArms;
   uniform highp sampler2D radialDensity;
@@ -96,6 +99,24 @@ export const galacticMedium = /* glsl */ `
     float pointMipLevel = log2(max(1.0, longitudinalWidth * armTexelsPerLightYear));
     vec3 pointNoiseBlend = smoothstep(vec3(0.5), vec3(1.5), sqrt(noiseWidthSquared));
     return GalaxyRayFilter(longitudinalWidth, noiseWidthSquared, pointMipLevel, pointNoiseBlend);
+  }
+
+  // The broad octave's eight lattice corners are precomputed. Warping
+  // the fractional coordinate by the original smoothstep allows a single
+  // trilinear fetch to replace the eight hashes and seven interpolations.
+  float broadCloudWithBlend(vec3 point, float blend) {
+    if (blend >= 1.0) return 0.5;
+    vec3 noisePoint = point * broadFrequency;
+    vec3 cell = floor(noisePoint);
+    vec3 coordinate = (cell - broadNoiseMin + smoothstep(0.0, 1.0, fract(noisePoint)) + 0.5) * broadNoiseInverseSize;
+    float value = textureLod(broadNoise, coordinate, 0.0).r;
+    return mix(value, 0.5, blend);
+  }
+
+  float filteredBroadCloud(vec3 point, float longitudinalSquared, float pixelSquared) {
+    float squared = longitudinalSquared + pixelSquared * dot(broadFrequency, broadFrequency);
+    if (squared >= 2.25) return 0.5;
+    return broadCloudWithBlend(point, smoothstep(0.5, 1.5, sqrt(squared)));
   }
 
   float cloudWithBlend(vec3 point, vec3 frequency, float blend) {
@@ -206,15 +227,22 @@ export const galacticMedium = /* glsl */ `
     // Hierarchical molecular cloud turbulence, attenuated by the actual
     // ray footprint. No screen-dependent or observer-dependent noise phase.
     float pixelSquared = pixelWidth * pixelWidth;
-    float broad, cloud, fine;
-    if (dustOnly) {
-      broad = cloudWithBlend(point, broadFrequency, rayFilter.pointNoiseBlend.x);
-      cloud = cloudWithBlend(point, cloudFrequency, rayFilter.pointNoiseBlend.y);
-      fine = cloudWithBlend(point, fineFrequency, rayFilter.pointNoiseBlend.z);
-    } else {
-      broad = filteredCloud(point, broadFrequency, rayFilter.noiseWidthSquared.x, pixelSquared);
-      cloud = filteredCloud(point, cloudFrequency, rayFilter.noiseWidthSquared.y, pixelSquared);
-      fine = filteredCloud(point, fineFrequency, rayFilter.noiseWidthSquared.z, pixelSquared);
+    float broad = dustOnly
+      ? broadCloudWithBlend(point, rayFilter.pointNoiseBlend.x)
+      : filteredBroadCloud(point, rayFilter.noiseWidthSquared.x, pixelSquared);
+    float cloud = 0.5, fine = 0.5;
+    // Every component of fineFrequency is larger than cloudFrequency.
+    // If the longitudinal footprint alone removes the middle octave,
+    // it also removes the fine octave for every transverse footprint.
+    // In particular this holds for all normalized ray directions.
+    if (rayFilter.noiseWidthSquared.y < 2.25) {
+      if (dustOnly) {
+        cloud = cloudWithBlend(point, cloudFrequency, rayFilter.pointNoiseBlend.y);
+        fine = cloudWithBlend(point, fineFrequency, rayFilter.pointNoiseBlend.z);
+      } else {
+        cloud = filteredCloud(point, cloudFrequency, rayFilter.noiseWidthSquared.y, pixelSquared);
+        fine = filteredCloud(point, fineFrequency, rayFilter.noiseWidthSquared.z, pixelSquared);
+      }
     }
     float turbulence = 0.48 * broad + 0.34 * cloud + 0.18 * fine;
     float molecular = 0.35 + 1.3 * smoothstep(0.25, 0.75, turbulence);

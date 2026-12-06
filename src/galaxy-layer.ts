@@ -7,6 +7,7 @@ import {
 import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
+import { broadNoiseLattice, broadNoiseMin, broadNoiseSize } from './galaxy-noise-lut';
 import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent } from './galaxy-density-lut';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
@@ -57,7 +58,15 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     texture.minFilter = texture.magFilter = LinearFilter;
     texture.needsUpdate = true;
   }
+  const broadNoiseTexture = new Data3DTexture(Uint16Array.from(broadNoiseLattice(), value => DataUtils.toHalfFloat(value)), ...broadNoiseSize);
+  broadNoiseTexture.type = HalfFloatType;
+  broadNoiseTexture.format = RedFormat;
+  broadNoiseTexture.minFilter = broadNoiseTexture.magFilter = LinearFilter;
+  broadNoiseTexture.needsUpdate = true;
   const medium = {
+    broadNoise: { value: broadNoiseTexture },
+    broadNoiseMin: { value: new Vector3(...broadNoiseMin) },
+    broadNoiseInverseSize: { value: new Vector3(...broadNoiseSize.map(value => 1 / value) as [number, number, number]) },
     radialDensity: { value: radialTexture },
     radialLutUv: { value: new Vector2((radialLutSize - 1) / (radialLutSize * radialLutRadius), .5 / radialLutSize) },
     barLaneDensity: { value: laneTexture },
@@ -697,6 +706,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       armTexture.dispose();
       radialTexture.dispose();
       laneTexture.dispose();
+      broadNoiseTexture.dispose();
       historyFresh = false;
       reuseVolumeHistory.value = false;
       historySource.value = null;
