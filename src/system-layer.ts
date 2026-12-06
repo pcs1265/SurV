@@ -709,7 +709,10 @@ export function createSystemLayer(
       preparedView = undefined;
     },
     setPlanetPosition(id: string, position: Vec3) {
-      bodies.get(id)?.group.position.set(...position);
+      const p = bodies.get(id)?.group.position;
+      if (!p || (p.x === position[0] && p.y === position[1] && p.z === position[2])) return false;
+      p.set(...position);
+      return true;
     },
     showOrbits(selectedId: string | undefined, opacity: number) {
       orbitBatch.show(selectedId, opacity);
