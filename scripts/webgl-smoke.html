@@ -64,12 +64,15 @@ try {
   function captureExposure(time, brightness) {
     hdr.configure(settings, time);
     hdr.begin(33, 25, undefined, false);
-    renderer.setClearColor(new Color().setRGB(brightness, brightness, brightness), 0);
+    // Opaque clear prevents the test renderer's default premultiplied alpha from zeroing RGB.
+    renderer.setClearColor(new Color().setRGB(brightness, brightness, brightness), 1);
     renderer.clear();
     hdr.present(true, time, () => {});
   }
   captureExposure(start, .02);
   await Promise.resolve();
+  const first = hdr.exposureDiagnostics;
+  if (first.targetEV >= 15) throw new Error('bright test capture measured as dark: ' + JSON.stringify(first));
   captureExposure(start + 130, .001);
   await Promise.resolve();
   const before = hdr.exposureDiagnostics;
