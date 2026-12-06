@@ -416,6 +416,9 @@ export function createSystemLayer(
   const warmMaterials: ShaderMaterial[] = [];
   const geometry = new SphereGeometry(1, 80, 56);
   const smallGeometry = new SphereGeometry(1, 24, 16);
+  const tinyGeometry = new SphereGeometry(1, 12, 8);
+  const mediumGeometry = new SphereGeometry(1, 40, 28);
+  const largeGeometry = new SphereGeometry(1, 56, 40);
   const orthographicCamera = new OrthographicCamera();
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
@@ -582,6 +585,9 @@ export function createSystemLayer(
       orbitBatch.releaseGraphics();
       geometry.dispose();
       smallGeometry.dispose();
+      tinyGeometry.dispose();
+      mediumGeometry.dispose();
+      largeGeometry.dispose();
       for (const star of stars) star.releaseGraphics();
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();
@@ -759,7 +765,13 @@ export function createSystemLayer(
           if (visible) {
             const depth = perspective ? -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z : 1;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
-            body.setGeometry(screenRadius < 24 ? smallGeometry : geometry);
+            // Shared mesh tiers for every planet and atmosphere. The new
+            // tiers keep nominal sphere silhouette sagitta below .35px
+            // at their upper radius; the original close-up mesh remains.
+            body.setGeometry(screenRadius < 4 ? tinyGeometry
+              : screenRadius < 24 ? smallGeometry
+              : screenRadius < 64 ? mediumGeometry
+              : screenRadius < 128 ? largeGeometry : geometry);
             body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
           }
         }
@@ -783,6 +795,9 @@ export function createSystemLayer(
       for (const { globe } of textures.values()) disposeGlobe(globe);
       geometry.dispose();
       smallGeometry.dispose();
+      tinyGeometry.dispose();
+      mediumGeometry.dispose();
+      largeGeometry.dispose();
       orbitBatch.dispose();
       for (const star of stars) star.dispose();
       stellarSurfaceMap.releaseGraphics();
