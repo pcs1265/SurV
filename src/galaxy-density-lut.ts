@@ -1,6 +1,6 @@
 // Camera-independent factors of the shared galactic density model.
 // Retain analytic thin-disk integration and ray-dependent reconstruction.
-export const radialLutSize = 4096;
+export const radialLutSize = 2048;
 export const radialLutRadius = 70000;
 export const barLutWidth = 1024;
 export const barLutHeight = 256;
