@@ -26,11 +26,26 @@ export const vertexShader = /* glsl */ `
 export const planetProxyVertexShader = /* glsl */ `
   varying vec3 viewPoint;
   varying vec3 localPoint;
-  uniform vec3 centerInView;
+  #if PLANET_DECK_BATCH == 1
+    attribute vec4 deckCenterRadius;
+    attribute float deckScaleHeight;
+    flat varying vec3 centerInView;
+    flat varying float bodyRadius;
+    flat varying vec3 scaleHeights;
+  #else
+    uniform vec3 centerInView;
+  #endif
   uniform bool perspective;
   uniform vec2 planetViewportSize;
   void main() {
-    float radius = length(modelViewMatrix[0].xyz);
+    #if PLANET_DECK_BATCH == 1
+      centerInView = deckCenterRadius.xyz;
+      bodyRadius = deckCenterRadius.w;
+      scaleHeights = vec3(deckScaleHeight, 1.0, 1.0);
+      float radius = bodyRadius;
+    #else
+      float radius = length(modelViewMatrix[0].xyz);
+    #endif
     float depth = -centerInView.z;
     vec2 extent = vec2(radius);
     if (perspective) extent *= (depth + abs(centerInView.xy)) / max(1e-8, depth - radius);
@@ -45,8 +60,13 @@ export const planetProxyVertexShader = /* glsl */ `
 
 export const planetViewRay = /* glsl */ `
   varying vec3 viewPoint;
-  uniform vec3 centerInView;
-  uniform float bodyRadius;
+  #if PLANET_DECK_BATCH == 1
+    flat varying vec3 centerInView;
+    flat varying float bodyRadius;
+  #else
+    uniform vec3 centerInView;
+    uniform float bodyRadius;
+  #endif
   uniform bool perspective;
   #if PLANET_PROXY == 1
     uniform mat4 planetProjection;
@@ -671,7 +691,11 @@ export const surfaceShader = /* glsl */ `
 
 export const gasDeckShader = /* glsl */ `
   ${planetViewRay}
-  uniform vec3 scaleHeights;
+  #if PLANET_DECK_BATCH == 1
+    flat varying vec3 scaleHeights;
+  #else
+    uniform vec3 scaleHeights;
+  #endif
   ${gasDeckGeometry}
 
   void main() {
