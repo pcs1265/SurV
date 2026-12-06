@@ -35,6 +35,17 @@ export function scatteringSlopeCoordinate(slope: number) {
   return .5 + .5 * Math.sign(s) * (1 - Math.sqrt(1 - Math.abs(s)));
 }
 
+// Sample the normalized impact radius itself rather than its square.
+// The former grid's first interval covered 29% of a solid disk radius,
+// creating a broad interpolation cell around the azimuth singularity.
+export function scatteringImpactAt(u: number) {
+  const t = Math.max(0, Math.min(1, u));
+  return t * (2 - t);
+}
+export function scatteringImpactCoordinate(radius: number) {
+  return 1 - Math.sqrt(1 - Math.max(0, Math.min(1, radius)));
+}
+
 const scatteringSlopeMapping = /* glsl */ `
   float scatteringSlopeAt(float u) {
     float q = 2.0*clamp(u,0.0,1.0)-1.0;
@@ -56,7 +67,7 @@ export const scatteringAtlasLookup = /* glsl */ `
 
   float scatteringImpact(float low, float high, float b2, bool grazing) {
     return grazing ? sqrt(clamp((b2-low*low)/max(1e-12,high*high-low*low),0.0,1.0))
-      : 1.0-sqrt(clamp(1.0-b2/(low*low),0.0,1.0));
+      : 1.0-sqrt(clamp(1.0-sqrt(max(0.0,b2))/low,0.0,1.0));
   }
   vec3 decodeScattering(vec3 value) {
     if (!scatteringEncoded) return value;
@@ -132,7 +143,8 @@ export function createScatteringAtlasBaker(renderer: WebGLRenderer) {
         float slope=scatteringSlopeAt(float(y%ns)/(scatteringGrid.y-1.0));
         float azimuth=2.0*float(pixel.x%na)/(scatteringGrid.z-1.0)-1.0;
         float low=scatteringRadii[shell], high=scatteringRadii[shell+1];
-        float b2=grazing?mix(low*low,high*high,u*u):low*low*u*(2.0-u);
+        float radial=low*u*(2.0-u);
+        float b2=grazing?mix(low*low,high*high,u*u):radial*radial;
         float nearDepth=sqrt(max(0.0,high*high-b2)),farDepth=sqrt(max(0.0,low*low-b2));
         float span=nearDepth-farDepth;
         float sunBase=sqrt(max(0.0,b2*(1.0-slope*slope)))*azimuth;
