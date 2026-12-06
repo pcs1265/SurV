@@ -68,13 +68,12 @@ export function createOrbitBatch() {
         new InstancedBufferAttribute(new Float32Array(capacity*3),3).setUsage(DynamicDrawUsage));
     }
     function put(index:number, center:Vec3, basis:readonly [Vec3,Vec3], camera:Camera){
-      const values=[temp.set(...center).sub(camera.position).applyMatrix3(rotation).toArray(),
-        temp.set(...basis[0]).applyMatrix3(rotation).toArray(),
-        temp.set(...basis[1]).applyMatrix3(rotation).toArray()];
-      for(let i=0;i<3;i++){
-        const a=geometry.getAttribute(attributes[i]) as InstancedBufferAttribute;
-        a.setXYZ(index,values[i][0],values[i][1],values[i][2]);
-      }
+      temp.set(...center).sub(camera.position).applyMatrix3(rotation);
+      geometry.getAttribute('orbitCenter').setXYZ(index,temp.x,temp.y,temp.z);
+      temp.set(...basis[0]).applyMatrix3(rotation);
+      geometry.getAttribute('cosineBasis').setXYZ(index,temp.x,temp.y,temp.z);
+      temp.set(...basis[1]).applyMatrix3(rotation);
+      geometry.getAttribute('sineBasis').setXYZ(index,temp.x,temp.y,temp.z);
     }
     function finish(count:number){
       geometry.instanceCount=count;
@@ -91,7 +90,7 @@ export function createOrbitBatch() {
   let selected: string|undefined, opacity=0, hours=NaN;
   let states: {id:string;center:Vec3;basis:readonly [Vec3,Vec3]}[]=[];
   let dirty=true;
-  let lastCamera:number[]=[];
+  const lastCamera=new Float64Array(19).fill(NaN);
   return {
     get visible(){return opacity>0&&orbits.length>0;},
     get drawCalls(){return Number(normal.geometry.instanceCount>0)+Number(highlighted.geometry.instanceCount>0);},
@@ -113,8 +112,9 @@ export function createOrbitBatch() {
       }
       // View-relative translation is computed in double precision. No
       // subtraction of two large float32 world positions in the shader.
-      const pose=[...camera.position.toArray(),...camera.matrixWorldInverse.elements];
-      if(dirty||pose.some((v,i)=>v!==lastCamera[i])){
+      const p=camera.position, m=camera.matrixWorldInverse.elements;
+      if(dirty||p.x!==lastCamera[0]||p.y!==lastCamera[1]||p.z!==lastCamera[2]
+        ||m.some((v,i)=>v!==lastCamera[i+3])){
         rotation.setFromMatrix4(camera.matrixWorldInverse);
         normal.reserve(states.length);highlighted.reserve(1);
         let n=0,h=0;
@@ -123,7 +123,8 @@ export function createOrbitBatch() {
           else normal.put(n++,state.center,state.basis,camera);
         }
         normal.finish(n);highlighted.finish(h);
-        lastCamera=pose;dirty=false;
+        lastCamera[0]=p.x;lastCamera[1]=p.y;lastCamera[2]=p.z;
+        lastCamera.set(m,3);dirty=false;
       }
       renderer.render(scene,camera);
     },
