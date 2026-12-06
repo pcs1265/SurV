@@ -668,29 +668,6 @@ h1, h2, h3, p { margin: 0; }
   display: grid; justify-items: center; width: min(100%, 25rem);
   gap: 8px; text-align: center; margin: auto;
 }
-.startup-orbit {
-  position: relative; width: clamp(84px, 19vmin, 132px); aspect-ratio: 1;
-  display: grid; place-items: center; margin-bottom: 8px;
-}
-.startup-orbit::before, .startup-orbit::after {
-  content: ''; position: absolute; border: 1px solid #89b8e130; border-radius: 50%;
-}
-.startup-orbit::before { inset: 9%; }
-.startup-orbit::after { inset: 0; border-style: dashed; }
-.startup-orbit-track {
-  position: absolute; inset: 27% -7%; transform: rotate(-29deg);
-  border: 1px solid #9fceef90; border-radius: 50%;
-}
-.startup-orbit-core {
-  width: 30%; aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #e7f6ff, #72add9 25%, #294f79 58%, #101c32 80%);
-  box-shadow: 0 0 24px #76b9ef45;
-}
-.startup-orbit-satellite { position: absolute; inset: 0; z-index: 1; }
-.startup-orbit-satellite::after {
-  content: ''; position: absolute; top: 7%; left: 50%; width: 5px; aspect-ratio: 1;
-  border-radius: 50%; background: #c7eaff; box-shadow: 0 0 9px #91d7ff;
-}
 .startup-kicker {
   margin: 0; color: #9dc0db; font: 600 .68rem/1.5 system-ui, sans-serif; letter-spacing: .28em;
 }
@@ -717,10 +694,6 @@ h1, h2, h3, p { margin: 0; }
   font-variant-numeric: tabular-nums;
 }
 .startup-console progress { display: block; width: 100%; height: 5px; accent-color: #a5d8f5; }
-@media (prefers-reduced-motion: no-preference) {
-  .startup-orbit-satellite { animation: startup-revolution 12s linear infinite; }
-}
-@keyframes startup-revolution { to { transform: rotate(360deg); } }
 
 /* Keep the boot overlay over the already rendered scene until the reveal ends. */
 .startup-screen[data-exiting="true"] {
@@ -729,7 +702,6 @@ h1, h2, h3, p { margin: 0; }
 .startup-screen[data-exiting="true"] .startup-content {
   animation: startup-content-exit 440ms var(--ease-out) both;
 }
-.startup-screen[data-exiting="true"] .startup-orbit-satellite { animation-play-state: paused; }
 @keyframes startup-reveal {
   from { opacity: 1; }
   to { opacity: 0; }
@@ -745,7 +717,6 @@ h1, h2, h3, p { margin: 0; }
 }
 @media (max-height: 480px) {
   .startup-content { gap: 5px; }
-  .startup-orbit { width: 64px; margin-bottom: 2px; }
   .startup-content h1 { font-size: 2.8rem; margin-bottom: 6px; }
   .startup-console { gap: 8px; padding-top: 9px; }
 }
