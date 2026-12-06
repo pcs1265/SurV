@@ -182,7 +182,13 @@ function createPlanetMesh(
   const group = new Group();
   group.add(surface, atmosphere);
   const rotation = new Euler();
-  const transform = new Matrix4();
+  const bodyRotation = new Matrix3();
+  const bodyRotation4 = new Matrix4();
+  let lastSpinHours = NaN;
+  const lastOrientation = [NaN, NaN, NaN, NaN];
+  const worldSunDirections = [new Vector3(), new Vector3()];
+  const previousLightInputs = new Float64Array(2 * 11).fill(NaN);
+  const lightInputs = new Float64Array(11);
   const spinTransform = createSpinTransform();
   let spin: ScenePlanet['spin'];
   let wind = 0;
@@ -278,6 +284,8 @@ function createPlanetMesh(
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
       group.setRotationFromEuler(rotation.set(...angles));
       spin = planet.spin;
+      lastSpinHours = NaN;
+      previousLightInputs.fill(NaN);
       optics.bodyRadius.value = planet.radius;
       setTexture(texture);
       const liquid = planet.appearance.liquidOptics ?? defaultLiquidOptics;
@@ -359,22 +367,49 @@ function createPlanetMesh(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
       elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
+      cameraToWorld: Matrix3, viewport: Vector2,
     ) {
-      if (spin) group.quaternion.copy(spinTransform(spin, elapsedHours));
-      group.updateMatrixWorld(true);
+      if (spin && lastSpinHours !== elapsedHours) {
+        group.quaternion.copy(spinTransform(spin, elapsedHours));
+        lastSpinHours = elapsedHours;
+      }
+      // Body groups are direct children of the identity scene, with
+      // uniform positive scale. Their optical transform is just Rbody^-1
+      // * Rcamera; translation and scale cancel in the original formula.
+      const q = group.quaternion;
+      if (q.x !== lastOrientation[0] || q.y !== lastOrientation[1] || q.z !== lastOrientation[2] || q.w !== lastOrientation[3]) {
+        bodyRotation.setFromMatrix4(bodyRotation4.makeRotationFromQuaternion(q)).transpose();
+        lastOrientation[0] = q.x; lastOrientation[1] = q.y;
+        lastOrientation[2] = q.z; lastOrientation[3] = q.w;
+      }
       optics.solarCount.value = lights.length;
-      for (const [index, light] of lights.entries()) {
-        const direction = optics.sunDirection.value[index].set(...light.position).sub(group.position);
-        const distance = Math.max(direction.length(), 0.0001);
-        optics.sunlight.value[index].set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
-        optics.solarAngularRadius.value[index] = Math.max(.0001, Math.asin(Math.min(1, light.radius / distance)));
-        direction.transformDirection(camera.matrixWorldInverse);
+      for (let index = 0; index < lights.length; index++) {
+        const light = lights[index];
+        const p = group.position, l = light.position, color = light.color;
+        lightInputs[0] = p.x; lightInputs[1] = p.y; lightInputs[2] = p.z;
+        lightInputs[3] = l[0]; lightInputs[4] = l[1]; lightInputs[5] = l[2];
+        lightInputs[6] = color[0]; lightInputs[7] = color[1]; lightInputs[8] = color[2];
+        lightInputs[9] = light.irradiance; lightInputs[10] = light.radius;
+        const offset = index * lightInputs.length;
+        let changed = false;
+        for (let j = 0; j < lightInputs.length; j++) {
+          if (previousLightInputs[offset+j] !== lightInputs[j]) changed = true;
+        }
+        const direction = worldSunDirections[index];
+        if (changed) {
+          previousLightInputs.set(lightInputs, offset);
+          direction.set(...light.position).sub(p);
+          const distance = Math.max(direction.length(), 0.0001);
+          optics.sunlight.value[index].set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
+          optics.solarAngularRadius.value[index] = Math.max(.0001, Math.asin(Math.min(1, light.radius / distance)));
+        }
+        optics.sunDirection.value[index].copy(direction).transformDirection(camera.matrixWorldInverse);
       }
       optics.perspective.value = perspective;
       if (usingProxy) {
         optics.planetProjection.value.copy(camera.projectionMatrix);
         optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
-        renderer.getDrawingBufferSize(optics.planetViewportSize.value);
+        optics.planetViewportSize.value.copy(viewport);
       }
       optics.sampleQuality.value = Math.max(.55, quality);
       optics.cloudDetail.value = cloudDetail;
@@ -410,10 +445,8 @@ function createPlanetMesh(
       // rendering at full strength as the planet moves farther from the camera.
       if (screenRadius >= 1) weather?.advance(elapsedHours);
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
-      transform.copy(group.matrixWorld).invert().multiply(camera.matrixWorld);
-      // Shader ray lengths are already expressed in planet radii.
-      optics.viewToBody.value.setFromMatrix4(transform).multiplyScalar(group.scale.x);
-      optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
+      optics.viewToBody.value.multiplyMatrices(bodyRotation, cameraToWorld);
+      if (hasAuroraLayers) optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
       for (let source = 0; source < lights.length; source++) {
         optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
           .applyMatrix3(optics.viewToBody.value).normalize();
@@ -436,6 +469,7 @@ export function createSystemLayer(
   const gasDeckBatch = createGasDeckBatch();
   scene.add(gasDeckBatch.mesh);
   const deckViewport = new Vector2();
+  const cameraToWorld = new Matrix3();
   const deckInstances: GasDeckInstance[] = [];
   const deckBodies: ReturnType<typeof createPlanetMesh>[] = [];
   let annotationHours = 0;
@@ -775,6 +809,8 @@ export function createSystemLayer(
       quality = 1, cloudDetail = true, allowPlanetProxy = false,
     ) {
       const camera = prepareCamera(view);
+      cameraToWorld.setFromMatrix4(camera.matrixWorld);
+      renderer.getDrawingBufferSize(deckViewport);
       annotationHours = elapsedHours;
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const frameLights = lights.map(light => light.positionAt ? { ...light, position: light.positionAt(elapsedHours) } : light);
@@ -822,13 +858,13 @@ export function createSystemLayer(
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
         }
       }
-      if (gasDeckBatch.update(deckInstances, camera, renderer.getDrawingBufferSize(deckViewport), perspective)) {
+      if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
         for (const body of deckBodies) body.setDeckBatched(true);
       }
       begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
