@@ -625,15 +625,8 @@ h1, h2, h3, p { margin: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .catalog-header, .section-heading, .planet-list > li, .catalog > .star-link,
-  .dossier-header, .detail-panel {
-    animation: content-enter var(--motion-enter) var(--ease-out) backwards;
-  }
-  .section-heading, .dossier-header { animation-delay: 24ms; }
-  .planet-list > li, .detail-panel { animation-delay: 40ms; }
-  .planet-list > li:nth-child(2), .detail-grid > :nth-child(2) { animation-delay: 56ms; }
-  .planet-list > li:nth-child(3), .detail-grid > :nth-child(3) { animation-delay: 72ms; }
-  .planet-list > li:nth-child(n+4), .detail-grid > :nth-child(n+4), .catalog > .star-link { animation-delay: 88ms; }
+  /* A single coherent page entrance rather than staggered cards. */
+  .app-scroll > .content { animation: content-enter 200ms var(--ease-out) both; }
 
   .marker-label, .galaxy-marker span, .fullscreen-status { animation: label-enter var(--motion-feedback) ease-out; }
   .play-icon, .pause-icon { animation: icon-enter var(--motion-feedback) var(--ease-out); }
@@ -660,18 +653,21 @@ h1, h2, h3, p { margin: 0; }
   }
   .reset-icon, .fullscreen-icon i { transition: transform var(--motion-enter) var(--ease-out); }
   .icon-button:active:not(:disabled) .reset-icon { transform: rotate(-38deg); }
-  .card-visual :is(img, .generated-preview) { transition: transform var(--motion-enter) var(--ease-out); }
+  .card-visual .planet-preview { transition: transform var(--motion-enter) var(--ease-out); }
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .planet-card:is(:hover, :focus-visible) .card-visual :is(img, .generated-preview) {
+  .planet-card:is(:hover, :focus-visible) .card-visual .planet-preview {
     transform: translateY(-2px) scale(1.055);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .explorer-menu-panel:not([hidden]) {
-    animation: content-enter var(--motion-enter) var(--ease-out);
+    animation: content-enter 180ms var(--ease-out);
+  }
+  .scene-heading :is(h1, p), .explorer-target-heading {
+    animation: hud-text-enter 160ms var(--ease-out) both;
   }
 }
 
@@ -679,6 +675,7 @@ h1, h2, h3, p { margin: 0; }
   from { opacity: .5; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+@keyframes hud-text-enter { from { opacity: .45; transform: translateY(3px); } }
 @keyframes label-enter { from { opacity: .45; } }
 @keyframes icon-enter { from { opacity: .55; transform: scale(.87); } }
 
@@ -853,4 +850,53 @@ h1, h2, h3, p { margin: 0; }
   .hud-close { width: 44px; height: 44px; }
   .explorer-target-heading h2 { font-size: 1rem; }
   .explorer-search-field input { font-size: 1rem; min-height: 44px; }
+}
+
+/* Preview images and their placeholders occupy precisely the same footprint. */
+.planet-preview {
+  display: block; position: relative; flex: none; aspect-ratio: 1;
+  width: clamp(64px, 10vw, 130px);
+}
+.card-visual .planet-preview { margin-top: 16px; }
+.planet-preview.dossier-planet { width: clamp(60px, 17vw, 144px); }
+.explorer-target-heading .planet-preview { width: 32px; }
+.explorer-results .planet-preview { width: 26px; }
+.planet-preview > :is(img, .generated-preview),
+.card-visual .planet-preview > :is(img, .generated-preview),
+.explorer-target-heading .planet-preview > :is(img, .generated-preview),
+.explorer-results :is(a, button) .planet-preview > :is(img, .generated-preview) {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+}
+.planet-preview > img { opacity: 0; object-fit: contain; }
+.planet-preview[data-resolved="true"] > img { opacity: 1; }
+.planet-preview[data-resolved="true"] > .generated-preview { opacity: 0; }
+.explorer-quick-controls[hidden] { display: none; }
+.flight-status { border: 1px solid var(--hud-line); border-radius: 8px; padding: 5px 10px; background: var(--hud-surface); }
+.flight-status:empty { opacity: 0; visibility: hidden; }
+@media (min-width: 1024px) and (min-height: 600px) {
+  .explorer-target-heading .planet-preview { width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .planet-preview > :is(img, .generated-preview) { transition: opacity 180ms ease-out; }
+  .flight-status { transition: opacity 160ms ease-out, visibility 160ms; }
+}
+/* Discrete display transitions retain the outgoing panel only until its fade
+   ends. Unsupported browsers retain the earlier entrance-only animation. */
+@supports (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .explorer-menu-panel, .explorer-quick-controls {
+      opacity: 1; transform: translateY(0);
+      transition: opacity 160ms ease-out, transform 180ms var(--ease-out),
+        display 180ms allow-discrete;
+    }
+    .explorer-menu-panel:not([hidden]) { animation: none; }
+    .explorer-menu-panel[hidden], .explorer-quick-controls[hidden] {
+      opacity: 0; transform: translateY(6px); pointer-events: none;
+    }
+    @starting-style {
+      .explorer-menu-panel:not([hidden]), .explorer-quick-controls:not([hidden]) {
+        opacity: 0; transform: translateY(6px);
+      }
+    }
+  }
 }
