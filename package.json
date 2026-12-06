@@ -7,7 +7,10 @@
     "preview": "vite preview --host 127.0.0.1",
     "check": "npm run check:theme && tsc --noEmit",
     "check:theme": "node scripts/check-theme.mjs",
-    "test:render": "node scripts/test-render-work.mjs && node scripts/test-galaxy-integral.mjs && node scripts/test-galaxy-cell-ranges.mjs && node scripts/test-galaxy-column-cache.mjs && node scripts/test-galaxy-reprojection.mjs && node scripts/test-galaxy-noise-lut.mjs && node scripts/test-marker-layout.mjs && node scripts/test-shared-optics.mjs && node scripts/test-galaxy-checkerboard.mjs && node scripts/test-exposure-work.mjs && node scripts/test-galaxy-support-upscale.mjs && node scripts/test-galaxy-star-culling.mjs"
+    "test:render": "node --test tests/render-regression.test.mjs",
+    "test": "npm run test:unit && npm run test:render",
+    "test:unit": "node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/*.test.mjs",
+    "test:coverage": "node --experimental-strip-types --import ./tests/register-typescript.mjs --test --experimental-test-coverage --test-coverage-include=src/graphics-settings.ts --test-coverage-include=src/space-camera-cache.ts --test-coverage-include=src/camera-motion.ts --test-coverage-include=src/galaxy-camera.ts --test-coverage-include=src/map-motion.ts --test-coverage-include=src/exposure-model.ts --test-coverage-include=src/hdr-color.ts --test-coverage-include=src/space-scene.ts --test-coverage-include=src/stellar-system.ts --test-coverage-include=src/celestial-rotation.ts --test-coverage-include=src/frame-completion.ts --test-coverage-include=src/frame-quality.ts --test-coverage-include=src/navigation.ts --test-coverage-lines=85 --test-coverage-functions=85 --test-coverage-branches=75 tests/unit/*.test.mjs"
   },
   "type": "module",
   "private": true,
