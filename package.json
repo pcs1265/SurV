@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "npm run check && vite build && node scripts/build-service-worker.mjs",
+    "build": "npm run check && vite build && node --experimental-strip-types --import ./tests/register-typescript.mjs scripts/build-static-luts.mjs && node scripts/build-service-worker.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "check": "npm run check:theme && tsc --noEmit",
     "check:theme": "node scripts/check-theme.mjs",

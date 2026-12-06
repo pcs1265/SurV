@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: rendering-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   unit:
     name: Unit tests and coverage
@@ -80,8 +83,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: production-build
+          path: dist/
+          retention-days: 1
   browser:
     name: Browser / ${{ matrix.name }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     strategy:
@@ -154,6 +164,8 @@ jobs:
           retention-days: 14
   application:
     name: Production E2E / ${{ matrix.mode }}
+    if: github.event_name != 'push'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -169,7 +181,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-build
+          path: dist/
       - name: Run production browser scenarios
         shell: bash
         env:
@@ -251,6 +266,12 @@ jobs:
           BUILD: ${{ needs.build.result }}
           BROWSER: ${{ needs.browser.result }}
           APPLICATION: ${{ needs.application.result }}
+          EVENT: ${{ github.event_name }}
         run: |
           echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER; Application: $APPLICATION"
-          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success && test "$BROWSER" = success && test "$APPLICATION" = success
+          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success || exit 1
+          if [ "$EVENT" = push ]; then
+            test "$BROWSER" = skipped && test "$APPLICATION" = skipped
+          else
+            test "$BROWSER" = success && test "$APPLICATION" = success
+          fi

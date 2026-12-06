@@ -345,6 +345,7 @@ export function App() {
     void import('./space-renderer').then(({ createSpaceRenderer, WebGLUnavailableError }) => {
       if (signal.aborted) return;
       try {
+        const initialRoute = readRoute();
         renderer = createSpaceRenderer(target, {
           onStartup: setStartup,
           onFlight: setTravelling,
@@ -371,7 +372,7 @@ export function App() {
           },
           onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
           onError: handleRendererError,
-        });
+        }, initialRoute.page === 'observe' ? initialRoute.planet : undefined);
         setRenderer(renderer);
       } catch (error) {
         if (!(error instanceof WebGLUnavailableError)) throw error;

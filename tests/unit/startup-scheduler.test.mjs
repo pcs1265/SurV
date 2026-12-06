@@ -28,7 +28,7 @@ test('GPU preparation polls without blocking and deletes its fence', async () =>
   const fence = {};
   let polls = 0;
   const gl = {
-    SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2,
+    SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2, CONDITION_SATISFIED: 3, ALREADY_SIGNALED: 4,
     fenceSync: () => fence,
     flush: () => order.push('flush'),
     clientWaitSync(sync, flags, timeout) {
@@ -41,10 +41,19 @@ test('GPU preparation polls without blocking and deletes its fence', async () =>
     isContextLost: () => false,
     deleteSync: sync => { assert.equal(sync, fence); order.push('delete'); },
   };
-  await waitForStartupGpu(gl, () => true, async () => { order.push('paint'); });
+  assert.equal(await waitForStartupGpu(gl, () => true, async () => { order.push('paint'); }), true);
   assert.deepEqual(order, ['flush', 'paint', 'poll', 'paint', 'poll', 'delete']);
   order.length = 0;
   let current = true;
-  await waitForStartupGpu(gl, () => current, async () => { current = false; });
+  assert.equal(await waitForStartupGpu(gl, () => current, async () => { current = false; }), false);
   assert.deepEqual(order, ['flush', 'delete']);
+});
+
+test('a missing or failed GPU fence is not a completed frame', async () => {
+  const gl = { SYNC_GPU_COMMANDS_COMPLETE: 1, fenceSync: () => null };
+  assert.equal(await waitForStartupGpu(gl, () => true, async () => {}), false);
+  const failing = { ...gl, fenceSync: () => ({}), flush() {}, clientWaitSync: () => 5,
+    TIMEOUT_EXPIRED: 2, CONDITION_SATISFIED: 3, ALREADY_SIGNALED: 4,
+    isContextLost: () => false, deleteSync() {} };
+  assert.equal(await waitForStartupGpu(failing, () => true, async () => {}), false);
 });
