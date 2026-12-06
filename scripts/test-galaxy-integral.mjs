@@ -245,7 +245,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false) {
 const results = [];
 let maxIntegratedRelativeDifference = 0;
 for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
-  const old = [], current = [];
+  const old = [], current = [], performanceGrid = [];
   for (let i = -120; i <= 120; i++) {
     const angle = i * .1 * Math.PI / 180, fine = integrate(angle, az, 640);
     assert.ok(fine > 0 && Number.isFinite(fine));
@@ -256,6 +256,7 @@ for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
     maxIntegratedRelativeDifference = Math.max(maxIntegratedRelativeDifference, difference);
     assert.ok(difference < 1e-6);
     current.push(100 * (optimized / fine - 1));
+    performanceGrid.push(100 * (integrate(angle, az, 64, false, true) / fine - 1));
   }
   const stats = errors => {
     const absolute = errors.map(Math.abs).sort((a, b) => a - b);
@@ -265,7 +266,9 @@ for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
   const before = stats(old), after = stats(current);
   assert.ok(after.p95 < .6 && after.max < 1 && after.jump < .8);
   assert.ok(after.p95 < before.p95 && after.max < before.max);
-  results.push({ before, after });
+  const performance = stats(performanceGrid);
+  assert.ok(performance.p95 < .6 && performance.max < 1 && performance.jump < .8);
+  results.push({ before, after, performance });
 }
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
