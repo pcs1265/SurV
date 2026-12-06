@@ -1,0 +1,171 @@
+<!doctype html><html><head><meta charset="utf-8"><title>SurV shader execution benchmark</title></head>
+<body><pre id="result">PENDING</pre>
+<script type="module">
+import {BufferGeometry,Float32BufferAttribute,Mesh,Scene,ShaderMaterial,OrthographicCamera,DataTexture,NearestFilter,Vector3,Color,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {createGalaxyLayer} from '/src/galaxy-layer.ts';
+import {createSystemLayer} from '/src/system-layer.ts';
+import {createHdrPipeline} from '/src/hdr-pipeline.ts';
+import {createRadiancePolicy} from '/src/radiance-policy.ts';
+import {createGpuExposureHistogram} from '/src/gpu-exposure-histogram.ts';
+import {width as meterWidth,height as meterHeight} from '/src/exposure-model.ts';
+import {createGlobeTexture} from '/src/terrain.ts';
+import {appearanceColumnKey,createAtmosphereColumnData} from '/src/atmosphere-column.ts';
+import {surfaceAssetKey} from '/src/startup-assets.ts';
+import {planetAppearance,planets} from '/src/planets.ts';
+import {createStellarLight,star} from '/src/stellar-system.ts';
+import {blackHole,createBlackHoleScene} from '/src/black-hole.ts';
+import {defaultGraphicsSettings} from '/src/graphics-settings.ts';
+
+const result=document.querySelector('#result');
+const report={version:1,width:96,height:72,cases:[],status:'pending'};
+window.benchmarkReport=report;
+const w=report.width,h=report.height;
+let renderer,galaxy,system,hdr,output,gpu,controlGeometry,controlMaterial,source;
+try{
+  renderer=new WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+  renderer.setSize(w,h);renderer.autoClear=false;
+  renderer.info.autoReset=false;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'));};
+  const gl=renderer.getContext(),timer=gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  const debug=gl.getExtension('WEBGL_debug_renderer_info');
+  report.renderer=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+  report.timerSupported=!!timer;
+  output=new WebGLRenderTarget(w,h,{depthBuffer:true});
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const samplePixel=new Uint8Array(4);
+  function clear(){
+    renderer.setRenderTarget(output);renderer.setClearColor(0,1);renderer.clear();
+  }
+  async function measure(name,repetitions,draw,details={}){
+    result.textContent='RUNNING '+name;
+    // Draw actual programs and populate immutable tables before timing.
+    const start=performance.now();
+    for(let i=0;i<4;i++)draw(i);
+    gl.finish();
+    const warmupMs=performance.now()-start;
+    const samples=[];
+    for(let k=0;k<9;k++){
+      await pause(0);
+      gl.finish();
+      renderer.info.reset();
+      const query=timer?gl.createQuery():null;
+      if(query)gl.getParameter(timer.GPU_DISJOINT_EXT);
+      const t0=performance.now();
+      if(query)gl.beginQuery(timer.TIME_ELAPSED_EXT,query);
+      for(let i=0;i<repetitions;i++)draw(i+k*repetitions);
+      if(query)gl.endQuery(timer.TIME_ELAPSED_EXT);
+      const submitMs=performance.now()-t0;
+      // Explicit completion and a one-pixel read ensure that software GL
+      // cannot defer the timed work. Readback is outside the GPU query.
+      gl.finish();
+      renderer.setRenderTarget(output);
+      gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,samplePixel);
+      const wallMs=(performance.now()-t0)/repetitions;
+      let gpuMs=null;
+      if(query){
+        for(let i=0;i<100&&!gl.getQueryParameter(query,gl.QUERY_RESULT_AVAILABLE);i++)await pause(2);
+        if(gl.getQueryParameter(query,gl.QUERY_RESULT_AVAILABLE)&&!gl.getParameter(timer.GPU_DISJOINT_EXT)){
+          const ns=gl.getQueryParameter(query,gl.QUERY_RESULT);
+          if(Number.isFinite(ns)&&ns>0)gpuMs=ns/1e6/repetitions;
+        }
+        gl.deleteQuery(query);
+      }
+      const {calls,triangles,points}=renderer.info.render;
+      if(!calls||!Number.isFinite(wallMs)||wallMs<=0||gl.getError()!==gl.NO_ERROR)throw Error('Invalid benchmark draw: '+name);
+      samples.push({wallMs,gpuMs,submitMs:submitMs/repetitions,calls:calls/repetitions,triangles:triangles/repetitions,points:points/repetitions});
+    }
+    const entry={name,repetitions,warmupMs,details,samples};
+    report.cases.push(entry);
+    console.log('BENCH',JSON.stringify(entry));
+  }
+  // Positive control: same program, same geometry, deliberately greater
+  // dependent per-fragment math, preventing a false "timing" measurement.
+  controlGeometry=new BufferGeometry();
+  controlGeometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+  controlMaterial=new ShaderMaterial({uniforms:{steps:{value:8}},vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+    fragmentShader:`uniform int steps;void main(){float v=gl_FragCoord.x*.013+gl_FragCoord.y*.007;for(int i=0;i<256;i++){if(i>=steps)break;v=sin(v*1.17+float(i)*.011)+cos(v*.73);}gl_FragColor=vec4(vec3(v*.2+.5),1.0);}`,depthTest:false,depthWrite:false});
+  const controlScene=new Scene(),controlMesh=new Mesh(controlGeometry,controlMaterial),camera=new OrthographicCamera();
+  controlMesh.frustumCulled=false;controlScene.add(controlMesh);
+  for(const steps of [8,256]){
+    controlMaterial.uniforms.steps.value=steps;
+    await measure('control-'+steps,20,()=>{renderer.setRenderTarget(output);renderer.render(controlScene,camera);},{steps});
+  }
+
+  const scale={value:.2},policy=createRadiancePolicy();policy.setMode('hdr');
+  galaxy=createGalaxyLayer(renderer,scale,policy.skyGain,policy.pointGain);
+  galaxy.prepareResources();
+  // Alternate two off-axis projections so the exact camera cache cannot
+  // bypass integration. Full mode prohibits history; checker mode never
+  // uses history. The observer remains fixed so optical tables can warm.
+  const frame={width:w,height:h,position:[0,110000,0],forward:[0,-1,0],up:[0,0,-1],verticalFov:48};
+  for(const [name,budget,samples,checker] of [['galaxy-full',1100000,96,false],['galaxy-checker',110000,64,true]]){
+    let index=0;
+    const draw=()=>{
+      clear();
+      galaxy.draw({...frame,center:[index++%2?.46:.54,.5]},1,true,budget);
+      if(galaxy.volumeSampleCount!==samples||galaxy.volumeCheckerboard!==checker||galaxy.volumeReprojection)throw Error('Unexpected galaxy path '+name);
+    };
+    await measure(name,3,draw,{samples,checker,volume:[w,h]});
+  }
+  // Real physical appearances and production optical table/texture
+  // constructors; only the test catalog and camera are bounded.
+  const appearances=planets.map(planetAppearance);
+  const surfaces=new Map(appearances.map(a=>[surfaceAssetKey(a),createGlobeTexture(a,64)]));
+  const columns=new Map();
+  const assets={surfaces,loadColumn:async key=>{
+    if(!columns.has(key))columns.set(key,createAtmosphereColumnData(key));
+    return columns.get(key);
+  }};
+  system=createSystemLayer(renderer,scale,policy,p=>galaxy.drawPanorama(p),()=>{},assets,galaxy.lensedStars);
+  system.resize(w,h);
+  system.reduceResourceUse();
+  system.prepareSharedResources();
+  const light=createStellarLight(star,[100,40,100]);
+  // Set irradiance to one solar reference at the fixture body. The
+  // production stellar spectrum, radius and photosphere are retained.
+  const lighting={...light,irradiance:100*100+40*40+100*100,radius:1};
+  const view={projection:'perspective',position:[0,0,3.4],target:[0,0,0],near:.01,far:1000,verticalFov:48};
+  for(const [i,planet] of planets.entries()){
+    const appearance=appearances[i];
+    await system.setScene({planets:[{id:planet.id,position:[0,0,0],radius:1,appearance}],lights:[lighting]});
+    for(const detail of [1,.4]){
+      await measure('planet-'+planet.id+'-'+detail,4,()=>system.draw(view,0,[0,0,0],clear,detail,true,false),
+        {quality:detail,cloudDetail:true,appearance:planet.id});
+    }
+  }
+  const stellarLight=createStellarLight(star,[0,0,0]);
+  await system.setScene({planets:[],lights:[stellarLight]});
+  const stellarView={...view,position:[0,0,stellarLight.radius*3.4],near:stellarLight.radius*.01,far:stellarLight.radius*1000};
+  await measure('stellar-photosphere',20,()=>system.draw(stellarView,0,[0,0,0],clear,1,true,false));
+  const model=createBlackHoleScene(blackHole);
+  await system.setScene({planets:[],blackHole:model});
+  const r=model.horizonRadius;
+  const holeView={...view,position:[0,r*8,r*28],near:r*.01,far:r*10000};
+  await measure('black-hole-lensing',4,()=>system.draw(holeView,0,[0,0,0],clear,1,true,false));
+
+  hdr=createHdrPipeline(renderer,{depthBuffer:false});
+  hdr.configure({...defaultGraphicsSettings,exposureMode:'manual',exposureEV:0},0);
+  for(const bloom of [false,true]){
+    await measure(bloom?'hdr-bloom':'hdr-composite',20,()=>{
+      hdr.begin(w,h,undefined,false);
+      renderer.setClearColor(new Color(.2,.08,.01),1);renderer.clear();
+      renderer.setScissorTest(true);renderer.setScissor(20,20,24,18);
+      renderer.setClearColor(new Color(1,.8,.3),1);renderer.clear();renderer.setScissorTest(false);
+      hdr.present(bloom,0,()=>{},[.5,.5],false);
+    },{bloom});
+  }
+  const encoded=new Uint8Array(meterWidth*meterHeight*4);
+  for(let i=0;i<meterWidth*meterHeight;i++){
+    const code=(Math.imul(i,2654435761)>>>16)&65535;
+    encoded[4*i]=code>>8;encoded[4*i+1]=code&255;encoded[4*i+3]=255;
+  }
+  source=new DataTexture(encoded,meterWidth,meterHeight);source.minFilter=source.magFilter=NearestFilter;source.needsUpdate=true;
+  gpu=createGpuExposureHistogram(renderer,source,controlGeometry,'void main(){gl_Position=vec4(position.xy,0.0,1.0);}');
+  if(gpu)await measure('gpu-exposure-histogram',20,()=>gpu.render([.5,.5]),{width:meterWidth,height:meterHeight});
+  else report.histogramUnsupported=true;
+  report.status='pass';result.textContent='PASS: '+JSON.stringify(report);
+}catch(error){report.status='fail';report.error=error.stack??String(error);result.textContent='FAIL: '+report.error;console.error(error);}
+finally{
+  renderer?.setRenderTarget(null);gpu?.dispose();source?.dispose();hdr?.dispose();system?.dispose();galaxy?.dispose();output?.dispose();controlMaterial?.dispose();controlGeometry?.dispose();renderer?.dispose();
+}
+</script></body></html>
