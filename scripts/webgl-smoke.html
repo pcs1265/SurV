@@ -25,8 +25,8 @@ try {
   renderer.setRenderTarget(output);
   const frame = { width: 33, height: 25, position: [0, 110000, 0], forward: [0, -1, 0],
     up: [0, 0, -1], verticalFov: 48 };
-  function capture(budget) {
-    layer.draw(frame, 1, true, budget);
+  function capture(budget, pose = frame) {
+    layer.draw(pose, 1, true, budget);
     const pixels = new Uint8Array(33 * 25 * 4);
     renderer.readRenderTargetPixels(output, 0, 0, 33, 25, pixels);
     const error = gl.getError();
@@ -49,6 +49,27 @@ try {
   if (error > Math.max(8, peak * 0.15)) throw new Error('large checkerboard difference: ' + error);
   capture(1100000);
   if (layer.volumeCheckerboard || layer.volumeSampleCount !== 96) throw new Error('high quality not restored');
+  // Compare a small translated exterior camera against an independently
+  // integrated frame. Force a fresh history source by switching budgets.
+  const translated = { ...frame, position: [0,109340,0] };
+  const translatedBaseline = capture(110001, translated);
+  capture(1100000, frame);
+  capture(110001, frame);
+  const translatedHistory = capture(110001, translated);
+  if (!layer.volumeTranslatedReprojection) throw new Error('small exterior translation not selected');
+  let translationError = 0, translationPeak = 0;
+  for (let i=0;i<translatedBaseline.length;i++) {
+    if (i%4===3) continue;
+    translationError = Math.max(translationError, Math.abs(translatedBaseline[i]-translatedHistory[i]));
+    translationPeak = Math.max(translationPeak, translatedBaseline[i]);
+  }
+  if (translationError > Math.max(4, translationPeak*.03)) throw new Error('large translated history error: '+translationError);
+  capture(110001,{ ...frame, position: [0,108680,0] });
+  if (layer.volumeTranslatedReprojection) throw new Error('reprojected history was reused again');
+  capture(110001,{ ...frame, position: [0,1000,0] });
+  if (layer.volumeTranslatedReprojection) throw new Error('interior history was reused');
+  capture(1100000,translated);
+  if (layer.volumeTranslatedReprojection || layer.volumeSampleCount!==96) throw new Error('full mode not restored after translation');
   // Exercise real HDR capture, metering and composite shaders. Substitute
   // synchronous readback only in this smoke test for deterministic completion
   // with headless virtual time; production retains asynchronous readback.
@@ -131,7 +152,7 @@ try {
     if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
   }
   renderer.readRenderTargetPixelsAsync = asyncRead;
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
