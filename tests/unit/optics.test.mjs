@@ -47,7 +47,9 @@ test('display curve preserves neutral color and bounds highlights',()=>{
   for(let i=0;i<100;i++){
     const value=i===0?0:10**(-5+i*.08),rgb=[value,value,value];
     linearToDisplay(rgb);
-    assert.ok(rgb[0]>=previous&&rgb[0]<=1);
+    // The shoulder approaches a constant; equivalent multiply/divide
+    // operations can round by one ULP at saturation.
+    assert.ok(rgb[0]+1e-12>=previous&&rgb[0]<=1);
     assert.deepEqual(rgb,[rgb[0],rgb[0],rgb[0]]);previous=rgb[0];
   }
   const color=[10,0,-1];linearToDisplay(color);assert.ok(color.every(v=>Number.isFinite(v)&&v>=0&&v<=1));
