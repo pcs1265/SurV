@@ -358,6 +358,78 @@ for (const [camera, angle, az] of [
 }
 assert.ok(checkerResults.every(r=>r.maximum<.02));
 
+// Exterior translation: compare guarded reprojection to a fresh integral
+// on the CPU density model. The comparison uses actual previous-grid
+// neighbours rather than evaluating the reprojected direction directly.
+const translationResults = [];
+{
+  const add=(a,b)=>a.map((v,i)=>v+b[i]), sub=(a,b)=>a.map((v,i)=>v-b[i]), mul=(a,s)=>a.map(v=>v*s);
+  const length=a=>Math.hypot(...a), dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0), norm=a=>mul(a,1/length(a));
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  function interval(o,d){
+    const ext=[76000,14500,76000],p=o.map((v,i)=>v/ext[i]),v=d.map((x,i)=>x/ext[i]);
+    const a=dot(v,v),b=dot(p,v),disc=b*b-a*(dot(p,p)-1);
+    if(disc<=0)return [0,0];
+    const lo=Math.max(0,(-b-Math.sqrt(disc))/a),hi=Math.min(850000,(-b+Math.sqrt(disc))/a);
+    return [lo,Math.max(lo,hi)];
+  }
+  function view(position,aim,w,h){
+    const forward=norm(sub(aim,position)),right=norm(cross(forward,[0,0,-1])),up=cross(right,forward);
+    const sy=1/Math.tan(Math.PI*24/180),sx=sy*h/w;
+    function ray(x,y){return norm(add(add(forward,mul(right,(2*(x+.5)/w-1)/sx)),mul(up,(2*(y+.5)/h-1)/sy)));}
+    function project(d){const z=dot(d,forward);if(z<=0)return;return [(sx*dot(d,right)/z+1)*w/2-.5,(sy*dot(d,up)/z+1)*h/2-.5];}
+    function angle(x,y){const d=ray(x,y);return Math.max(length(sub(ray(x+(Math.floor(x)%2?-1:1),y),d)),length(sub(ray(x,y+(Math.floor(y)%2?-1:1)),d)));}
+    function integrateAt(x,y){const d=ray(x,y);return integrate(Math.asin(d[1]),Math.atan2(d[2],d[0]),64,false,true,true,position,angle(x,y),true);}
+    return {position,ray,project,angle,integrateAt,w,h};
+  }
+  function translationGuard(before,after,d,pa){
+    const delta=sub(after.position,before.position),span=interval(after.position,d);
+    if(span[0]<=0||span[1]<=span[0]||span[1]>=849999||length(delta)>.015*span[0]||Math.abs(d[1])<.2)return;
+    const a=add(delta,mul(d,span[0])),b=add(delta,mul(d,span[1])),old=norm(add(norm(a),norm(b)));
+    if(Math.max(length(sub(norm(a),old)),length(sub(norm(b),old)))>.15*pa||Math.abs(old[1])<.2)return;
+    const prev=interval(before.position,old);
+    if(prev[0]<=0||prev[1]<=prev[0]||prev[1]>=849999||Math.abs((prev[1]-prev[0])/(span[1]-span[0])-1)>.005)return;
+    const p=before.project(old);if(!p)return;const [x,y]=p;
+    if(x<1||y<1||x>before.w-2||y>before.h-2)return;
+    const oldAngle=before.angle(x,y);
+    if(Math.max(Math.abs(oldAngle*length(a)/(pa*span[0])-1),Math.abs(oldAngle*length(b)/(pa*span[1])-1))>.03)return;
+    return p;
+  }
+  for(const [pos,aim] of [[[0,120000,0],[0,0,0]],[[50000,85000,20000],[0,0,0]],[[0,30000,0],[0,0,0]],[[0,-120000,0],[0,0,0]]]){
+    for(const [kind,offset] of [['dolly',mul(pos,-.006)],['pan',[300,0,100]]]){
+      const w=480,h=360,before=view(pos,aim,w,h),after=view(add(pos,offset),kind==='pan'?add(aim,offset):aim,w,h);
+      let accepted=0,candidates=0,maximum=0,sum=0,peak=0,peakErr=0,total=0;
+      for(const [cx,cy] of [[w/2,h/2],[w*.6,h*.45],[w*.35,h*.65],[w*.2,h*.2],[w*.8,h*.65]]){
+        for(let dy=-5;dy<=5;dy++)for(let dx=-5;dx<=5;dx++){
+          const x=Math.floor(cx)+dx,y=Math.floor(cy)+dy,d=after.ray(x,y),pa=after.angle(x,y);total++;
+          const p=translationGuard(before,after,d,pa);
+          const actual=after.integrateAt(x,y);peak=Math.max(peak,...actual);
+          if(!p)continue;candidates++;
+          const [u,v]=p,i=Math.floor(u),j=Math.floor(v),tx=u-i,ty=v-j;
+          const n=[[i,j],[i+1,j],[i,j+1],[i+1,j+1]].map(([x,y])=>before.integrateAt(x,y));
+          const hi=actual.map((_,k)=>Math.max(...n.map(v=>v[k]))),lo=actual.map((_,k)=>Math.min(...n.map(v=>v[k])));
+          if(!hi.every((v,k)=>v-lo[k]<=.04*v+1e-12))continue;
+          accepted++;
+          const pred=actual.map((_,k)=>mix(mix(n[0][k],n[1][k],tx),mix(n[2][k],n[3][k],tx),ty));
+          const err=Math.max(...actual.map((v,k)=>Math.abs(v-pred[k])));
+          peakErr=Math.max(peakErr,err);
+          const relative=err/Math.max(1e-12,...actual);
+          maximum=Math.max(maximum,relative);sum+=relative**2;
+        }
+      }
+      translationResults.push({pos,kind,total,candidates,accepted,maximum,rms:Math.sqrt(sum/Math.max(accepted,1)),peakError:peakErr/Math.max(peak,1e-12)});
+    }
+  }
+  assert.ok(translationResults.some(r=>r.kind==='dolly'&&r.accepted>100));
+  assert.ok(translationResults.some(r=>r.kind==='pan'&&r.accepted>100));
+  assert.ok(translationResults.every(r=>r.maximum<.025&&r.peakError<.008));
+  const inside=view([0,1000,0],[0,0,0],480,360);
+  const moved=view([0,990,0],[0,0,0],480,360);
+  assert.equal(translationGuard(inside,moved,moved.ray(240,180),moved.angle(240,180)),undefined);
+  const far=view([0,120000,0],[0,0,0],480,360),jump=view([0,90000,0],[0,0,0],480,360);
+  assert.equal(translationGuard(far,jump,jump.ray(240,180),jump.angle(240,180)),undefined);
+}
+
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
@@ -366,4 +438,4 @@ assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
 assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
   maxIntegratedRelativeDifference, radialRejected, heightRejected, radialLutError, laneLutError,
-  maxLutRelativeDifference, extraLutRays, checkerResults, results }, null, 2));
+  maxLutRelativeDifference, extraLutRays, checkerResults, translationResults, results }, null, 2));

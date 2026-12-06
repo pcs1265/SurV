@@ -400,6 +400,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const historyInverseProjection = { value: new Matrix4() };
   const historyWorldToView = { value: new Matrix3() };
   const historySize = { value: new Vector2(1, 1) };
+  const historyObserver = { value: new Vector3() };
+  const historyDelta = { value: new Vector3() };
+  const historyTranslated = { value: false };
   // Stage 1 integrates a packed checkerboard (one invocation per retained
   // pixel); stage 2 reconstructs or directly integrates each missing pixel.
   const checkerStage = { value: 0 };
@@ -408,7 +411,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples,
-      reuseVolumeHistory, historySource, historyProjection, historyInverseProjection, historyWorldToView, historySize,
+      reuseVolumeHistory, historySource, historyProjection, historyInverseProjection, historyWorldToView, historySize, historyObserver, historyDelta, historyTranslated,
       checkerStage, checkerSource, checkerSize },
     depthTest: false,
     depthWrite: false,
@@ -431,6 +434,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat4 historyInverseProjection;
       uniform mat3 historyWorldToView;
       uniform vec2 historySize;
+      uniform vec3 historyObserver;
+      uniform vec3 historyDelta;
+      uniform bool historyTranslated;
       uniform int checkerStage;
       uniform highp sampler2D checkerSource;
       uniform vec2 checkerSize;
@@ -454,12 +460,37 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         return normalize((historyInverseProjection * vec4(screen, 0.0, 1.0)).xyz);
       }
 
-      // Reuse only a freshly integrated frame at the identical observer.
-      // Perspective reprojection maps the same world ray to the old camera.
-      // Reject disoccluded edges, different footprints and high-contrast
-      // neighbourhoods; the caller integrates those pixels normally.
+      // Use the angular midpoint of the entire current ellipsoid chord,
+      // not an invented opaque surface depth. A translated ray can only
+      // reuse history if the full chord projects within a subpixel cone.
+      // This is a bounded geometric approximation, not an error proof
+      // for arbitrary density fields; the radiance contrast gate follows.
+      bool translatedHistoryRay(vec3 ray, float pixelAngle, out vec3 oldRay,
+        out vec2 currentDepth, out vec2 oldDepth) {
+        currentDepth = galaxyInterval(origin, ray, 850000.0);
+        if (currentDepth.x <= 0.0 || currentDepth.y <= currentDepth.x
+          || currentDepth.y >= 849999.0 || length(historyDelta) > 0.015 * currentDepth.x
+          || abs(ray.y) < 0.2) return false;
+        vec3 a = historyDelta + ray * currentDepth.x;
+        vec3 b = historyDelta + ray * currentDepth.y;
+        oldDepth = vec2(length(a), length(b));
+        vec3 nearRay = a / oldDepth.x, farRay = b / oldDepth.y;
+        oldRay = normalize(nearRay + farRay);
+        if (max(length(nearRay - oldRay), length(farRay - oldRay)) > 0.15 * pixelAngle
+          || abs(oldRay.y) < 0.2) return false;
+        vec2 previousSpan = galaxyInterval(historyObserver, oldRay, 850000.0);
+        if (previousSpan.x <= 0.0 || previousSpan.y <= previousSpan.x || previousSpan.y >= 849999.0) return false;
+        return abs((previousSpan.y - previousSpan.x) / (currentDepth.y - currentDepth.x) - 1.0) <= 0.005;
+      }
+
+      // Only a freshly integrated frame is a source. Reject disoccluded
+      // edges, mismatched physical footprints and contrast; integrate all
+      // rejected pixels at the current observer.
       bool tryVolumeHistory(vec3 ray, float pixelAngle, out vec3 radiance) {
-        vec4 clip = historyProjection * vec4(historyWorldToView * ray, 0.0);
+        vec3 oldRay = ray;
+        vec2 currentDepth, oldDepth;
+        if (historyTranslated && !translatedHistoryRay(ray, pixelAngle, oldRay, currentDepth, oldDepth)) return false;
+        vec4 clip = historyProjection * vec4(historyWorldToView * oldRay, 0.0);
         if (clip.w <= 0.0) return false;
         vec2 screen = clip.xy / clip.w;
         vec2 uv = 0.5 + 0.5 * screen;
@@ -467,11 +498,15 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         if (any(lessThan(uv, border)) || any(greaterThan(uv, 1.0 - border))) return false;
         vec3 direction = historyDirection(screen);
         vec2 spacing = 2.0 / historySize;
-        float oldAngle = max(length(historyDirection(screen + vec2(spacing.x, 0.0)) - direction),
-          length(historyDirection(screen + vec2(0.0, spacing.y)) - direction));
-        if (abs(oldAngle - pixelAngle) > 0.06 * max(pixelAngle, oldAngle)) return false;
         vec2 coordinate = uv * historySize - 0.5;
         ivec2 cell = ivec2(floor(coordinate));
+        if (historyTranslated) spacing *= vec2(1 - 2 * (cell.x % 2), 1 - 2 * (cell.y % 2));
+        float oldAngle = max(length(historyDirection(screen + vec2(spacing.x, 0.0)) - direction),
+          length(historyDirection(screen + vec2(0.0, spacing.y)) - direction));
+        if (historyTranslated) {
+          vec2 footprintRatio = oldAngle * oldDepth / (max(pixelAngle, 1.0e-12) * currentDepth);
+          if (any(greaterThan(abs(footprintRatio - 1.0), vec2(0.03)))) return false;
+        } else if (abs(oldAngle - pixelAngle) > 0.06 * max(pixelAngle, oldAngle)) return false;
         vec3 a = historyTexel(cell);
         vec3 b = historyTexel(cell + ivec2(1, 0));
         vec3 c = historyTexel(cell + ivec2(0, 1));
@@ -481,7 +516,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 spread = hi - lo;
         float contrast = max(spread.r, max(spread.g, spread.b));
         float peak = max(hi.r, max(hi.g, hi.b));
-        if (contrast > 0.12 * peak + 1.0e-12) return false;
+        if (historyTranslated) {
+          if (any(greaterThan(spread, 0.04 * hi + 1.0e-12))) return false;
+        } else if (contrast > 0.12 * peak + 1.0e-12) return false;
         vec2 weight = fract(coordinate);
         radiance = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
         return true;
@@ -714,6 +751,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
     get volumeSampleCount() { return volumeSamples.value; },
     get volumeReprojection() { return reuseVolumeHistory.value; },
+    get volumeTranslatedReprojection() { return reuseVolumeHistory.value && historyTranslated.value; },
     get volumeCheckerboard() { return usedCheckerboard; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000) {
@@ -732,17 +770,28 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         && frame.forward.every((value, i) => Math.abs(value - last.frame.forward[i]) < 1e-9)
         && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
       if (!sameView) {
-        // Only a lower-cost performance pass may use angular reprojection.
-        // The full-quality pass, every translated observer, and every
-        // panorama are freshly integrated. A reused frame is never a source.
-        const reproject = !!last && historyFresh && pixelBudget < (overview ? 1_100_000 : 220000)
+        // Only performance passes may use history. For small translations
+        // of exterior overview cameras, the shader additionally checks the
+        // entire chord's parallax, physical footprint and length.
+        const sameObserver = !!last && frame.position.every((value, i) => value === last.frame.position[i]);
+        // A lower bound on Euclidean distance to the ellipsoid: multiply
+        // the distance in scaled space by its shortest semiaxis.
+        const clearance = (p: Vec3) => (Math.hypot(p[0] / 76000, p[1] / 14500, p[2] / 76000) - 1) * 14500;
+        const translation = !!last && !sameObserver && overview
+          && Math.abs(frame.forward[1]) > .2 && Math.abs(last.frame.forward[1]) > .2
+          && Math.hypot(...frame.position.map((value, i) => value - last.frame.position[i]))
+            <= .015 * Math.min(clearance(frame.position), clearance(last.frame.position));
+        const reproject = !!last && historyFresh && (sameObserver || translation) && pixelBudget < (overview ? 1_100_000 : 220000)
           && last.pixelBudget === pixelBudget && last.overview === overview && last.density === density
           && last.frame.width === frame.width && last.frame.height === frame.height
           && last.frame.verticalFov === frame.verticalFov
-          && frame.position.every((value, i) => value === last.frame.position[i])
           && frame.forward.reduce((sum, value, i) => sum + value * last.frame.forward[i], 0) > .99
           && frame.up.reduce((sum, value, i) => sum + value * last.frame.up[i], 0) > .99;
-        if (reproject) {
+        historyTranslated.value = reproject && translation;
+        if (reproject && last) {
+          historyObserver.value.set(...last.frame.position);
+          historyDelta.value.set(frame.position[0] - last.frame.position[0],
+            frame.position[1] - last.frame.position[1], frame.position[2] - last.frame.position[2]);
           historyProjection.value.copy(camera.projectionMatrix);
           historyInverseProjection.value.copy(projectionToView.value);
           historyWorldToView.value.copy(galaxyToView.value);
@@ -769,6 +818,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       bakeReferenceTransmission();
       cachedView = undefined;
       historyFresh = false;
+      historyTranslated.value = false;
       panorama.value = true;
       pixelRatio.value = 1;
       placeObserver(...position);
