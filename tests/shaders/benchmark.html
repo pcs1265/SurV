@@ -155,18 +155,33 @@ try{
     // Restore normal rendering before measurement. Both revisions now
     // have the same initialized dynamic media at simulation time zero.
     renderer.render=renderOriginal;
-    for(const detail of [1,.4]){
-      await measure('planet-'+planet.id+'-'+detail,4,()=>system.draw(view,0,[0,0,0],clear,detail,true,false),
-        {quality:detail,cloudDetail:true,appearance:planet.id,weatherReady:hasLayers});
+    const cases=[
+      {name:'1',detail:1,camera:view},
+      {name:'0.4',detail:.4,camera:view},
+      // Cover the screen with both a sun-facing and a night-side globe.
+      // Use the exact same projection, framebuffer and optical quality in
+      // the baseline and candidate to isolate per-fragment shader cost.
+      {name:'close-day',detail:1,camera:{...view,position:[1.2,.48,1.2]}},
+      {name:'close-night',detail:1,camera:{...view,position:[-1.2,-.48,-1.2]}},
+    ];
+    for(const {name,detail,camera} of cases){
+      const close=name.startsWith('close-');
+      const frameWidth=close?256:w,frameHeight=close?192:h;
+      renderer.setSize(frameWidth,frameHeight);
+      output.setSize(frameWidth,frameHeight);
+      system.resize(frameWidth,frameHeight);
+      await measure('planet-'+planet.id+'-'+name,close?2:4,()=>system.draw(camera,0,[0,0,0],clear,detail,true,false),
+        {quality:detail,cloudDetail:true,appearance:planet.id,weatherReady:hasLayers,camera:camera.position,frameWidth,frameHeight});
       // Compare the actual fixed-camera linear capture after all weather
       // resources are ready; do not rely only on asynchronous E2E images.
-      system.draw(view,0,[0,0,0],clear,detail,true,false);
-      const pixels=new Uint8Array(w*h*4);
-      renderer.readRenderTargetPixels(output,0,0,w,h,pixels);
+      system.draw(camera,0,[0,0,0],clear,detail,true,false);
+      const pixels=new Uint8Array(frameWidth*frameHeight*4);
+      renderer.readRenderTargetPixels(output,0,0,frameWidth,frameHeight,pixels);
       let binary='';
       for(let i=0;i<pixels.length;i++)binary+=String.fromCharCode(pixels[i]);
       report.cases.at(-1).pixels=btoa(binary);
     }
+    renderer.setSize(w,h);output.setSize(w,h);system.resize(w,h);
   }
   const stellarLight=createStellarLight(star,[0,0,0]);
   await system.setScene({planets:[],lights:[stellarLight]});

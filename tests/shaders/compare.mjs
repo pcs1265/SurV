@@ -19,7 +19,8 @@ for(const h of head.cases){
   let image;
   if(h.name.startsWith('planet-')){
     const a=Buffer.from(b.pixels??'','base64'),c=Buffer.from(h.pixels??'','base64');
-    if(a.length!==base.width*base.height*4||c.length!==a.length)throw Error('Missing fixed planet capture '+h.name);
+    const width=h.details.frameWidth??base.width,height=h.details.frameHeight??base.height;
+    if(a.length!==width*height*4||c.length!==a.length)throw Error('Missing fixed planet capture '+h.name);
     let sum=0,max=0,changed=0,alpha=0;
     for(let i=0;i<a.length;i+=4){
       let largest=0;
@@ -35,7 +36,8 @@ for(const h of head.cases){
     // warrants investigation rather than automatic baseline acceptance.
     image.passed=image.mae<=.5&&image.changedFraction<=.01&&alpha<=1;
   }
-  results.push({name:h.name,...timing,passed:timing.passed&&(image?.passed??true),image,baseCalls:b.samples.map(s=>s.calls),headCalls:h.samples.map(s=>s.calls)});
+  const closeUpTarget=h.name.includes('-close-')?{requiredRatio:.25,met:timing.ratio<=.25}:undefined;
+  results.push({name:h.name,...timing,passed:timing.passed&&(image?.passed??true),image,closeUpTarget,baseCalls:b.samples.map(s=>s.calls),headCalls:h.samples.map(s=>s.calls)});
 }
 if(cases.size||!results.length)throw Error('Missing workloads');
 const report={metric:key,renderer:head.renderer,histogramUnsupported:!!head.histogramUnsupported,results};
@@ -51,6 +53,12 @@ console.log('|---|---:|---:|---:|---:|---|');
 for(const r of results.filter(r=>r.image)){
   const i=r.image;
   console.log('| '+[r.name,i.mae.toFixed(5),i.max,(100*i.changedFraction).toFixed(3)+'%',i.alphaMax,i.passed?'PASS':'FAIL'].join(' | ')+' |');
+}
+const targets=results.filter(r=>r.closeUpTarget);
+if(targets.length){
+  console.log('\n### Close-up performance target (75% reduction)');
+  for(const r of targets)console.log(r.name+': '+(100*(1-r.ratio)).toFixed(1)+'% reduction — '+(r.closeUpTarget.met?'MET':'NOT MET'));
+  console.log('All close-up workloads must reach a timing ratio of 0.25 or less; physical GPU validation remains separate.');
 }
 if(head.histogramUnsupported)console.log('GPU histogram unsupported on this runner; not measured.');
 console.log('Gate: candidate Q25 > base Q75 + max(35%, '+(key==='gpuMs'?'0.15':'0.35')+' ms). Timings on SwiftShader are not physical GPU speed guarantees.');

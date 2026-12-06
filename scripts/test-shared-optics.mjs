@@ -114,3 +114,101 @@ for(let i=0;i<cases;i++){
 assert.ok(skippedSolar>0);
 console.log(JSON.stringify({states,interpolatedRays:50000,oldOrbitBytes:baseline.byteLength,
   newOrbitBytes:compact.data.byteLength+compact.exits.byteLength,cases,skippedSolar,totalSolar},null,2));
+
+// The solid-world night-side bound must never cull a visible portion of
+// a finite stellar disk. Exercise rays on both sides of their tangent,
+// including shallow chords and binary lights. Sample the original visibility
+// equation independently of the endpoint bound.
+let darkIntervals = 0;
+const darkCases = 30000;
+for (let i = 0; i < darkCases; i++) {
+  const b2 = random() * 1.44;
+  const outer = Math.sqrt(Math.max(0, 1.44 - b2));
+  const inner = Math.sqrt(Math.max(0, 1 - b2));
+  const sign = i % 2 ? 1 : -1;
+  const a = sign * mix(inner, outer, random());
+  const b = sign * mix(inner, outer, random());
+  const front = Math.max(a, b), back = Math.min(a, b);
+  const stars = Array.from({length: 1 + i % 2}, () => {
+    const slope = 2 * random() - 1;
+    const base = Math.sqrt(b2 * (1 - slope * slope)) * Math.cos(2 * Math.PI * random());
+    return {base, slope, angular: .0001 + .04 * random()};
+  });
+  const maxR2 = Math.max(1, b2 + Math.max(front * front, back * back));
+  const maxR = Math.sqrt(maxR2), horizon = Math.sqrt(maxR2 - 1);
+  const dark = stars.every(s =>
+    Math.max(s.base + front * s.slope, s.base + back * s.slope) + horizon
+      <= -s.angular * maxR - 1e-5);
+  if (!dark) continue;
+  darkIntervals++;
+  for (let j = 0; j <= 64; j++) {
+    const z = mix(back, front, j / 64);
+    const r = Math.max(1, Math.sqrt(b2 + z * z));
+    const dip = Math.sqrt(Math.max(0, 1 - 1 / (r * r)));
+    for (const s of stars) assert.ok((s.base + z * s.slope) / r + dip <= -s.angular);
+  }
+}
+// Absorption without sources composes multiplicatively. Compare the
+// single cumulative-column update with multiple positive subcolumns.
+for (let i = 0; i < 10000; i++) {
+  const pieces = Array.from({length: 3 + i % 23}, () => random() * 2);
+  const coefficient = random() * 4;
+  const stepped = pieces.reduce((transmission, column) => transmission * Math.exp(-coefficient * column), 1);
+  const combined = Math.exp(-coefficient * pieces.reduce((sum, column) => sum + column, 0));
+  assert.ok(Math.abs(stepped - combined) < 1e-12);
+}
+assert.ok(darkIntervals > 1000);
+console.log(JSON.stringify({darkCases, darkIntervals, absorptionCases: 10000}, null, 2));
+
+// Check the selective source-sampling policy against analytic exponential
+// columns, separately from the real shader comparison. Unit incident light;
+// the optical column and final transmission are unchanged by subdivision.
+let clearSeed = 6371;
+const clearRandom = () => {
+  clearSeed = (Math.imul(clearSeed, 1664525) + 1013904223) >>> 0;
+  return clearSeed / 4294967296;
+};
+const smooth = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+const clearCases = 30000;
+let clearReduced = 0, clearOldSamples = 0, clearNewSamples = 0;
+let maxClearError = 0, sumClearError = 0;
+for (let i = 0; i < clearCases; i++) {
+  const b2 = clearRandom() * .8, mu = .45 + .55 * clearRandom();
+  const tau = clearRandom() * .3, baselineSteps = 3 + Math.floor(clearRandom() * 7);
+  const height = .03 + .5 * clearRandom(), g = .75 * clearRandom(), cosine = 2 * clearRandom() - 1;
+  const phase = .1875 * (1 + cosine * cosine)
+    + .25 * (1 - g * g) / (1 + g * g - 2 * g * cosine) ** 1.5;
+  const weight = (1 - smooth(.35, .65, b2)) * smooth(.55, .85, mu)
+    * (1 - smooth(.06, .22, tau));
+  const candidateSteps = Math.max(2, Math.ceil(baselineSteps * (1 - .5 * weight)));
+  if (b2 >= .65 || mu <= .55 || tau >= .22) assert.equal(candidateSteps, baselineSteps);
+  assert.ok(candidateSteps >= 2 && candidateSteps <= baselineSteps);
+  clearOldSamples += baselineSteps;
+  clearNewSamples += candidateSteps;
+  if (candidateSteps < baselineSteps) clearReduced++;
+  const normalization = 1 - Math.exp(-1 / height);
+  const column = z => tau * (Math.exp(-z / height) - Math.exp(-1 / height)) / normalization;
+  function integrate(steps) {
+    let light = 0, transmission = 1;
+    for (let j = 0; j < steps; j++) {
+      const a = 1 - j / steps, b = 1 - (j + 1) / steps;
+      const depth = column(b) - column(a);
+      const source = Math.exp(-column((a + b) / 2) / mu) * phase;
+      const through = Math.exp(-depth);
+      light += transmission * (1 - through) * source;
+      transmission *= through;
+    }
+    assert.ok(Math.abs(transmission - Math.exp(-tau)) < 1e-12);
+    return light;
+  }
+  const error = Math.abs(integrate(baselineSteps) - integrate(candidateSteps));
+  maxClearError = Math.max(maxClearError, error);
+  sumClearError += error;
+}
+assert.ok(clearReduced > 5000 && clearNewSamples < clearOldSamples);
+assert.ok(maxClearError < .003 && sumClearError / clearCases < .00003);
+console.log(JSON.stringify({clearCases, clearReduced, clearOldSamples, clearNewSamples,
+  maxClearError, meanClearError: sumClearError / clearCases}, null, 2));
