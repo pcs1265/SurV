@@ -182,10 +182,10 @@ export function mountViewport(
     blackHole: compactObject,
     orbits: [
       ...catalog.map(planet => ({
-        bodyId: planet.id, positionAt: planet.positionAt, pointsAt: (hours: number) => simulation.planetOrbit(planet, hours),
+        bodyId: planet.id, positionAt: planet.positionAt, basisAt: (hours: number) => simulation.planetOrbitBasis(planet, hours),
       })),
       ...(binary ? centralTargets.map(body => ({
-        bodyId: body.id, positionAt: body.positionAt, pointsAt: (hours: number) => simulation.stellarOrbit(body.id, hours),
+        bodyId: body.id, positionAt: body.positionAt, basisAt: (hours: number) => simulation.stellarOrbitBasis(body.id, hours),
       })) : []),
     ],
   });
