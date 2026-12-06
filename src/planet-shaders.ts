@@ -357,6 +357,25 @@ const optics = /* glsl */ `
     return false;
   }
 
+  // Reduce source-sampling density only for near-normal, well-lit clear
+  // columns. Bound the minimum solar elevation over the entire interval,
+  // not just its midpoint, so no terminator or penumbra is undersampled.
+  float smoothClearColumnWeight(ViewRay ray, ScatteringPhase phase, float front, float back) {
+    if (ray.radialSquared >= 0.65) return 0.0;
+    float maxRadius = sqrt(max(1.0, ray.radialSquared + max(front * front, back * back)));
+    float minimumElevation = 1.0;
+    for (int source = 0; source < solarCount; source++) {
+      if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
+      float minimumAlong = min(phase.sunBase[source] + front * phase.sunSlope[source],
+        phase.sunBase[source] + back * phase.sunSlope[source]);
+      if (minimumAlong <= 0.0) return 0.0;
+      minimumElevation = min(minimumElevation,
+        minimumAlong / maxRadius - solarAngularRadius[source]);
+    }
+    return (1.0 - smoothstep(0.35, 0.65, ray.radialSquared))
+      * smoothstep(0.55, 0.85, minimumElevation);
+  }
+
   // All media share the same column-difference and homogeneous-step
   // transport equation. The source sampling budget resolves spatial detail,
   // not a choice between an optimized and a legacy integrator.
@@ -437,6 +456,26 @@ const optics = /* glsl */ `
       return;
     }
     viewSteps = max(3.0, ceil(viewSteps * sampleQuality));
+    // Gas extinction is already integrated by the radial-column LUT.
+    // In optically thin, slowly varying daylight, fewer source evaluations
+    // suffice; use the same transport equation and keep the full-resolution
+    // pixel ray. Never reduce the sampling of cloud, aurora, airglow or deck.
+    bool hasEndColumn = false;
+    AtmosphereColumn endColumn;
+    if (!gasGiant && !hasLocalMedia
+      && (emissionLayer.y == 0.0 || all(equal(emission, vec3(0.0))))) {
+      float smoothWeight = smoothClearColumnWeight(ray, phase, front, back);
+      if (smoothWeight > 0.0) {
+        endColumn = viewColumnAt(phase.columnRay, back);
+        hasEndColumn = true;
+        float signColumn = front > 0.0 ? 1.0 : -1.0;
+        vec3 column = max(vec3(0.0), signColumn * (endColumn.optical.rgb - previous.optical.rgb)) * phase.columnRay.w;
+        vec3 depth = extinction(column * scaleHeights);
+        float maxDepth = max(depth.r, max(depth.g, depth.b));
+        float thin = 1.0 - smoothstep(0.06, 0.22, maxDepth);
+        viewSteps = max(2.0, ceil(viewSteps * (1.0 - 0.5 * smoothWeight * thin)));
+      }
+    }
     float stepSize = (front - back) / viewSteps;
     // Body coordinates are affine along the ray. Reuse the two transformed
     // vectors for all volume samples rather than multiplying a matrix per step.
@@ -453,8 +492,11 @@ const optics = /* glsl */ `
       float z = front - (float(index) + 0.5) * stepSize;
       float radiusSquared = ray.radialSquared + z * z;
       float radius = sqrt(radiusSquared);
-      float end = index + 1 == int(viewSteps) ? back : front - float(index + 1) * stepSize;
-      AtmosphereColumn next = viewColumnAt(phase.columnRay, end);
+      bool lastStep = index + 1 == int(viewSteps);
+      float end = lastStep ? back : front - float(index + 1) * stepSize;
+      AtmosphereColumn next;
+      if (lastStep && hasEndColumn) next = endColumn;
+      else next = viewColumnAt(phase.columnRay, end);
       vec4 integrated = max(vec4(0.0), orientation * (next.optical - previous.optical)) * halfChord;
       float airglowColumn = max(0.0, orientation * (next.airglow - previous.airglow)) * halfChord * emissionLayer.y;
       previous = next;
