@@ -12,6 +12,7 @@ export function GraphicsPanel({ settings, onChange }: {
         <h2 id="graphics-settings-title">그래픽 설정</h2>
         <button type="button" onClick={() => onChange(defaultGraphicsSettings)}>기본값 복원</button>
       </div>
+      <p className="graphics-quality-hint graphics-intro">현재 관측 장면과 모든 천체에 적용됩니다.</p>
       <label className="graphics-option">
         <span>해상도<small>네이티브 너비와 높이 기준</small></span>
         <select value={settings.renderScale}
@@ -31,6 +32,11 @@ export function GraphicsPanel({ settings, onChange }: {
           <option value="high">높음</option>
           {graphicsQuality(settings) === 'custom' && <option value="custom" disabled>사용자 지정</option>}
         </select>
+      </label>
+      <label className="graphics-option">
+        <span>성능 오버레이<small>프레임 시간과 그래픽 상태</small></span>
+        <input type="checkbox" checked={settings.performanceOverlay}
+          onChange={event => onChange({ ...settings, performanceOverlay: event.currentTarget.checked })} />
       </label>
       <details className="graphics-quality-details">
         <summary>그래픽 품질 상세 설정</summary>
@@ -86,11 +92,6 @@ export function GraphicsPanel({ settings, onChange }: {
         <span>구름 세부 무늬<small>구름 층의 작은 소용돌이와 결</small></span>
         <input type="checkbox" checked={settings.cloudDetail}
           onChange={event => onChange({ ...settings, cloudDetail: event.currentTarget.checked })} />
-      </label>
-      <label className="graphics-option">
-        <span>성능 오버레이<small>프레임 시간과 그래픽 상태</small></span>
-        <input type="checkbox" checked={settings.performanceOverlay}
-          onChange={event => onChange({ ...settings, performanceOverlay: event.currentTarget.checked })} />
       </label>
       </details>
     </>

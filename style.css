@@ -781,3 +781,76 @@ h1, h2, h3, p { margin: 0; }
     animation: none; transform: translateX(93%); background: var(--secondary);
   }
 }
+
+/* Observation workspace: keep the central stage dimensions unchanged while
+   moving the HUD out of the sightline on sufficiently wide screens. */
+.hud-section-heading {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  margin-bottom: 8px; min-height: 36px;
+}
+.hud-section-heading h2 { font-size: .9375rem; font-weight: 750; }
+.hud-section-kicker { color: var(--muted); font-size: .75rem; font-weight: 650; letter-spacing: .04em; }
+.hud-close {
+  width: 36px; height: 36px; display: grid; place-items: center; flex: none;
+  padding: 0; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--color-secondary-strong); font-size: 1.35rem; line-height: 1;
+}
+.hud-close:focus-visible { outline-offset: 0; }
+.explorer-search-field {
+  display: flex; align-items: center; gap: 8px; padding-inline: 10px 4px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface);
+}
+.explorer-search-field:focus-within { border-color: var(--accent); }
+.explorer-search-field > .search-icon { color: var(--muted); }
+.explorer-search-field input {
+  flex: 1; min-width: 0; padding-inline: 0; border: 0; background: transparent;
+}
+.explorer-search-field input:focus-visible { outline: none; }
+.explorer-search-field input::-webkit-search-cancel-button { display: none; }
+.explorer-directory .explorer-result-count { margin: 8px 2px 2px; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.explorer-directory .explorer-empty { padding: 8px 2px; word-break: keep-all; }
+.explorer-results .target-entry-label { min-width: 0; overflow-wrap: anywhere; }
+.explorer-results :is(a, button) { min-height: 46px; }
+.explorer-results :is(a, button) small { flex: none; }
+.explorer-actions :is(.explorer-primary, .details-link) { min-height: 44px; }
+.explorer-target-heading h2 { font-size: 1.125rem; }
+.target-meta { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.graphics-intro { margin-block: 6px 10px; }
+.graphics-option > span { min-width: 0; }
+.graphics-option select { max-width: 56%; min-height: 44px; }
+.graphics-quality-details summary, .build-details summary { cursor: pointer; min-height: 36px; }
+.build-details:not([open]) { display: block; }
+.build-details[open] > :not(summary) { display: block; margin-top: 4px; }
+.explorer-quick-controls { display: none; }
+@media (hover: hover) {
+  .hud-close:hover { background: var(--control-hover); color: var(--accent); }
+}
+@media (min-width: 1024px) and (min-height: 600px) {
+  .explorer-menu-panel {
+    justify-self: start; margin-inline: var(--hud-inset);
+    width: min(340px, calc(100% - 2 * var(--hud-inset)));
+  }
+  .explorer-target:not([hidden]) { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 12px; }
+  .explorer-target-heading img, .explorer-target-heading .generated-preview, .explorer-target-heading .system-star {
+    width: 44px; height: 44px;
+  }
+  .explorer-directory { padding: 12px; max-height: min(560px, calc(100% - 10px)); }
+  .explorer-settings { width: min(390px, calc(100% - 2 * var(--hud-inset))); }
+  .explorer-tools { justify-self: end; width: min(390px, calc(100% - 2 * var(--hud-inset))); }
+  .performance-overlay ~ .explorer-tools { justify-self: start; }
+  .explorer-quick-controls {
+    grid-area: 2 / 1; align-self: end; justify-self: end; z-index: 3;
+    display: flex; flex-wrap: wrap; justify-content: end; align-items: end;
+    max-width: calc(50% - var(--hud-inset)); margin: 0 var(--hud-inset) 10px; gap: 6px;
+  }
+  .explorer-quick-controls .galaxy-scale {
+    margin: 0; padding: 8px; border: 1px solid var(--hud-line);
+    border-radius: 8px; background: var(--hud-surface);
+  }
+  .performance-overlay ~ .explorer-quick-controls { display: none; }
+}
+@media (max-width: 540px) {
+  .hud-close { width: 44px; height: 44px; }
+  .explorer-target-heading h2 { font-size: 1rem; }
+  .explorer-search-field input { font-size: 1rem; min-height: 44px; }
+}
