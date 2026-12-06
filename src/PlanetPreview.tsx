@@ -16,7 +16,13 @@ export function PlanetPreview({ planet, className, alt = '', size = planetPrevie
     return () => { active = false; };
   }, [planet, size]);
 
-  return source ? <img className={className} src={source} alt={alt} width="124" height="124" />
-    : <span className={`generated-preview generated-preview--${planet.appearance.terrain}${className ? ` ${className}` : ''}`}
-      role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} />;
+  const [decoded, setDecoded] = useState<string>();
+  const ready = Boolean(source && decoded === source);
+  return <span className={`planet-preview${className ? ` ${className}` : ''}`}
+    role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true}
+    data-resolved={ready}>
+    <span className={`generated-preview generated-preview--${planet.appearance.terrain}`} aria-hidden="true" />
+    {source && <img key={source} src={source} alt="" width="124" height="124" decoding="async"
+      onLoad={() => setDecoded(source)} />}
+  </span>;
 }
