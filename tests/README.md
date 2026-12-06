@@ -25,4 +25,10 @@ The Rendering regression workflow runs unit coverage, numerical regressions, bui
 
 The initial coverage floor applies **only** to the 13 modules listed in the `test:coverage` command: 85% lines, 85% functions and 75% branches, aggregated across those files. This is not whole-project coverage; expand the measured set as new subsystems acquire tests. Do not interpret software-rendered timings as hardware GPU benchmarks.
 
-Future layers: full-app E2E flows, scene image baselines, structured performance counters, physical GPU runners and long-running resource-lifetime tests. Keep benchmark/report data out of the shipped site.
+## Production browser tests
+
+After `npm run build`, run `npm run preview -- --port 4173 --strictPort` in a separate terminal. Set `CHROME_BIN` to a Chromium executable and run `npm run test:e2e`. The test uses a temporary browser profile, real production assets and the actual app; it does not replace the renderer or mock the catalog. Set `SURV_TEST_MODE=no-webgl` to exercise the WebGL-unavailable screen on direct routes.
+
+The default GPU run uses SwiftShader, a fixed 640×480 viewport, 50% render scale, low quality, artistic HDR exposure, and reduced motion. It checks search, settings, navigation/history, all four reference planets, the orbit map, stellar observation, a reference binary, and black-hole observation. It captures scene screenshots and compares the initial and reset galaxy images with bounded pixel errors. The screenshot-only CSS temporarily hides the HUD, without changing the canvas dimensions. The actual rendered scene must not be blank. The app's performance overlay supplies structural counters and diagnostic timings. The full app startup is deliberately included, so this test is slower than the small shader smoke pages.
+
+The two production E2E jobs contribute to the aggregate check. Their reports, screenshots, browser event logs and failure DOM are CI artifacts, not deployment assets. Visual comparison across different commits, fixed hardware performance budgets and long-duration leak tests still need independent baselines; do not treat this same-build reset comparison or SwiftShader timings as those guarantees.
