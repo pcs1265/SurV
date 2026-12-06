@@ -13,6 +13,7 @@ import { createOrbitBatch, orbitSegmentOffsets } from '/src/orbit-batch.ts';
 import { orbitBasis, orbitPath } from '/src/stellar-system.ts';
 import { mapColors } from '/src/ui-colors.ts';
 import { createSolarTransmissionBaker } from '/src/solar-transmission.ts';
+import { createScatteringAtlasBaker, scatteringAtlasLookup } from '/src/scattering-atlas.ts';
 import { createBlackHoleOrbitTable, blackHoleOrbitLookup } from '/src/black-hole-orbits.ts';
 const result = document.getElementById('result');
 window.addEventListener('error', event => { result.textContent = 'FAIL: ' + event.message; });
@@ -199,6 +200,42 @@ try {
     if(renderer.info.memory.textures!==allocated-2)throw new Error('last solar target GPU texture not released');
     solarCacheCheck=true;
   } finally { baker.dispose(); }
+  // Execute the production atlas bake and lookup, rather than only
+  // compiling shaders with null textures. No pixel baseline or timing gate.
+  const solarForAtlas=createSolarTransmissionBaker(renderer);
+  const atlasBaker=createScatteringAtlasBaker(renderer);
+  const solar=solarForAtlas.acquire(optics);
+  const scatteringProfile={...optics,aerosolScattering:{value:new Vector3(.8,.8,.8)},
+    aerosolAsymmetry:{value:new Vector3(.5,.5,.5)},solarTransmissionTable:{value:solar.texture}};
+  const atlasGeometry=new BufferGeometry();
+  atlasGeometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+  const atlasTarget=new WebGLRenderTarget(2,1,{depthBuffer:false});
+  const priorTarget=renderer.getRenderTarget();
+  let atlasMaterial,atlasCheck=false;
+  try{
+    const a=atlasBaker.acquire(scatteringProfile,[1,1.08]),b=atlasBaker.acquire(scatteringProfile,[1,1.08]);
+    if(a.texture!==b.texture)throw new Error('scattering cache did not share identical profiles');
+    atlasMaterial=new ShaderMaterial({uniforms:{scatteringAtlas:{value:a.texture},
+      scatteringGrid:{value:a.grid},scatteringEncoded:{value:a.encoded}},
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+      fragmentShader:'const bool gasGiant=false;\n'+scatteringAtlasLookup+
+      '\nvoid main(){float slope=gl_FragCoord.x<1.0?1.0:-1.0;vec3 light=sampleScattering(0.0,0.0,slope,0.0,false);gl_FragColor=vec4(light,1.0);}',
+      depthTest:false,depthWrite:false,toneMapped:false});
+    const atlasScene=new Scene(),atlasMesh=new Mesh(atlasGeometry,atlasMaterial);
+    atlasMesh.frustumCulled=false;atlasScene.add(atlasMesh);
+    renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
+    const p=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,p);
+    if(Math.max(...p.slice(0,3))===0||Math.max(...p.slice(4,7))!==0||gl.getError()!==gl.NO_ERROR)
+      throw new Error('scattering atlas must illuminate day and extinguish fully occulted night: '+JSON.stringify([...p]));
+    a.release();b.release();
+    const reused=atlasBaker.acquire(scatteringProfile,[1,1.08]);
+    if(reused.texture!==a.texture)throw new Error('idle scattering profile not retained');
+    reused.release();atlasBaker.trimIdle(0);
+    atlasCheck=true;
+  }finally{
+    renderer.setRenderTarget(priorTarget);atlasMaterial?.dispose();atlasGeometry.dispose();atlasTarget.dispose();
+    atlasBaker.dispose();solar.release();solarForAtlas.dispose();
+  }
   // Execute the real inverse lookup and original bisection on the same
   // interpolated orbit table in the GPU, including manual filtering.
   const orbit=createBlackHoleOrbitTable(renderer);
