@@ -1,4 +1,4 @@
-import { DataTexture, LinearFilter } from 'three';
+import { DataTexture, LinearFilter, RGFormat } from 'three';
 
 const size = 256;
 const limit = 4;
@@ -22,17 +22,17 @@ export function createAuroraIntegralTable() {
     prepare() {
       if (ready.value) return;
       const values = Array.from({ length: size }, (_, i) => erf(limit * (2 * i / (size - 1) - 1)));
-      const pixels = new Uint8Array(size * size * 4);
+      const pixels = new Uint8Array(size * size * 2);
       for (let y = 0; y < size; y++) {
         for (let x = 0; x < size; x++) {
           const code = Math.round(65535 * Math.max(0, values[y] - values[x]) / 2);
-          const offset = 4 * (y * size + x);
+          const offset = 2 * (y * size + x);
           pixels[offset] = code >>> 8;
           pixels[offset + 1] = code & 255;
-          pixels[offset + 3] = 255;
         }
       }
-      const texture = new DataTexture(pixels, size, size);
+      const texture = new DataTexture(pixels, size, size, RGFormat);
+      texture.unpackAlignment = 1;
       texture.minFilter = texture.magFilter = LinearFilter;
       texture.generateMipmaps = false;
       texture.needsUpdate = true;

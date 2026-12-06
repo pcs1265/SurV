@@ -24,6 +24,7 @@ import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 import { createOrbitBatch } from './orbit-batch';
+import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 
 const detailTextureLimit = 2;
 function sceneTexture(data: Uint8Array, width: number, height: number) {
@@ -249,6 +250,12 @@ function createPlanetMesh(
   return {
     group,
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
+    get gasDeckInstance(): GasDeckInstance | undefined {
+      return usingProxy && optics.gasGiant.value
+        ? { center: optics.centerInView.value, radius: optics.bodyRadius.value, scaleHeight: optics.scaleHeights.value.x }
+        : undefined;
+    },
+    setDeckBatched(batched: boolean) { surface.visible = !batched; },
     releaseGraphics,
     get columnReady() { return columnReady; },
     prepareOpticalResources,
@@ -426,6 +433,11 @@ export function createSystemLayer(
 ) {
   const scene = new Scene();
   const orbitBatch = createOrbitBatch();
+  const gasDeckBatch = createGasDeckBatch();
+  scene.add(gasDeckBatch.mesh);
+  const deckViewport = new Vector2();
+  const deckInstances: GasDeckInstance[] = [];
+  const deckBodies: ReturnType<typeof createPlanetMesh>[] = [];
   let annotationHours = 0;
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
@@ -613,6 +625,7 @@ export function createSystemLayer(
       warmScene.clear();
       for (const { globe } of textures.values()) disposeGlobe(globe);
       orbitBatch.releaseGraphics();
+      gasDeckBatch.releaseGraphics();
       geometry.dispose();
       smallGeometry.dispose();
       tinyGeometry.dispose();
@@ -786,6 +799,7 @@ export function createSystemLayer(
       if (needsSurfaceMap && stellarSurfaceMap.bakeNextFace(constrained)) invalidate();
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
+      deckInstances.length = deckBodies.length = 0;
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
@@ -795,6 +809,7 @@ export function createSystemLayer(
           const radius = scale.x * body.atmosphereRadius;
           const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, radius));
           body.group.visible = visible;
+          body.setDeckBatched(false);
           if (visible) {
             const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
             const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
@@ -808,8 +823,13 @@ export function createSystemLayer(
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake);
+            const deck = body.gasDeckInstance;
+            if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
         }
+      }
+      if (gasDeckBatch.update(deckInstances, camera, renderer.getDrawingBufferSize(deckViewport), perspective)) {
+        for (const body of deckBodies) body.setDeckBatched(true);
       }
       begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
@@ -835,6 +855,7 @@ export function createSystemLayer(
       mediumGeometry.dispose();
       largeGeometry.dispose();
       orbitBatch.dispose();
+      gasDeckBatch.dispose();
       for (const star of stars) star.dispose();
       stellarSurfaceMap.releaseGraphics();
       solarBaker.dispose();

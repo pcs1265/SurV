@@ -26,11 +26,26 @@ export const vertexShader = /* glsl */ `
 export const planetProxyVertexShader = /* glsl */ `
   varying vec3 viewPoint;
   varying vec3 localPoint;
-  uniform vec3 centerInView;
+  #ifdef PLANET_DECK_BATCH
+    attribute vec4 deckCenterRadius;
+    attribute float deckScaleHeight;
+    flat varying vec3 centerInView;
+    flat varying float bodyRadius;
+    flat varying vec3 scaleHeights;
+  #else
+    uniform vec3 centerInView;
+  #endif
   uniform bool perspective;
   uniform vec2 planetViewportSize;
   void main() {
-    float radius = length(modelViewMatrix[0].xyz);
+    #ifdef PLANET_DECK_BATCH
+      centerInView = deckCenterRadius.xyz;
+      bodyRadius = deckCenterRadius.w;
+      scaleHeights = vec3(deckScaleHeight, 1.0, 1.0);
+      float radius = bodyRadius;
+    #else
+      float radius = length(modelViewMatrix[0].xyz);
+    #endif
     float depth = -centerInView.z;
     vec2 extent = vec2(radius);
     if (perspective) extent *= (depth + abs(centerInView.xy)) / max(1e-8, depth - radius);
@@ -45,10 +60,15 @@ export const planetProxyVertexShader = /* glsl */ `
 
 export const planetViewRay = /* glsl */ `
   varying vec3 viewPoint;
-  uniform vec3 centerInView;
-  uniform float bodyRadius;
+  #ifdef PLANET_DECK_BATCH
+    flat varying vec3 centerInView;
+    flat varying float bodyRadius;
+  #else
+    uniform vec3 centerInView;
+    uniform float bodyRadius;
+  #endif
   uniform bool perspective;
-  #if PLANET_PROXY == 1
+  #ifdef PLANET_PROXY
     uniform mat4 planetProjection;
     uniform mat4 planetInverseProjection;
     uniform vec2 planetViewportSize;
@@ -61,7 +81,7 @@ export const planetViewRay = /* glsl */ `
   };
 
   ViewRay viewRay() {
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Derive the exact pixel ray instead of interpolating a varying across
       // rasterizer-snapped quad vertices. This also handles off-axis views.
       vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
@@ -78,7 +98,7 @@ export const planetViewRay = /* glsl */ `
     return ViewRay(towardCamera, closestPoint, dot(closestPoint, closestPoint));
   }
 
-  #if PLANET_PROXY == 1
+  #ifdef PLANET_PROXY
     vec3 sphereFront(ViewRay ray, float radius) {
       return ray.closestPoint + sqrt(max(0.0, radius * radius - ray.radialSquared)) * ray.towardCamera;
     }
@@ -555,7 +575,7 @@ export const surfaceShader = /* glsl */ `
 
   void main() {
     ViewRay ray = viewRay();
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       vec3 point = sphereFront(ray, 1.0);
       vec3 direction = normalize(viewToBody * point);
     #else
@@ -568,7 +588,7 @@ export const surfaceShader = /* glsl */ `
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Derivatives above are evaluated before silhouette discard.
       if (ray.radialSquared >= 1.0) discard;
       writePlanetDepth(point);
@@ -671,13 +691,17 @@ export const surfaceShader = /* glsl */ `
 
 export const gasDeckShader = /* glsl */ `
   ${planetViewRay}
-  uniform vec3 scaleHeights;
+  #ifdef PLANET_DECK_BATCH
+    flat varying vec3 scaleHeights;
+  #else
+    uniform vec3 scaleHeights;
+  #endif
   ${gasDeckGeometry}
 
   void main() {
     ViewRay ray = viewRay();
     if (ray.radialSquared >= opaqueDeckRadius() * opaqueDeckRadius()) discard;
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       // Match the unit-sphere depth convention of the original gas deck.
       writePlanetDepth(sphereFront(ray, 1.0));
     #endif
@@ -692,7 +716,7 @@ export const atmosphereShader = /* glsl */ `
     ViewRay ray = viewRay();
     float radial = sqrt(ray.radialSquared);
     float edge = max(fwidth(radial), 0.0001);
-    #if PLANET_PROXY == 1
+    #ifdef PLANET_PROXY
       if (radial >= atmosphereRadius) discard;
       writePlanetDepth(sphereFront(ray, atmosphereRadius));
     #endif

@@ -1,7 +1,10 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader } from '/src/planet-shaders.ts';
+import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader, vertexShader } from '/src/planet-shaders.ts';
+import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
+import { createStellarSurfaceMap } from '/src/emissive-star.ts';
+import { createAuroraIntegralTable } from '/src/aurora-integral.ts';
 const result=document.getElementById('result');
 let renderer,target,quad;
 try{
@@ -87,15 +90,115 @@ try{
     sampleQuality:scalar(1),terrain:tex(),solarTransmissionTable:tex(),viewColumnMap:tex(),surfaceTerrain:tex(),liquidMask:tex(),
     hasLiquid:scalar(false),liquidOptics:scalar(new Vector2(.02,.1)),terrainHorizonA:tex(),terrainHorizonB:tex(),terrainHorizonReady:scalar(false)};
   let productionShaders=0;
-  for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
-    const material=new ShaderMaterial({uniforms:u,defines:{PLANET_PROXY:1,ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
-      vertexShader:planetProxyVertexShader,fragmentShader:shader,toneMapped:false});
-    const mesh=new Mesh(quad,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
+  const sphere=new SphereGeometry(1,24,16);
+  for(const proxy of [false,true])for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
+    const material=new ShaderMaterial({uniforms:u,defines:{...(proxy?{PLANET_PROXY:1}:{}),ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
+      vertexShader:proxy?planetProxyVertexShader:vertexShader,fragmentShader:shader,toneMapped:false});
+    const mesh=new Mesh(proxy?quad:sphere,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
     scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
     if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
     productionShaders++;
   }
-  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,depthBits,productionShaders});
+  sphere.dispose();
+  // Compare the actual opaque deck masks, including occlusion against
+  // a foreground/background surface, with their unbatched proxy draws.
+  const batch=createGasDeckBatch();
+  let deckPixels=0,deckMaskError=0,deckDrawCalls=0;
+  const deckInstances=[{center:new Vector3(-1,0,-20),radius:2.3,scaleHeight:.02},
+    {center:new Vector3(1.4,.5,-19),radius:2,scaleHeight:.05},
+    {center:new Vector3(-2.7,-.8,-24),radius:1.7,scaleHeight:.035}];
+  const reference=new Scene(),batched=new Scene(),occluder=new Scene();
+  const markerMaterial=new ShaderMaterial({
+    uniforms:{depth:{value:0}},
+    vertexShader:'uniform float depth;void main(){gl_Position=vec4(position.xy,depth,1.0);}',
+    fragmentShader:'void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}',
+    toneMapped:false
+  });
+  const marker=new Mesh(quad,markerMaterial);marker.frustumCulled=false;occluder.add(marker);
+  batched.add(batch.mesh);
+  const savedClear=renderer.autoClear;renderer.autoClear=false;
+  try{
+    for(const camera of cameras){
+      camera.position.set(0,0,0);camera.updateMatrixWorld();
+      for(const instance of deckInstances){
+        const material=new ShaderMaterial({
+          defines:{PLANET_PROXY:1},
+          uniforms:{bodyRadius:{value:instance.radius},centerInView:{value:instance.center},perspective:{value:camera.isPerspectiveCamera===true},
+            planetProjection:{value:camera.projectionMatrix},planetInverseProjection:{value:camera.projectionMatrixInverse},
+            planetViewportSize:{value:new Vector2(w,h)},scaleHeights:{value:new Vector3(instance.scaleHeight,1,1)}},
+          vertexShader:planetProxyVertexShader,fragmentShader:gasDeckShader,toneMapped:false
+        });
+        const mesh=new Mesh(quad,material);mesh.frustumCulled=false;mesh.position.copy(instance.center);mesh.scale.setScalar(instance.radius);reference.add(mesh);
+      }
+      if(!batch.update(deckInstances,camera,new Vector2(w,h),camera.isPerspectiveCamera===true))throw Error('gas deck batch not selected');
+      const renderDecks=scene=>{
+        renderer.setRenderTarget(target);renderer.setClearColor(0xff0000,1);renderer.clear();
+        renderer.render(scene,camera);
+        const calls=renderer.info.render.calls;
+        markerMaterial.uniforms.depth.value=new Vector3(0,0,-19.1).applyMatrix4(camera.projectionMatrix).z;
+        renderer.render(occluder,camera);
+        const image=new Uint8Array(w*h*4);renderer.readRenderTargetPixels(target,0,0,w,h,image);return {image,calls};
+      };
+      const a=renderDecks(reference),b=renderDecks(batched);
+      if(a.calls!==3||b.calls!==1)throw Error('gas deck draw call count '+JSON.stringify({a:a.calls,b:b.calls}));
+      deckDrawCalls=b.calls;
+      for(let i=0;i<a.image.length;i++){
+        if(a.image[i]!==b.image[i])deckMaskError++;
+        if(i%4===0&&a.image[i]===0&&a.image[i+1]===0&&a.image[i+2]===0)deckPixels++;
+      }
+      for(const mesh of reference.children)mesh.material.dispose();
+      reference.clear();
+    }
+    if(deckMaskError!==0||deckPixels<100)throw Error('gas deck mask/depth mismatch '+JSON.stringify({deckMaskError,deckPixels}));
+    if(batch.update(deckInstances.slice(0,1),cameras[0],new Vector2(w,h),true)||batch.mesh.visible)throw Error('single deck did not fall back');
+    batch.releaseGraphics();
+    if(!batch.update(deckInstances,cameras[0],new Vector2(w,h),true))throw Error('gas deck recreation failed');
+    renderer.render(batched,cameras[0]);if(gl.getError()!==gl.NO_ERROR)throw Error('gas deck recreation WebGL error');
+  }finally{renderer.autoClear=savedClear;batch.dispose();markerMaterial.dispose();for(const mesh of reference.children)mesh.material.dispose();}
+  // Generate the SAME real stellar surface pattern in RG8 and the former
+  // RGBA8 cube formats. Compare both channels, across all cube faces and
+  // interpolated mip levels, after sampling through the GPU.
+  const compact=createStellarSurfaceMap(renderer,32),legacy=createStellarSurfaceMap(renderer,32,RGBAFormat);
+  const aurora=createAuroraIntegralTable();
+  const samplesScene=new Scene();
+  const sampleMaterial=new ShaderMaterial({
+    uniforms:{a:{value:null},b:{value:null},auroraA:{value:null},auroraB:{value:null},testAurora:{value:false}},
+    vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+    fragmentShader:`
+      uniform samplerCube a,b;uniform sampler2D auroraA,auroraB;uniform bool testAurora;
+      void main(){
+        vec2 p=gl_FragCoord.xy/vec2(160.0,112.0);
+        vec2 x,y;
+        if(testAurora){x=texture2D(auroraA,p).rg;y=texture2D(auroraB,p).rg;}
+        else{
+          float phi=6.2831853*p.x,z=2.0*p.y-1.0,r=sqrt(max(0.0,1.0-z*z));
+          vec3 direction=vec3(r*cos(phi),z,r*sin(phi));
+          float lod=mod(floor(gl_FragCoord.x)+floor(gl_FragCoord.y),6.0);
+          x=textureLod(a,direction,lod).rg;y=textureLod(b,direction,lod).rg;
+        }
+        gl_FragColor=vec4(abs(x-y),max(x.x,x.y),1.0);
+      }`,depthTest:false,depthWrite:false,toneMapped:false});
+  const sampleMesh=new Mesh(quad,sampleMaterial);sampleMesh.frustumCulled=false;samplesScene.add(sampleMesh);
+  let stellarMapError=0,auroraMapError=0,stellarSignal=0,auroraReference;
+  try{
+    while(compact.bakeNextFace(false)){}
+    while(legacy.bakeNextFace(false)){}
+    if(!compact.ready.value||compact.map.value.format!==RGFormat)throw Error('packed stellar cube not ready');
+    sampleMaterial.uniforms.a.value=compact.map.value;sampleMaterial.uniforms.b.value=legacy.map.value;
+    renderer.setRenderTarget(target);renderer.clear();renderer.render(samplesScene,cameras[1]);renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+    for(let i=0;i<pixels.length;i+=4){stellarMapError=Math.max(stellarMapError,pixels[i],pixels[i+1]);stellarSignal=Math.max(stellarSignal,pixels[i+2]);}
+    aurora.prepare();
+    const packed=aurora.map.value.image.data;
+    if(packed.length!==256*256*2||aurora.map.value.format!==RGFormat)throw Error('aurora RG packing');
+    const rgba=new Uint8Array(packed.length*2);
+    for(let i=0;i<packed.length/2;i++){rgba[4*i]=packed[2*i];rgba[4*i+1]=packed[2*i+1];rgba[4*i+3]=255;}
+    auroraReference=new DataTexture(rgba,256,256);auroraReference.minFilter=auroraReference.magFilter=LinearFilter;auroraReference.needsUpdate=true;
+    sampleMaterial.uniforms.auroraA.value=aurora.map.value;sampleMaterial.uniforms.auroraB.value=auroraReference;sampleMaterial.uniforms.testAurora.value=true;
+    renderer.clear();renderer.render(samplesScene,cameras[1]);renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+    for(let i=0;i<pixels.length;i+=4)auroraMapError=Math.max(auroraMapError,pixels[i],pixels[i+1]);
+    if(stellarMapError>1||auroraMapError>1||stellarSignal===0||gl.getError()!==gl.NO_ERROR)throw Error('packed optical map mismatch '+JSON.stringify({stellarMapError,auroraMapError,stellarSignal}));
+  }finally{renderer.setRenderTarget(null);compact.releaseGraphics();legacy.releaseGraphics();aurora.releaseGraphics();auroraReference?.dispose();sampleMaterial.dispose();}
+  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,depthBits,productionShaders,deckPixels,deckMaskError,deckDrawCalls,stellarMapError,auroraMapError,stellarSignal});
 }catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
 finally{renderer?.setRenderTarget(null);quad?.dispose();target?.dispose();renderer?.dispose();}
 </script></body></html>
