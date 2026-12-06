@@ -73,16 +73,29 @@ export const galacticMedium = /* glsl */ `
   struct GalaxyRayFilter {
     float longitudinalWidth;
     vec3 noiseWidthSquared;
+    float pointMipLevel;
+    vec3 pointNoiseBlend;
   };
 
   GalaxyRayFilter galaxyRayFilter(vec3 ray) {
     float bandwidth = mix(1000.0, 300.0, smoothstep(0.12, 0.70, abs(ray.y)));
     vec3 longitudinal = ray * (2.0 * bandwidth);
     vec3 squared = longitudinal * longitudinal;
-    return GalaxyRayFilter(bandwidth * length(ray.xz), vec3(
+    float longitudinalWidth = bandwidth * length(ray.xz);
+    vec3 noiseWidthSquared = vec3(
       dot(squared, broadFrequency * broadFrequency),
       dot(squared, cloudFrequency * cloudFrequency),
-      dot(squared, fineFrequency * fineFrequency)));
+      dot(squared, fineFrequency * fineFrequency));
+    // A point-source ray has no transverse pixel cone. Its mip level and
+    // all three turbulence filter weights remain constant for every cell.
+    float pointMipLevel = log2(max(1.0, longitudinalWidth * armTexelsPerLightYear));
+    vec3 pointNoiseBlend = smoothstep(vec3(0.5), vec3(1.5), sqrt(noiseWidthSquared));
+    return GalaxyRayFilter(longitudinalWidth, noiseWidthSquared, pointMipLevel, pointNoiseBlend);
+  }
+
+  float cloudWithBlend(vec3 point, vec3 frequency, float blend) {
+    if (blend >= 1.0) return 0.5;
+    return mix(cloudDensity(point * frequency), 0.5, blend);
   }
 
   float filteredCloud(vec3 point, vec3 frequency, float longitudinalSquared, float pixelSquared) {
@@ -92,8 +105,7 @@ export const galacticMedium = /* glsl */ `
     // formula for degenerate/non-unit directions as well.
     float squared = longitudinalSquared + pixelSquared * dot(frequency, frequency);
     if (squared >= 2.25) return 0.5;
-    float width = sqrt(squared);
-    return mix(cloudDensity(point * frequency), 0.5, smoothstep(0.5, 1.5, width));
+    return cloudWithBlend(point, frequency, smoothstep(0.5, 1.5, sqrt(squared)));
   }
 
   // Stable evaluation of 1-exp(-x), including tiny columns.
@@ -107,9 +119,11 @@ export const galacticMedium = /* glsl */ `
     return x < 0.01 ? x * (1.0 - x * (0.5 - x / 6.0)) : 1.0 - through;
   }
 
-  float verticalDensity(float height, float halfSpan, float scaleHeight) {
-    float h = abs(height) / scaleHeight;
-    float w = halfSpan / scaleHeight;
+  // Callers normalize altitude and cell width by the common disk flare
+  // once. Each population then only needs its constant reciprocal scale height.
+  float verticalDensity(float height, float halfSpan, float inverseScaleHeight) {
+    float h = abs(height) * inverseScaleHeight;
+    float w = halfSpan * inverseScaleHeight;
     if (w < 0.00001) return exp(-h);
     // Integrate the exponential exactly on either side of the disk.
     // Avoid subtracting two nearly equal, saturated column primitives.
@@ -148,18 +162,24 @@ export const galacticMedium = /* glsl */ `
     // separate transverse filter. Increasing steps now converges to the same
     // field, instead of changing the field by selecting a different mip.
     float longitudinalWidth = rayFilter.longitudinalWidth;
-    float planarWidth = length(vec2(pixelWidth, longitudinalWidth));
-    float level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
+    float level = rayFilter.pointMipLevel;
+    if (!dustOnly) {
+      float planarWidth = length(vec2(pixelWidth, longitudinalWidth));
+      level = log2(max(1.0, planarWidth * armTexelsPerLightYear));
+    }
     vec4 arms = textureLod(spiralArms, point.xz * inverseArmSpan + 0.5, level);
     vec2 barPlane = vec2(dot(point.xz, vec2(0.22, 0.9755)),
       dot(point.xz, vec2(-0.9755, 0.22)));
+    float inverseFlare = 1.0 / flare;
+    float normalizedAltitude = altitude * inverseFlare;
+    float normalizedHalfSpan = halfSpan * inverseFlare;
     if (!dustOnly) {
       // Separate thin and thick stellar disks. Scale heights (~0.28 and
       // 0.9 kpc) are illustrative Milky Way-like values, not fitted data.
-      float thin = verticalDensity(altitude, halfSpan, 920.0 * flare);
-      float thick = verticalDensity(altitude, halfSpan, 2900.0 * flare);
+      float thin = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 920.0);
+      float thick = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 2900.0);
       result.oldDisk = exp(-radius / 23800.0) * arms.a
-        * (5.4 * thin / flare + 0.48 * thick / flare);
+        * (5.4 * thin + 0.48 * thick) * inverseFlare;
       // Triaxial bar connects the inner ends of the existing main arms.
       vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
       vec3 barSquared = bar * bar;
@@ -179,12 +199,19 @@ export const galacticMedium = /* glsl */ `
     // Hierarchical molecular cloud turbulence, attenuated by the actual
     // ray footprint. No screen-dependent or observer-dependent noise phase.
     float pixelSquared = pixelWidth * pixelWidth;
-    float broad = filteredCloud(point, broadFrequency, rayFilter.noiseWidthSquared.x, pixelSquared);
-    float cloud = filteredCloud(point, cloudFrequency, rayFilter.noiseWidthSquared.y, pixelSquared);
-    float fine = filteredCloud(point, fineFrequency, rayFilter.noiseWidthSquared.z, pixelSquared);
+    float broad, cloud, fine;
+    if (dustOnly) {
+      broad = cloudWithBlend(point, broadFrequency, rayFilter.pointNoiseBlend.x);
+      cloud = cloudWithBlend(point, cloudFrequency, rayFilter.pointNoiseBlend.y);
+      fine = cloudWithBlend(point, fineFrequency, rayFilter.pointNoiseBlend.z);
+    } else {
+      broad = filteredCloud(point, broadFrequency, rayFilter.noiseWidthSquared.x, pixelSquared);
+      cloud = filteredCloud(point, cloudFrequency, rayFilter.noiseWidthSquared.y, pixelSquared);
+      fine = filteredCloud(point, fineFrequency, rayFilter.noiseWidthSquared.z, pixelSquared);
+    }
     float turbulence = 0.48 * broad + 0.34 * cloud + 0.18 * fine;
     float molecular = 0.35 + 1.3 * smoothstep(0.25, 0.75, turbulence);
-    float dustHeight = 310.0 * flare;
+
     // Dense molecular filaments must have enough optical depth to appear
     // in absorption even in a face-on view. Low-density gas stays optically thin.
     float laneOffset = (barPlane.y - 900.0 * tanh(barPlane.x / 2300.0)) / 440.0;
@@ -196,16 +223,17 @@ export const galacticMedium = /* glsl */ `
     // sightline can cross tens of thousands. No observer-dependent sky gain.
     float diffuseDust = 7.0 * exp(-radius / 28500.0) * (0.65 + .70 * broad);
     result.dust = edge * (radialYoung * (laneColumn + 15.0 * barLane + 1.7 * tracer)
-      + diffuseDust) * verticalDensity(altitude + 85.0 * (cloud - 0.5), halfSpan, dustHeight) / flare;
+      + diffuseDust) * verticalDensity(normalizedAltitude + 85.0 * (cloud - 0.5) * inverseFlare,
+        normalizedHalfSpan, 1.0 / 310.0) * inverseFlare;
 
     if (!dustOnly) {
       // Separate hot stellar associations from hydrogen recombination light.
       // The radio-tracer prior is retained rather than replacing catalog data.
       result.young = edge * radialYoung * (0.085 * arms.a + 15.0 * arms.r
         + 5.0 * tracer + 6.0 * arms.b)
-        * verticalDensity(altitude, halfSpan, 440.0 * flare) / flare;
+        * verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 440.0) * inverseFlare;
       result.ionized = edge * radialYoung * (57.0 * arms.b + 4.5 * tracer)
-        * verticalDensity(altitude, halfSpan, 175.0 * flare) / flare;
+        * verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 175.0) * inverseFlare;
     }
     return result;
   }
