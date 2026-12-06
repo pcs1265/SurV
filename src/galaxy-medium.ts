@@ -486,18 +486,24 @@ export const galacticMedium = /* glsl */ `
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, int sampleCount) {
-    // A fixed quadrature grid avoids horizontal bands at the integer
-    // sample-count boundaries. Keep the continuous altitude mapping to
-    // concentrate samples in the disk, without changing the grid topology.
+    // High quality retains the 96-cell grid. In performance passes,
+    // the analytic vertical cell average needs fewer samples when the
+    // planar path is short. Use a continuous effective count: at integer
+    // crossings the final cell shrinks to zero, instead of redistributing
+    // every node abruptly. The density filter remains independent of count.
     const int steps = 96;
-    // The reduced grid is uniform for the entire volume pass, never
-    // selected per pixel. This avoids integer sample-count bands.
-    int count = clamp(sampleCount, 1, steps);
-    float inverseCount = 1.0 / float(count);
     vec2 span = galaxyInterval(observer, ray, 850000.0);
     vec3 light = vec3(0.0);
     vec3 transmission = vec3(1.0);
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 0.5 / inverseArmSpan)) {
+      float effectiveCount = float(clamp(sampleCount, 1, steps));
+      if (sampleCount == 64) {
+        float totalLength = span.y - span.x;
+        float planarLength = totalLength * length(ray.xz);
+        effectiveCount = min(effectiveCount, 32.0 + 32.0 * max(planarLength / 30000.0, totalLength / 85000.0));
+      }
+      int count = int(ceil(effectiveCount));
+      float inverseCount = 1.0 / effectiveCount;
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
       vec2 supportSpan = radialContributingInterval(observer, ray, span, 0.5 / inverseArmSpan);
       ivec2 cells = contributingCells(observer.y, span, sampling, count, inverseCount, supportSpan);
