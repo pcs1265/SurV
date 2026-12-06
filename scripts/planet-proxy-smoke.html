@@ -28,7 +28,7 @@ try{
         const material=new ShaderMaterial({
           defines:{PLANET_PROXY:1},
           uniforms:{bodyRadius:{value:body.r},centerInView:{value:body.center},perspective:{value:camera.isPerspectiveCamera===true},
-            planetProjection:{value:camera.projectionMatrix},color:{value:new Color(body.color)}},
+            planetProjection:{value:camera.projectionMatrix},planetInverseProjection:{value:camera.projectionMatrixInverse},planetViewportSize:{value:new Vector2(w,h)},color:{value:new Color(body.color)}},
           vertexShader:planetProxyVertexShader,
           fragmentShader:planetViewRay+`
             uniform vec3 color;
@@ -78,7 +78,7 @@ try{
   const camera=cameras[0];camera.position.set(0,0,0);camera.updateMatrixWorld();
   const center=new Vector3(0,0,-20);
   const v3=()=>({value:new Vector3()}),v2=()=>({value:new Vector2()}),scalar=value=>({value}),tex=()=>({value:null});
-  const u={centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),perspective:scalar(true),
+  const u={centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),planetInverseProjection:scalar(camera.projectionMatrixInverse),planetViewportSize:scalar(new Vector2(w,h)),perspective:scalar(true),
     atmosphereRadius:scalar(1.1),gasGiant:scalar(false),scaleHeights:scalar(new Vector3(.02,.015,.03)),solarCount:scalar(0),
     sunDirection:scalar([new Vector3(),new Vector3()]),bodySunDirection:scalar([new Vector3(),new Vector3()]),
     sunlight:scalar([new Vector3(),new Vector3()]),solarAngularRadius:scalar([.005,.005]),radianceScale:scalar(1),planetGain:scalar(1),
