@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, Float32BufferAttribute, HalfFloatType, LinearSRGBColorSpace, Mesh, OrthographicCamera, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
+  BufferGeometry, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace, Mesh, OrthographicCamera, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { hdrToneMapping } from './hdr-color';
@@ -43,8 +43,11 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && (!depthBuffer || depthSamples.includes(samples))) ?? 0;
   }
   const capture = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer, resolveDepthBuffer: false });
-  const highlights = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
-  const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  // Paired Gaussian taps use hardware linear filtering at fractional texel offsets.
+  const highlights = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
+    minFilter: LinearFilter, magFilter: LinearFilter });
+  const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
+    minFilter: LinearFilter, magFilter: LinearFilter });
   const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
   const camera = new OrthographicCamera();
   const scene = new Scene();
@@ -94,17 +97,19 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       varying vec2 screenUv;
 
       void main() {
-        // Contiguous, normalized Gaussian taps. A separable Gaussian is
-        // rotationally symmetric; skipped taps would produce cross-shaped ghosts.
+        // Same contiguous nine-tap Gaussian, using five linear samples.
+        // Pair adjacent taps: weight = a+b, offset = i+b/(a+b).
+        // Source and destination have identical dimensions, so the
+        // interpolation reproduces the original kernel at each texel center.
         vec3 light = texture2D(source, screenUv).rgb * 0.306998819;
-        light += (texture2D(source, screenUv + axis * 1.0).rgb
-          + texture2D(source, screenUv - axis * 1.0).rgb) * 0.228374292;
-        light += (texture2D(source, screenUv + axis * 2.0).rgb
-          + texture2D(source, screenUv - axis * 2.0).rgb) * 0.094011014;
-        light += (texture2D(source, screenUv + axis * 3.0).rgb
-          + texture2D(source, screenUv - axis * 3.0).rgb) * 0.021415651;
-        light += (texture2D(source, screenUv + axis * 4.0).rgb
-          + texture2D(source, screenUv - axis * 4.0).rgb) * 0.002699634;
+        const float nearWeight = 0.228374292 + 0.094011014;
+        const float farWeight = 0.021415651 + 0.002699634;
+        const float nearOffset = 1.0 + 0.094011014 / nearWeight;
+        const float farOffset = 3.0 + 0.002699634 / farWeight;
+        light += (texture2D(source, screenUv + axis * nearOffset).rgb
+          + texture2D(source, screenUv - axis * nearOffset).rgb) * nearWeight;
+        light += (texture2D(source, screenUv + axis * farOffset).rgb
+          + texture2D(source, screenUv - axis * farOffset).rgb) * farWeight;
         gl_FragColor = vec4(light, 1.0);
       }
     `,
