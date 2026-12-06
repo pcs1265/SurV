@@ -25,6 +25,13 @@ export const auroraShader = /* glsl */ `
 
     float auroraGaussianInterval(vec2 bounds, vec2 lateral, vec2 altitude, vec2 vertical) {
       if (bounds.y <= bounds.x) return 0.0;
+      // The original joint Gaussian rejects squared distance >16.
+      // A single coordinate outside that support over the whole interval
+      // suffices, before center/curvature, exp and integral-table work.
+      vec2 l = lateral.x + lateral.y * bounds;
+      vec2 v = vertical.x + vertical.y * bounds;
+      if (min(l.x, l.y) > 4.00001 || max(l.x, l.y) < -4.00001
+        || min(v.x, v.y) > 4.00001 || max(v.x, v.y) < -4.00001) return 0.0;
       vec2 offset = vec2(lateral.x, vertical.x);
       vec2 slope = vec2(lateral.y, vertical.y);
       float curvature = dot(slope, slope);
@@ -152,11 +159,16 @@ export const auroraShader = /* glsl */ `
         float width = (hydrogen ? ${giant.width.toFixed(2)} : ${earth.width.toFixed(2)})
           + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
         vec2 lateral = vec2(offset, arcStep);
+        // Sharp and diffuse bands have different widths. The wider
+        // curtain rejection above is not sufficient to reject sharp bands.
+        // A bound on the lateral coordinate avoids evaluating up to three
+        // Gaussian columns whose original support is provably empty.
+        bool sharp = abs(offset) <= 4.00001 * width + .5 * abs(arcStep) + 1e-5;
         if (hydrogen) {
-          if (strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
+          if (sharp && strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
           if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
         } else {
-          if (strength > .001) {
+          if (sharp && strength > .001) {
             column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
             if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, nitrogenBand);
           }
