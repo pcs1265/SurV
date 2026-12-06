@@ -84,7 +84,10 @@ export const planetViewRay = /* glsl */ `
   #ifdef PLANET_PROXY
     uniform mat4 planetProjection;
     uniform mat4 planetInverseProjection;
-    uniform vec2 planetViewportSize;
+  #endif
+  uniform vec2 planetViewportSize;
+  #ifdef PLANET_ATMOSPHERE_FIELD
+    uniform vec2 atmosphereFieldSize;
   #endif
 
   struct ViewRay {
@@ -97,7 +100,11 @@ export const planetViewRay = /* glsl */ `
     #ifdef PLANET_PROXY
       // Derive the exact pixel ray instead of interpolating a varying across
       // rasterizer-snapped quad vertices. This also handles off-axis views.
-      vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
+      #ifdef PLANET_ATMOSPHERE_FIELD
+        vec2 ndc = 2.0 * gl_FragCoord.xy / atmosphereFieldSize - 1.0;
+      #else
+        vec2 ndc = 2.0 * gl_FragCoord.xy / planetViewportSize - 1.0;
+      #endif
       vec4 unprojected = planetInverseProjection * vec4(ndc, 0.0, 1.0);
       vec3 towardCamera = perspective ? normalize(-unprojected.xyz) : vec3(0.0, 0.0, 1.0);
       vec3 planePoint = perspective ? unprojected.xyz * (centerInView.z / unprojected.z)
@@ -670,8 +677,85 @@ const optics = /* glsl */ `
 
 `;
 
+// Screen-space atmospheric radiance/transmission at a fixed fractional
+// resolution. Only the smooth interior of a large body is cached; the
+// original integrator handles silhouettes and sharp field gradients.
+const atmosphereFieldLookup = /* glsl */ `
+  uniform bool atmosphereFieldReady;
+  uniform sampler2D atmosphereFieldLight;
+  uniform sampler2D atmosphereFieldTransmission;
+  uniform vec2 atmosphereFieldSize;
+
+  bool lookupAtmosphereField(ViewRay ray, out AtmosphereSample value) {
+    if (!atmosphereFieldReady) return false;
+    float interior = gasGiant ? opaqueDeckRadius() : 1.0;
+    if (ray.radialSquared >= interior * interior * .94) return false;
+    vec2 uv = gl_FragCoord.xy / planetViewportSize;
+    vec2 p = uv * atmosphereFieldSize - .5;
+    ivec2 size = ivec2(atmosphereFieldSize);
+    ivec2 a = clamp(ivec2(floor(p)), ivec2(0), size - 1);
+    ivec2 b = clamp(ivec2(floor(p)) + 1, ivec2(0), size - 1);
+    vec4 l00 = texelFetch(atmosphereFieldLight, a, 0);
+    vec4 l10 = texelFetch(atmosphereFieldLight, ivec2(b.x, a.y), 0);
+    vec4 l01 = texelFetch(atmosphereFieldLight, ivec2(a.x, b.y), 0);
+    vec4 l11 = texelFetch(atmosphereFieldLight, b, 0);
+    if (min(min(l00.a, l10.a), min(l01.a, l11.a)) < .99) return false;
+    vec3 lo = min(min(l00.rgb, l10.rgb), min(l01.rgb, l11.rgb));
+    vec3 hi = max(max(l00.rgb, l10.rgb), max(l01.rgb, l11.rgb));
+    // Refine high-contrast cloud/aurora edges at the native pixel ray.
+    if (any(greaterThan(hi - lo, vec3(.0015) + .06 * hi))) return false;
+    vec3 t00 = texelFetch(atmosphereFieldTransmission, a, 0).rgb;
+    vec3 t10 = texelFetch(atmosphereFieldTransmission, ivec2(b.x, a.y), 0).rgb;
+    vec3 t01 = texelFetch(atmosphereFieldTransmission, ivec2(a.x, b.y), 0).rgb;
+    vec3 t11 = texelFetch(atmosphereFieldTransmission, b, 0).rgb;
+    vec3 tLo = min(min(t00, t10), min(t01, t11));
+    vec3 tHi = max(max(t00, t10), max(t01, t11));
+    if (any(greaterThan(tHi - tLo, vec3(.012)))) return false;
+    vec2 f = fract(p);
+    vec3 light = mix(mix(l00.rgb, l10.rgb, f.x), mix(l01.rgb, l11.rgb, f.x), f.y);
+    value.light = light / max(1e-20, planetGain * radianceScale);
+    value.transmission = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+    return true;
+  }
+
+  AtmosphereSample sampleAtmosphere(ViewRay ray, float back) {
+    AtmosphereSample result;
+    if (lookupAtmosphereField(ray, result)) return result;
+    return traceAtmosphere(ray, back);
+  }
+`;
+
+export const atmosphereFieldVertex = /* glsl */ `
+  varying vec3 viewPoint;
+  void main() {
+    viewPoint = vec3(0.0);
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+export const atmosphereFieldShader = /* glsl */ `
+  ${optics}
+  layout(location = 1) out highp vec4 fieldTransmission;
+  void main() {
+    ViewRay ray = viewRay();
+    float interior = gasGiant ? opaqueDeckRadius() : 1.0;
+    if (ray.radialSquared >= interior * interior * .98) {
+      gl_FragColor = vec4(0.0);
+      fieldTransmission = vec4(1.0);
+      return;
+    }
+    float back = sqrt(max(0.0, interior * interior - ray.radialSquared));
+    AtmosphereSample result = traceAtmosphere(ray, back);
+    vec3 light = result.light * planetGain * radianceScale;
+    bool valid = all(greaterThanEqual(light, vec3(0.0))) && all(lessThan(light, vec3(60000.0)));
+    gl_FragColor = valid ? vec4(light, 1.0) : vec4(0.0);
+    fieldTransmission = vec4(result.transmission, 1.0);
+  }
+`;
+
 export const surfaceShader = /* glsl */ `
   ${optics}
+  ${atmosphereFieldLookup}
   varying vec3 localPoint;
   uniform samplerCube surfaceTerrain;
   uniform samplerCube liquidMask;
@@ -839,7 +923,7 @@ export const surfaceShader = /* glsl */ `
     }
     vec3 surface = albedo * illumination + reflected;
     if (atmosphereRadius > 1.0) {
-      AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
+      AtmosphereSample atmosphere = sampleAtmosphere(ray, dot(point, ray.towardCamera));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
     gl_FragColor = vec4(safeCapturedRadiance(surface * planetGain * radianceScale), 0.0);
@@ -868,6 +952,7 @@ export const gasDeckShader = /* glsl */ `
 
 export const atmosphereShader = /* glsl */ `
   ${optics}
+  ${atmosphereFieldLookup}
 
   void main() {
     ViewRay ray = viewRay();
@@ -888,7 +973,7 @@ export const atmosphereShader = /* glsl */ `
     float back = gasGiant && deckIntersection > 0.0
       ? sqrt(deckIntersection)
       : -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
-    AtmosphereSample atmosphere = traceAtmosphere(ray, back);
+    AtmosphereSample atmosphere = sampleAtmosphere(ray, back);
     vec3 color = atmosphere.light * planetGain * radianceScale;
     float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
     float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);
