@@ -656,7 +656,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   });
   let volumeTarget = createVolumeTarget();
   let spareVolumeTarget = createVolumeTarget();
-  const checkerTarget = createVolumeTarget();
+  let scratchAllocated = false;
   let usedCheckerboard = false;
   let historyFresh = false;
   const supportUpscale = { value: false };
@@ -750,11 +750,19 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     const checker = overview && pixelBudget <= 110000 && targetWidth >= 4 && targetHeight >= 4;
     const useHistory = !checker && reproject && historyFresh && volumeTarget.width === targetWidth && volumeTarget.height === targetHeight;
     if (useHistory) {
+      scratchAllocated = true;
       // Ping-pong: never sample the texture attached to the current output.
       const previousVolume = volumeTarget;
       volumeTarget = spareVolumeTarget;
       spareVolumeTarget = previousVolume;
       historySize.value.set(previousVolume.width, previousVolume.height);
+    }
+    // Keep the scratch only at a size that can be reused by the current
+    // mode. Stationary full-quality views need no secondary allocation.
+    if (!checker && !useHistory && scratchAllocated && (volumeSamples.value === 96
+      || spareVolumeTarget.width !== targetWidth || spareVolumeTarget.height !== targetHeight)) {
+      spareVolumeTarget.dispose();
+      scratchAllocated = false;
     }
     historySource.value = useHistory ? spareVolumeTarget.texture : null;
     reuseVolumeHistory.value = useHistory;
@@ -764,11 +772,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     try {
       if (checker) {
         checkerSize.value.set(targetWidth, targetHeight);
-        checkerTarget.setSize(Math.ceil(targetWidth / 2), targetHeight);
+        // History and checkerboard never run in the same pass.
+        spareVolumeTarget.setSize(Math.ceil(targetWidth / 2), targetHeight);
+        scratchAllocated = true;
         checkerStage.value = 1;
-        renderer.setRenderTarget(checkerTarget);
+        renderer.setRenderTarget(spareVolumeTarget);
         renderer.render(volumeScene, camera);
-        checkerSource.value = checkerTarget.texture;
+        checkerSource.value = spareVolumeTarget.texture;
         checkerStage.value = 2;
       }
       renderer.setRenderTarget(volumeTarget);
@@ -810,6 +820,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         ...(observerCache.length ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
+    get volumeTargetBytes() { return (volumeTarget.width * volumeTarget.height
+      + (scratchAllocated ? spareVolumeTarget.width * spareVolumeTarget.height : 0)) * (halfFloat ? 8 : 4); },
     get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
     get volumeSampleCount() { return volumeSamples.value; },
     get volumeReprojection() { return reuseVolumeHistory.value; },
@@ -920,7 +932,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       historySource.value = null;
       volumeTarget.dispose();
       spareVolumeTarget.dispose();
-      checkerTarget.dispose();
+
       skyMaterial.dispose();
       visibleGeometry.dispose();
       pointsGeometry.dispose();

@@ -67,4 +67,20 @@ for (let i = 0; i <= 500; i++) {
   }
 }
 assert.ok(filterError < 1e-12);
-console.log(JSON.stringify({blurCases,blurError,verticalCases,verticalError,filterCases,filterError},null,2));
+// Moving global mesopic adaptation factors from fragment to frame scope
+// preserves the same real-valued model. Check broad exposure/radiance range.
+let mesopicCases=0,mesopicError=0;
+for(let i=0;i<=360;i++){
+  const ev=-20+i*.1,cap=Math.floor(ev),post=2**(ev-cap),exposure=2**cap*post;
+  const scale=40000/Math.max(1e-8,exposure),adapted=1-smooth(7,17,ev);
+  for(let j=0;j<=160;j++){
+    const signal=2**(-60+j*.5);
+    const original=signal*40000/Math.max(1e-8,exposure);
+    const current=signal*scale;
+    const oldCone=Math.max(.58*smooth(.001,.035,signal),smooth(Math.log2(.005),Math.log2(5),Math.log2(Math.max(1e-12,original))),1-smooth(7,17,Math.log2(exposure)));
+    const newCone=Math.max(.58*smooth(.001,.035,signal),smooth(Math.log2(.005),Math.log2(5),Math.log2(Math.max(1e-12,current))),adapted);
+    mesopicError=Math.max(mesopicError,Math.abs(oldCone-newCone));mesopicCases++;
+  }
+}
+assert.ok(mesopicError<1e-12);
+console.log(JSON.stringify({blurCases,blurError,verticalCases,verticalError,filterCases,filterError,mesopicCases,mesopicError},null,2));

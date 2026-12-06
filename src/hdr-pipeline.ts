@@ -49,7 +49,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     minFilter: LinearFilter, magFilter: LinearFilter });
   const horizontal = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
     minFilter: LinearFilter, magFilter: LinearFilter });
-  const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
+  // Extraction is dead after the horizontal pass. Reuse its target for
+  // the vertical pass; the final glare stays there until the next extraction.
+  const glow = highlights;
+  let bloomAllocated = false;
   let glowReady = false;
   let glowPostExposure = 1;
   let captureEV: number | undefined;
@@ -66,6 +69,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   let effectiveMode: GraphicsSettings['exposureMode'] = 'auto';
   const postExposure = { value: 1 };
   const visualAdaptation = { value: false };
+  const sceneLuminanceScale = { value: 40000 };
+  const coneAdapted = { value: 1 };
   const meter = createExposureMeter(renderer, capture.texture, radianceRange, captureExposure, fullscreenVertex, halfFloat);
   const extract = new ShaderMaterial({
     ...materialOptions,
@@ -121,7 +126,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const composite = new ShaderMaterial({
     ...materialOptions,
     uniforms: {
-      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange, postExposure, captureExposure, visualAdaptation,
+      source: { value: capture.texture }, glow: { value: glow.texture }, bloomEnabled: { value: true }, radianceRange, postExposure, sceneLuminanceScale, coneAdapted, visualAdaptation,
     },
     fragmentShader: /* glsl */ `
       ${hdrToneMapping}
@@ -130,7 +135,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       uniform sampler2D glow;
       uniform bool bloomEnabled;
       uniform bool visualAdaptation;
-      uniform float captureExposure;
+      uniform float sceneLuminanceScale;
+      uniform float coneAdapted;
       uniform float postExposure;
       uniform float radianceRange;
       varying vec2 screenUv;
@@ -145,14 +151,12 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
           // Approximate cone/rod response in the CIE mesopic range
           // (0.005–5 cd/m²). The scene is normalized to ~40,000 cd/m².
           // Adaptation is global; bright local emitters can retain color.
-          float sceneLuminance = dot(radiance, vec3(.2126, .7152, .0722)) * 40000.0
-            / max(1e-8, captureExposure * postExposure);
+          float displaySignal = dot(radiance, vec3(.2126, .7152, .0722));
+          float sceneLuminance = displaySignal * sceneLuminanceScale;
           float coneLocal = smoothstep(log2(.005), log2(5.0), log2(max(1e-12, sceneLuminance)));
-          float coneAdapted = 1.0 - smoothstep(7.0, 17.0, log2(captureExposure * postExposure));
           // This is a screen representation, not a claim of literal rod-only
           // vision. Preserve some hue in resolved visible low-light structure.
           // The response applies equally to all scene radiance.
-          float displaySignal = dot(radiance, vec3(.2126, .7152, .0722));
           float visibleChroma = .58 * smoothstep(.001, .035, displaySignal);
           float cone = max(visibleChroma, max(coneLocal, coneAdapted));
           float rod = dot(radiance, vec3(.06, .64, .30));
@@ -183,12 +187,14 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     glowReady = false;
     captureEV = undefined;
     meter.releaseTargets();
-    for (const target of [capture, highlights, horizontal, glow]) target.dispose();
+    bloomAllocated = false;
+    for (const target of [capture, highlights, horizontal]) target.dispose();
   }
 
   return {
     radianceScale,
     get samples() { return capture.samples; },
+    get bloomTargetBytes() { return bloomAllocated ? 2 * highlights.width * highlights.height * (halfFloat ? 8 : 4) : 0; },
     get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; captureEV: number; postEV: number; backend?: 'gpu-histogram' | 'cpu-histogram'; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
       return {
         mode: effectiveMode, appliedEV: Math.log2(captureExposure.value * postExposure.value),
@@ -209,6 +215,9 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       captureExposure.value = 2 ** captureEV;
       postExposure.value = 2 ** (displayEV - captureEV);
       radianceScale.value = captureExposure.value / radianceRange.value;
+      sceneLuminanceScale.value = 40000 / Math.max(1e-8, captureExposure.value * postExposure.value);
+      const t = Math.max(0, Math.min(1, (displayEV - 7) / 10));
+      coneAdapted.value = 1 - t * t * (3 - 2 * t);
     },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
       const previous = renderer.getRenderTarget();
@@ -249,13 +258,28 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       const blurWidth = Math.max(1, Math.ceil(width / downsample));
       const blurHeight = Math.max(1, Math.ceil(height / downsample));
       pixel.value.set(1 / blurWidth, 1 / blurHeight);
-      for (const target of [highlights, horizontal, glow]) target.setSize(blurWidth, blurHeight);
+      if (bloomAllocated) for (const target of [highlights, horizontal]) target.setSize(blurWidth, blurHeight);
       renderer.setRenderTarget(capture);
     },
     present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number], reusedCapture = false) {
       const adapting = meter.sample(time, invalidate, center, reusedCapture);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
+      if (!bloomEnabled && bloomAllocated) {
+        highlights.dispose();
+        horizontal.dispose();
+        bloomAllocated = false;
+        glowReady = false;
+      }
+      if (bloomEnabled && !bloomAllocated) {
+        const downsample = Math.max(1, 1.5 * renderer.getPixelRatio());
+        const w = Math.max(1, Math.ceil(capture.width / downsample));
+        const h = Math.max(1, Math.ceil(capture.height / downsample));
+        pixel.value.set(1 / w, 1 / h);
+        highlights.setSize(w, h);
+        horizontal.setSize(w, h);
+        bloomAllocated = true;
+      }
       // The scatter shoulder is nonlinear in displayed brightness. A
       // reused scene does not imply reusable glare when post exposure changes.
       if (bloomEnabled && (!reusedCapture || !glowReady || glowPostExposure !== postExposure.value)) {

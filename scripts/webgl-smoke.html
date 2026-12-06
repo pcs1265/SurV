@@ -37,7 +37,10 @@ try {
   }
   const baseline = capture(110001);
   if (layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('baseline quality mismatch');
+  const directVolumeBytes=layer.volumeTargetBytes;
   const checker = capture(110000);
+  const checkerVolumeBytes=layer.volumeTargetBytes;
+  if(checkerVolumeBytes!==directVolumeBytes+Math.ceil(33/2)*25*(directVolumeBytes/(33*25)))throw new Error('checker scratch size');
   if (!layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('checkerboard not selected');
   let peak = 0, error = 0, lit = 0;
   for (let i = 0; i < baseline.length; i++) {
@@ -51,6 +54,7 @@ try {
   if (error > Math.max(8, peak * 0.15)) throw new Error('large checkerboard difference: ' + error);
   capture(1100000);
   if (layer.volumeCheckerboard || layer.volumeSampleCount !== 96) throw new Error('high quality not restored');
+  if(layer.volumeTargetBytes!==directVolumeBytes)throw new Error('inactive checker scratch retained');
   // Compare a small translated exterior camera against an independently
   // integrated frame. Force a fresh history source by switching budgets.
   const translated = { ...frame, position: [0,109340,0] };
@@ -59,6 +63,7 @@ try {
   capture(110001, frame);
   const translatedHistory = capture(110001, translated);
   if (!layer.volumeTranslatedReprojection) throw new Error('small exterior translation not selected');
+  if(layer.volumeTargetBytes!==2*directVolumeBytes)throw new Error('history scratch size');
   let translationError = 0, translationPeak = 0;
   for (let i=0;i<translatedBaseline.length;i++) {
     if (i%4===3) continue;
@@ -72,6 +77,7 @@ try {
   if (layer.volumeTranslatedReprojection) throw new Error('interior history was reused');
   capture(1100000,translated);
   if (layer.volumeTranslatedReprojection || layer.volumeSampleCount!==96) throw new Error('full mode not restored after translation');
+  if(layer.volumeTargetBytes!==directVolumeBytes)throw new Error('inactive history scratch retained');
   const distant = { ...frame, position: [0,220000,0] };
   capture(200,distant);
   if (!layer.volumeSupportUpscale) throw new Error('reduced volume support reconstruction not selected');
@@ -269,7 +275,38 @@ try {
     if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
   }
   renderer.readRenderTargetPixelsAsync = asyncRead;
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, reads, renderer: gl.getParameter(gl.RENDERER) });
+  // Compare the final image across glow cache reuse and a real release /
+  // recreation of both ping-pong buffers, without changing capture or EV.
+  const manual={...settings,exposureMode:'manual',exposureEV:0};
+  hdr.configure(manual,start+200);
+  hdr.begin(33,25,undefined,false);
+  renderer.setClearColor(new Color().setRGB(.2,.08,.01),1);
+  renderer.clear();
+  // A nonuniform bright region exercises both blur directions.
+  renderer.setScissorTest(true);
+  renderer.setScissor(10,8,7,5);
+  renderer.setClearColor(new Color().setRGB(1,.8,.3),1);
+  renderer.clear();
+  renderer.setScissorTest(false);
+  const readDisplay=()=>{
+    const pixels=new Uint8Array(33*25*4);
+    gl.readPixels(0,0,33,25,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    return pixels;
+  };
+  hdr.present(true,start+200,()=>{});
+  const withBloom=readDisplay(),bloomBytes=hdr.bloomTargetBytes,allocated=renderer.info.memory.textures;
+  if(bloomBytes!==2*Math.ceil(33/1.5)*Math.ceil(25/1.5)*(after.buffer==='RGBA16F'?8:4))throw new Error('bloom allocation size');
+  hdr.present(true,start+201,()=>{},[.5,.5],true);
+  const cached=readDisplay();
+  hdr.present(false,start+202,()=>{},[.5,.5],true);
+  if(hdr.bloomTargetBytes!==0||renderer.info.memory.textures!==allocated-2)throw new Error('disabled bloom targets retained');
+  const withoutBloom=readDisplay();
+  if(!withoutBloom.some((v,i)=>v!==withBloom[i]))throw new Error('bloom effect not exercised');
+  hdr.present(true,start+203,()=>{},[.5,.5],true);
+  const restored=readDisplay();
+  if(!restored.every((v,i)=>v===withBloom[i]&&v===cached[i]))throw new Error('bloom cache/recreation image mismatch');
+  if(gl.getError()!==gl.NO_ERROR)throw new Error('shared target WebGL error');
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {

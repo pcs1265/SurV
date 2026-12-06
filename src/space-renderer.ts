@@ -42,6 +42,8 @@ interface RenderPerformance {
   appliedScale: number;
   samples: number;
   atmosphereDetail?: number;
+  bloomTargetBytes: number;
+  galaxyVolumeTargetBytes?: number;
   galaxyVolumeSize?: readonly [number, number];
   galaxyVolumeBudget?: number;
   galaxyVolumeSamples?: number;
@@ -478,6 +480,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           renderScale: settings.renderScale,
           appliedScale: Math.round(density / nativeDensity * 100),
           atmosphereDetail: progress === 0 ? undefined : sceneSystem?.blackHole ? detail : Math.max(.55, detail),
+          bloomTargetBytes: hdr.bloomTargetBytes,
+          galaxyVolumeTargetBytes: progress === 0 ? galaxyLayer.volumeTargetBytes : undefined,
           galaxyVolumeSize: progress === 0 ? galaxyLayer.volumeSize : undefined,
           galaxyVolumeBudget: progress === 0 ? volumeBudget : undefined,
           galaxyVolumeSamples: progress === 0 ? galaxyLayer.volumeSampleCount : undefined,

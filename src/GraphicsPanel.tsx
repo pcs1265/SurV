@@ -125,6 +125,8 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['노출 모드 / 버퍼', exposure ? `${exposure.mode.toUpperCase()} / ${exposure.buffer}` : '—'],
     ['현재 / 목표 노출', `${evLabel(exposure?.appliedEV)} / ${evLabel(exposure?.targetEV)}`],
     ['캡처 / 후처리 노출', `${evLabel(exposure?.captureEV)} / ${evLabel(exposure?.postEV)}`],
+    ['Bloom 작업 버퍼', snapshot ? `${(snapshot.bloomTargetBytes / 1048576).toFixed(2)} MiB` : '—'],
+    ...(snapshot?.galaxyVolumeTargetBytes !== undefined ? [['은하 볼륨 버퍼', `${(snapshot.galaxyVolumeTargetBytes / 1048576).toFixed(2)} MiB`]] : []),
     ['HDR 장면 캐시', snapshot ? snapshot.reusedCapture ? '재사용' : '새 캡처' : '—'],
     ['자동 측광 연산', exposure?.backend === 'gpu-histogram' ? 'GPU 히스토그램' : exposure?.backend === 'cpu-histogram' ? 'CPU 히스토그램' : '—'],
     ['측광 상태', exposure ? ({ failed: '실패', sampling: '측정 중', ready: '정상', waiting: '대기', fixed: '고정' }[exposure.status]) : '—'],
