@@ -586,13 +586,13 @@ export const surfaceShader = /* glsl */ `
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
-    vec3 albedo = sRGBTransferEOTF(texel).rgb;
     vec3 normal = surfaceNormal(point, texel.a);
     #ifdef PLANET_PROXY
       // Derivatives above are evaluated before silhouette discard.
       if (ray.radialSquared >= 1.0) discard;
       writePlanetDepth(point);
     #endif
+    vec3 albedo = sRGBTransferEOTF(texel).rgb;
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
@@ -716,16 +716,16 @@ export const atmosphereShader = /* glsl */ `
     ViewRay ray = viewRay();
     float radial = sqrt(ray.radialSquared);
     float edge = max(fwidth(radial), 0.0001);
+    if (!gasGiant && radial < 1.0 - 0.75 * edge) {
+      // The surface pass already includes this atmosphere. Zero source
+      // radiance/opacity is an identity under the shell blend, which never
+      // writes depth. Discard before proxy depth reconstruction.
+      discard;
+    }
     #ifdef PLANET_PROXY
       if (radial >= atmosphereRadius) discard;
       writePlanetDepth(sphereFront(ray, atmosphereRadius));
     #endif
-    if (!gasGiant && radial < 1.0 - 0.75 * edge) {
-      // The surface pass already includes this atmosphere. Return without
-      // tracing the shell again, and leave the HDR blend destination intact.
-      gl_FragColor = vec4(0.0);
-      return;
-    }
 
     float deckIntersection = opaqueDeckRadius() * opaqueDeckRadius() - ray.radialSquared;
     float back = gasGiant && deckIntersection > 0.0

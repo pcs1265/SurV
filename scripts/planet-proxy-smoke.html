@@ -1,10 +1,12 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Color, Euler, Group, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader, vertexShader } from '/src/planet-shaders.ts';
 import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
 import { createStellarSurfaceMap } from '/src/emissive-star.ts';
 import { createAuroraIntegralTable } from '/src/aurora-integral.ts';
+import { createPlanetOpticalFrame } from '/src/planet-optical-frame.ts';
+import { sameSpaceCamera, snapshotSpaceCamera } from '/src/space-camera-cache.ts';
 const result=document.getElementById('result');
 let renderer,target,quad;
 try{
@@ -198,7 +200,63 @@ try{
     for(let i=0;i<pixels.length;i+=4)auroraMapError=Math.max(auroraMapError,pixels[i],pixels[i+1]);
     if(stellarMapError>1||auroraMapError>1||stellarSignal===0||gl.getError()!==gl.NO_ERROR)throw Error('packed optical map mismatch '+JSON.stringify({stellarMapError,auroraMapError,stellarSignal}));
   }finally{renderer.setRenderTarget(null);compact.releaseGraphics();legacy.releaseGraphics();aurora.releaseGraphics();auroraReference?.dispose();sampleMaterial.dispose();}
-  result.textContent='PASS: '+JSON.stringify({checked,ambiguous,errors,visible,depthBits,productionShaders,deckPixels,deckMaskError,deckDrawCalls,stellarMapError,auroraMapError,stellarSignal});
+  // Exercise the actual shared optical frame helper against the former
+  // full inverse world matrix and fresh physical lighting, including
+  // camera-only motion, body/light movement and changed light parameters.
+  const frame=createPlanetOpticalFrame(), group=new Group();
+  const testCamera=new PerspectiveCamera(48,1,.1,1e12);
+  const optical={solarCount:{value:0},sunDirection:{value:[new Vector3(),new Vector3()]},
+    sunlight:{value:[new Vector3(),new Vector3()]},solarAngularRadius:{value:[0,0]},viewToBody:{value:new Matrix3()}};
+  const lights=[{position:[10,20,30],color:[1,.7,.3],irradiance:100,radius:1},
+    {position:[-50,80,20],color:[.1,.3,1],irradiance:200,radius:2}];
+  let seed=827,rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
+  let transformError=0,lightError=0,opticalCases=0;
+  for(let i=0;i<1200;i++){
+    if(i%10===0){
+      group.position.set(...Array.from({length:3},()=>1e8*(rand()-.5)));
+      group.scale.setScalar(10**(-5+10*rand()));
+      group.quaternion.setFromEuler(new Euler(rand()*6,rand()*6,rand()*6));
+      for(const l of lights){l.position=group.position.toArray().map(v=>v+(rand()-.5)*1e4);l.color=[rand(),rand(),rand()];l.irradiance=10**(8*rand());l.radius=rand()*5;}
+    }
+    if(i%13===0)lights[0].radius+=.5;
+    if(i%17===0)lights[1].irradiance*=1.01;
+    if(i%23===0)frame.reset();
+    testCamera.position.set(...Array.from({length:3},()=>1e8*(rand()-.5)));
+    testCamera.quaternion.setFromEuler(new Euler(rand()*6,rand()*6,rand()*6));
+    testCamera.updateMatrixWorld();group.updateMatrixWorld(true);
+    frame.update(group,testCamera,new Matrix3().setFromMatrix4(testCamera.matrixWorld),lights,optical);
+    const old=new Matrix3().setFromMatrix4(group.matrixWorld.clone().invert().multiply(testCamera.matrixWorld)).multiplyScalar(group.scale.x);
+    for(let j=0;j<9;j++)transformError=Math.max(transformError,Math.abs(old.elements[j]-optical.viewToBody.value.elements[j]));
+    for(let j=0;j<2;j++){
+      const l=lights[j],d=new Vector3(...l.position).sub(group.position),distance=Math.max(d.length(),.0001);
+      const expected=new Vector3(...l.color).multiplyScalar(l.irradiance/(distance*distance));
+      lightError=Math.max(lightError,expected.distanceTo(optical.sunlight.value[j])/Math.max(1,expected.length()),
+        d.transformDirection(testCamera.matrixWorldInverse).distanceTo(optical.sunDirection.value[j]),
+        Math.abs(Math.max(.0001,Math.asin(Math.min(1,l.radius/distance)))-optical.solarAngularRadius.value[j]));
+    }
+    opticalCases++;
+  }
+  if(transformError>1e-12||lightError>1e-12)throw Error('optical cache mismatch '+JSON.stringify({transformError,lightError}));
+  // Snapshot mutation, default values, and every projection field.
+  const pose={projection:'perspective',position:[1,2,3],target:[0,0,0],near:.01,far:100,verticalFov:48};
+  const saved=snapshotSpaceCamera(pose);
+  if(!sameSpaceCamera(pose,saved))throw Error('identical camera mismatch');
+  for(const next of [{...pose,near:.02},{...pose,far:101},{...pose,verticalFov:49},{...pose,center:[.6,.5]},
+    {...pose,up:[1,0,0]},{...pose,target:[0,0,1]},{...pose,position:[1,2,4]}]){
+    if(sameSpaceCamera(saved,next))throw Error('changed camera not detected');
+  }
+  pose.position[0]=9;
+  if(sameSpaceCamera(saved,pose)||saved.position[0]!==1)throw Error('camera snapshot aliases input');
+  const ortho={projection:'orthographic',position:[1,2,3],target:[0,0,0],near:.01,far:100,bounds:{left:-1,right:1,top:1,bottom:-1}};
+  const orthoSaved=snapshotSpaceCamera(ortho);
+  if(!sameSpaceCamera(ortho,orthoSaved)||sameSpaceCamera(saved,orthoSaved))throw Error('orthographic snapshot');
+  for(const field of ['left','right','top','bottom']){
+    const next={...ortho,bounds:{...ortho.bounds,[field]:ortho.bounds[field]+.1}};
+    if(sameSpaceCamera(orthoSaved,next))throw Error('orthographic change missed');
+  }
+  ortho.bounds.left=-2;
+  if(sameSpaceCamera(ortho,orthoSaved))throw Error('orthographic snapshot aliases input');
+  result.textContent='PASS: '+JSON.stringify({opticalCases,transformError,lightError,checked,ambiguous,errors,visible,depthBits,productionShaders,deckPixels,deckMaskError,deckDrawCalls,stellarMapError,auroraMapError,stellarSignal});
 }catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
 finally{renderer?.setRenderTarget(null);quad?.dispose();target?.dispose();renderer?.dispose();}
 </script></body></html>
