@@ -2,6 +2,10 @@
 export const galacticMedium = /* glsl */ `
   uniform highp sampler3D formationRegions;
   uniform highp sampler3D broadNoise;
+  uniform highp sampler3D bulgeDensityField;
+  uniform vec3 bulgeInverseExtent;
+  uniform vec3 bulgeUvScale;
+  uniform vec3 bulgeUvOffset;
   uniform vec3 broadNoiseMin;
   uniform vec3 broadNoiseInverseSize;
   uniform vec3 formationSpan;
@@ -208,12 +212,11 @@ export const galacticMedium = /* glsl */ `
       float thick = verticalDensity(normalizedAltitude, normalizedHalfSpan, 1.0 / 2900.0);
       result.oldDisk = radial.r * arms.a
         * (5.4 * thin + 0.48 * thick) * inverseFlare;
-      // Triaxial bar connects the inner ends of the existing main arms.
-      vec3 bar = vec3(barPlane / vec2(11800.0, 2700.0), point.y / 1600.0);
-      vec3 barSquared = bar * bar;
-      float boxy = sqrt(sqrt(dot(barSquared, barSquared)));
-      vec3 nucleus = vec3(point.xz / 1900.0, point.y / 1150.0);
-      result.bulge = 7.2 * exp(-1.7 * boxy) + 15.0 * exp(-1.35 * length(nucleus));
+      // Logarithmic positive-octant 3D field for the same triaxial bar
+      // and compact nucleus. Keep the analytic thin-disk cell averages.
+      vec3 bulgeUv = sqrt(abs(vec3(barPlane, point.y)) * bulgeInverseExtent)
+        * bulgeUvScale + bulgeUvOffset;
+      result.bulge = exp2(textureLod(bulgeDensityField, bulgeUv, 0.0).r);
     }
 
     if (noDustOrYoung) return result;
