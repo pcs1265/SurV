@@ -15,7 +15,27 @@ for(const h of head.cases){
   if(!b||h.repetitions!==b.repetitions||JSON.stringify(h.details)!==JSON.stringify(b.details))throw Error('Workload mismatch: '+h.name);
   cases.delete(h.name);
   if(h.name.startsWith('control-'))continue;
-  results.push({name:h.name,...compareTiming(b,h,key),baseCalls:b.samples.map(s=>s.calls),headCalls:h.samples.map(s=>s.calls)});
+  const timing=compareTiming(b,h,key);
+  let image;
+  if(h.name.startsWith('planet-')){
+    const a=Buffer.from(b.pixels??'','base64'),c=Buffer.from(h.pixels??'','base64');
+    if(a.length!==base.width*base.height*4||c.length!==a.length)throw Error('Missing fixed planet capture '+h.name);
+    let sum=0,max=0,changed=0,alpha=0;
+    for(let i=0;i<a.length;i+=4){
+      let largest=0;
+      for(let j=0;j<3;j++){
+        const delta=Math.abs(a[i+j]-c[i+j]);
+        sum+=delta;max=Math.max(max,delta);largest=Math.max(largest,delta);
+      }
+      if(largest>8)changed++;
+      alpha=Math.max(alpha,Math.abs(a[i+3]-c[i+3]));
+    }
+    image={mae:sum/(a.length*.75),max,changedFraction:changed/(a.length/4),alphaMax:alpha};
+    // At this low resolution and fixed lighting, a larger discrepancy
+    // warrants investigation rather than automatic baseline acceptance.
+    image.passed=image.mae<=.5&&image.changedFraction<=.01&&alpha<=1;
+  }
+  results.push({name:h.name,...timing,passed:timing.passed&&(image?.passed??true),image,baseCalls:b.samples.map(s=>s.calls),headCalls:h.samples.map(s=>s.calls)});
 }
 if(cases.size||!results.length)throw Error('Missing workloads');
 const report={metric:key,renderer:head.renderer,histogramUnsupported:!!head.histogramUnsupported,results};
@@ -26,6 +46,12 @@ console.log('Positive control: passed on both builds. Nine samples per workload.
 console.log('| Workload | Base median ms | Candidate median ms | Change | Base P95 | Candidate P95 | Result |');
 console.log('|---|---:|---:|---:|---:|---:|---|');
 for(const r of results)console.log('| '+[r.name,r.base.median.toFixed(3),r.head.median.toFixed(3),((r.ratio-1)*100).toFixed(1)+'%',r.base.p95.toFixed(3),r.head.p95.toFixed(3),r.passed?'PASS':'FAIL'].join(' | ')+' |');
+console.log('\n| Fixed planet image | RGB MAE | Max RGB | Pixels Δ > 8 | Alpha max | Result |');
+console.log('|---|---:|---:|---:|---:|---|');
+for(const r of results.filter(r=>r.image)){
+  const i=r.image;
+  console.log('| '+[r.name,i.mae.toFixed(5),i.max,(100*i.changedFraction).toFixed(3)+'%',i.alphaMax,i.passed?'PASS':'FAIL'].join(' | ')+' |');
+}
 if(head.histogramUnsupported)console.log('GPU histogram unsupported on this runner; not measured.');
 console.log('Gate: candidate Q25 > base Q75 + max(35%, '+(key==='gpuMs'?'0.15':'0.35')+' ms). Timings on SwiftShader are not physical GPU speed guarantees.');
 if(results.some(r=>!r.passed))process.exitCode=1;

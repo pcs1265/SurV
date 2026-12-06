@@ -17,7 +17,7 @@ import {blackHole,createBlackHoleScene} from '/src/black-hole.ts';
 import {defaultGraphicsSettings} from '/src/graphics-settings.ts';
 
 const result=document.querySelector('#result');
-const report={version:1,width:96,height:72,cases:[],status:'pending'};
+const report={version:2,width:96,height:72,cases:[],status:'pending'};
 window.benchmarkReport=report;
 const w=report.width,h=report.height;
 let renderer,galaxy,system,hdr,output,gpu,controlGeometry,controlMaterial,source;
@@ -158,6 +158,14 @@ try{
     for(const detail of [1,.4]){
       await measure('planet-'+planet.id+'-'+detail,4,()=>system.draw(view,0,[0,0,0],clear,detail,true,false),
         {quality:detail,cloudDetail:true,appearance:planet.id,weatherReady:hasLayers});
+      // Compare the actual fixed-camera linear capture after all weather
+      // resources are ready; do not rely only on asynchronous E2E images.
+      system.draw(view,0,[0,0,0],clear,detail,true,false);
+      const pixels=new Uint8Array(w*h*4);
+      renderer.readRenderTargetPixels(output,0,0,w,h,pixels);
+      let binary='';
+      for(let i=0;i<pixels.length;i++)binary+=String.fromCharCode(pixels[i]);
+      report.cases.at(-1).pixels=btoa(binary);
     }
   }
   const stellarLight=createStellarLight(star,[0,0,0]);

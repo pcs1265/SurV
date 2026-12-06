@@ -213,7 +213,7 @@ export const atmosphereColumnLookup = /* glsl */ `
     vec4 optical = textureLod(viewColumnMap, uv, 0.0);
     vec4 extra = textureLod(viewColumnMap, uv + vec2(0.0, viewColumnPlane / viewColumnSize.y), 0.0);
     optical.x += extra.x;
-    optical.w = (optical.w + extra.y) * ${1 / deckStorageScale}.0;
+    optical.w = gasGiant ? (optical.w + extra.y) * ${1 / deckStorageScale}.0 : 0.0;
     return AtmosphereColumn(optical, extra.z + extra.w);
   }
 `;

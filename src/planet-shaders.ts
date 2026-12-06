@@ -302,6 +302,8 @@ const optics = /* glsl */ `
     vec3 bodyClosest;
     vec3 bodySlope;
     vec4 columnRay;
+    bool hasMolecularScattering;
+    bool hasAerosolScattering;
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       vec3 magneticClosest;
       vec3 magneticSlope;
@@ -319,6 +321,8 @@ const optics = /* glsl */ `
     phase.bodyClosest = viewToBody * ray.closestPoint;
     phase.bodySlope = viewToBody * ray.towardCamera;
     phase.columnRay = viewColumnRay(ray.radialSquared);
+    phase.hasMolecularScattering = any(greaterThan(molecularCoefficient, vec3(0.0)));
+    phase.hasAerosolScattering = any(greaterThan(aerosolScattering, vec3(0.0)));
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       phase.magneticClosest = viewToMagnetic * ray.closestPoint;
       phase.magneticSlope = viewToMagnetic * ray.towardCamera;
@@ -420,7 +424,10 @@ const optics = /* glsl */ `
       previous = next;
       vec3 segment = integrated.rgb * scaleHeights;
       vec3 gasExtinction = extinction(segment);
-      float deckDepth = integrated.a;
+      // The radial table contains no deck column for solid worlds.
+      // Make that physical zero visible to the shader compiler so all
+      // deck illumination and terrain sampling disappear from these programs.
+      float deckDepth = gasGiant ? integrated.a : 0.0;
       float cloudDepth = 0.0;
       vec3 cloudLight[MAX_SOLAR_LIGHTS];
       for (int source = 0; source < MAX_SOLAR_LIGHTS; source++) cloudLight[source] = vec3(0.0);
@@ -489,8 +496,8 @@ const optics = /* glsl */ `
       // independent sources, and all absorption is retained.
       bool needsDeckLight = deckDepth > 0.0002;
       bool needsCloudLight = cloudDepth > 0.0001;
-      bool needsGasLight = (segment.x > 0.0 && any(greaterThan(molecularCoefficient, vec3(0.0))))
-        || (segment.y > 0.0 && any(greaterThan(aerosolScattering, vec3(0.0))));
+      bool needsGasLight = (segment.x > 0.0 && phase.hasMolecularScattering)
+        || (segment.y > 0.0 && phase.hasAerosolScattering);
       float solarRow = 0.0;
       bool solarRowReady = false;
       for (int source = 0; source < solarCount; source++) {
@@ -527,17 +534,6 @@ const optics = /* glsl */ `
   }
 
 
-  void traceAtmosphereSegment(ViewRay ray, ScatteringPhase phase, float front, float back, float sampleLength,
-    float raySampleScale, inout AtmosphereColumn previous, inout AtmosphereSample result) {
-    // The radial column is symmetric about its tangent. Every atmosphere
-    // traverses the same two monotone halves, including grazing solid worlds.
-    if (front > 0.0 && back < 0.0) {
-      traceMedium(ray, phase, front, 0.0, sampleLength, raySampleScale, previous, result);
-      front = 0.0;
-    }
-    traceMedium(ray, phase, front, back, sampleLength, raySampleScale, previous, result);
-  }
-
   AtmosphereSample traceAtmosphere(ViewRay ray, float back) {
     float front = sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
     float sampleLength = front - back;
@@ -556,21 +552,41 @@ const optics = /* glsl */ `
     float limbEnd = gasGiant ? 0.82 : 0.97;
     float raySampleScale = mix(gasGiant ? 0.56 : 0.42, 0.88, smoothstep(limbStart, limbEnd, ray.radialSquared));
 
-    #if ATMOSPHERE_BOUNDARIES > 0
-      // Visit the near side from outside in, then the far side from inside out.
-      for (int event = 0; event < ATMOSPHERE_BOUNDARIES * 2; event++) {
-        bool nearSide = event < ATMOSPHERE_BOUNDARIES;
-        float radius = layerBoundaries[nearSide ? event : ATMOSPHERE_BOUNDARIES * 2 - 1 - event];
-        float squaredDepth = radius * radius - ray.radialSquared;
-        if (squaredDepth <= 0.0) continue;
-        float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
-        if (depth < back) break;
-        traceAtmosphereSegment(ray, phase, cursor, depth, sampleLength, raySampleScale, previous, result);
-        cursor = depth;
-        if (!any(greaterThan(result.transmission, vec3(0.0)))) return result;
+    // Stream the same ordered shell events and tangent split through ONE
+    // static integration call site. Shader compilers otherwise inline
+    // traceMedium into both tangent branches, each boundary and the tail.
+    // Keep the pending endpoint when a shell spans the tangent.
+    int event = 0;
+    float endpoint = back;
+    bool pendingEndpoint = false;
+    for (int interval = 0; interval < ATMOSPHERE_BOUNDARIES * 2 + 2; interval++) {
+      if (!pendingEndpoint) {
+        endpoint = back;
+        #if ATMOSPHERE_BOUNDARIES > 0
+          while (event < ATMOSPHERE_BOUNDARIES * 2) {
+            int current = event++;
+            bool nearSide = current < ATMOSPHERE_BOUNDARIES;
+            float radius = layerBoundaries[nearSide ? current : ATMOSPHERE_BOUNDARIES * 2 - 1 - current];
+            float squaredDepth = radius * radius - ray.radialSquared;
+            if (squaredDepth <= 0.0) continue;
+            float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
+            if (depth < back) {
+              event = ATMOSPHERE_BOUNDARIES * 2;
+              break;
+            }
+            endpoint = depth;
+            break;
+          }
+        #endif
       }
-    #endif
-    traceAtmosphereSegment(ray, phase, cursor, back, sampleLength, raySampleScale, previous, result);
+      bool splitTangent = cursor > 0.0 && endpoint < 0.0;
+      float next = splitTangent ? 0.0 : endpoint;
+      traceMedium(ray, phase, cursor, next, sampleLength, raySampleScale, previous, result);
+      cursor = next;
+      if (!any(greaterThan(result.transmission, vec3(0.0)))) return result;
+      pendingEndpoint = splitTangent;
+      if (!pendingEndpoint && endpoint == back) break;
+    }
     return result;
   }
 
