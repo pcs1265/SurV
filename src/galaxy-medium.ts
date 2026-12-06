@@ -382,10 +382,16 @@ export const galacticMedium = /* glsl */ `
     return ivec2(first, last);
   }
 
-  float dustColumnToStar(vec3 observer, vec3 ray, float distance) {
+  // Integrating beyond a consumer's representable column is unnecessary:
+  // each cell has nonnegative extinction. Keep one shared integration model.
+  const float referenceColumnRange = 3.0;
+  const float observerColumnRange = 16.0;
+
+  float dustColumnToStar(vec3 observer, vec3 ray, float distance, float columnLimit) {
     const int steps = 32;
     vec2 span = galaxyInterval(observer, ray, distance);
     float dust = 0.0;
+    float limit = columnLimit / inverseReferenceLength;
     if (span.y > span.x && !missesRadialSupport(observer, ray, span, 69000.0)
       && !missesDustHeight(observer, ray, span)) {
       GalaxyRaySampling sampling = galaxyRaySampling(observer, ray, span);
@@ -407,19 +413,18 @@ export const galacticMedium = /* glsl */ `
         if (segment <= 0.0) continue;
         vec3 point = observer + ray * midpoint;
         dust += galaxyDensity(point, halfSlope * segment, rayFilter, 0.0, true).dust * segment;
+        if (dust >= limit) return columnLimit;
       }
     }
     return dust * inverseReferenceLength;
   }
 
   vec3 attenuationToStar(vec3 observer, vec3 ray, float distance) {
-    return exp(-dustExtinction * dustColumnToStar(observer, ray, distance));
+    return exp(-dustExtinction * dustColumnToStar(observer, ray, distance, 1.0e20));
   }
 
   // The reference correction clamps every channel to 0.04. A normalized
   // column of 3 already exceeds that extinction in the least absorbed band.
-  const float referenceColumnRange = 3.0;
-
   vec2 encodeReferenceColumn(float column) {
     float code = floor(clamp(column / referenceColumnRange, 0.0, 1.0) * 65535.0 + 0.5);
     return vec2(floor(code / 256.0), mod(code, 256.0)) / 255.0;
@@ -428,6 +433,25 @@ export const galacticMedium = /* glsl */ `
   vec3 decodeReferenceTransmission(vec2 encoded) {
     float column = dot(encoded, vec2(65280.0, 255.0)) * (referenceColumnRange / 65535.0);
     return exp(-dustExtinction * column);
+  }
+
+  // A single optical column determines all three extinction channels.
+  // Store 24 bits in a core RGBA8 target instead of three float channels.
+  // At the saturation limit the largest transmission is below 8.5e-11.
+  vec3 encodeObserverColumn(float column) {
+    float code = min(16777215.0, floor(clamp(column / observerColumnRange, 0.0, 1.0)
+      * 16777215.0 + 0.5));
+    float hi = floor(code / 65536.0);
+    float remainder = code - hi * 65536.0;
+    float mid = floor(remainder / 256.0);
+    return vec3(hi, mid, remainder - mid * 256.0) / 255.0;
+  }
+
+  vec3 decodeObserverTransmission(vec3 encoded) {
+    vec3 bytes = floor(encoded * 255.0 + 0.5);
+    float code = dot(bytes, vec3(65536.0, 256.0, 1.0));
+    if (code >= 16777215.0) return vec3(0.0);
+    return exp(-dustExtinction * (code * (observerColumnRange / 16777215.0)));
   }
 
   vec3 galaxyRadiance(vec3 observer, vec3 ray, float pixelAngle, int sampleCount) {
