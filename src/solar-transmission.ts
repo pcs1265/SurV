@@ -1,4 +1,4 @@
-import { HalfFloatType, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { BufferGeometry, Float32BufferAttribute, HalfFloatType, Mesh, OrthographicCamera, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 
 const width = 256, height = 128;
 
@@ -92,7 +92,8 @@ export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
   };
   const camera = new OrthographicCamera();
   const scene = new Scene();
-  const geometry = new PlaneGeometry(2, 2);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0], 3));
   const material = new ShaderMaterial({
     uniforms, depthTest: false, depthWrite: false, toneMapped: false,
     vertexShader: /* glsl */ `
@@ -112,23 +113,61 @@ export function createSolarTransmissionBaker(renderer: WebGLRenderer) {
   const quad = new Mesh(geometry, material);
   quad.frustumCulled = false;
   scene.add(quad);
+  type Optics = typeof uniforms;
+  const entries = new Map<string, { target: WebGLRenderTarget; users: number }>();
+  function key(optics: Optics) {
+    // Only the inputs of the static solar transport equation participate.
+    // Illumination direction, spin, weather and surface maps do not.
+    return JSON.stringify([optics.atmosphereRadius.value, optics.gasGiant.value,
+      optics.scaleHeights.value.toArray(), optics.molecularCoefficient.value.toArray(),
+      optics.aerosolExtinction.value.toArray(), optics.absorptionCoefficient.value.toArray()]);
+  }
+  function bake(target: WebGLRenderTarget, optics: Optics) {
+    for (const property of Object.keys(uniforms) as (keyof Optics)[]) {
+      Object.assign(uniforms[property], optics[property]);
+    }
+    const previous = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    try {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
+  }
   return {
+    key,
+    acquire(optics: Optics) {
+      const id = key(optics);
+      let entry = entries.get(id);
+      if (!entry) {
+        const target = createSolarTransmissionTarget(renderer);
+        try { bake(target, optics); }
+        catch (error) { target.dispose(); throw error; }
+        entry = { target, users: 0 };
+        entries.set(id, entry);
+      }
+      const acquired = entry;
+      acquired.users++;
+      let released = false;
+      return {
+        texture: acquired.target.texture,
+        release() {
+          if (released) return;
+          released = true;
+          if (entries.get(id) !== acquired) return;
+          if (--acquired.users === 0) {
+            acquired.target.dispose();
+            entries.delete(id);
+          }
+        },
+      };
+    },
     prepareShaders() {
       return renderer.compileAsync(scene, camera);
     },
-    bake(target: WebGLRenderTarget, optics: typeof uniforms) {
-      for (const property of Object.keys(uniforms) as (keyof typeof uniforms)[]) {
-        Object.assign(uniforms[property], optics[property]);
-      }
-      const previous = renderer.getRenderTarget();
-      renderer.setRenderTarget(target);
-      try {
-        renderer.render(scene, camera);
-      } finally {
-        renderer.setRenderTarget(previous);
-      }
-    },
     dispose() {
+      for (const entry of entries.values()) entry.target.dispose();
+      entries.clear();
       geometry.dispose();
       material.dispose();
     },
