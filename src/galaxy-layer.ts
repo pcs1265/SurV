@@ -7,6 +7,7 @@ import {
 import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
+import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent } from './galaxy-density-lut';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
 import { backgroundStars, dust } from './galaxy-visuals';
 import type { Vec3 } from './space-scene';
@@ -45,7 +46,23 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   armTexture.minFilter = LinearMipmapLinearFilter;
   armTexture.magFilter = LinearFilter;
   armTexture.needsUpdate = true;
+  // Half-float sampled textures are core WebGL2; they do not require
+  // floating-point render-target extensions. No mip filtering on these
+  // analytic factors, because the ray filter is applied separately.
+  const radialTexture = new DataTexture(Uint16Array.from(radialDensityLut(), DataUtils.toHalfFloat),
+    radialLutSize, 1, RGBAFormat, HalfFloatType);
+  const laneTexture = new DataTexture(Uint16Array.from(barLaneLut(), DataUtils.toHalfFloat),
+    barLutWidth, barLutHeight, RedFormat, HalfFloatType);
+  for (const texture of [radialTexture, laneTexture]) {
+    texture.minFilter = texture.magFilter = LinearFilter;
+    texture.needsUpdate = true;
+  }
   const medium = {
+    radialDensity: { value: radialTexture },
+    radialLutUv: { value: new Vector2((radialLutSize - 1) / (radialLutSize * radialLutRadius), .5 / radialLutSize) },
+    barLaneDensity: { value: laneTexture },
+    barLaneExtent: { value: new Vector2(...barLutExtent) },
+    barLaneUvScale: { value: new Vector2((barLutWidth - 1) / (2 * barLutWidth), (barLutHeight - 1) / (2 * barLutHeight)) },
     formationRegions: { value: formationTexture },
     formationSpan: { value: new Vector3(...grid.span) },
     spiralArms: { value: armTexture },
@@ -557,6 +574,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       referenceMaterial.dispose();
       formationTexture.dispose();
       armTexture.dispose();
+      radialTexture.dispose();
+      laneTexture.dispose();
       volumeTarget.dispose();
       skyMaterial.dispose();
       pointsGeometry.dispose();
