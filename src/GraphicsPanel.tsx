@@ -32,6 +32,15 @@ export function GraphicsPanel({ settings, onChange }: {
         </select>
       </label>
       <label className="graphics-option">
+        <span>은하 볼륨 품질<small>별과 UI는 원래 해상도 유지</small></span>
+        <select value={settings.galaxyVolume}
+          onChange={event => onChange({ ...settings, galaxyVolume: event.currentTarget.value as GraphicsSettings['galaxyVolume'] })}>
+          <option value="auto">자동 · 이동 중 간소화, 정지 시 복원</option>
+          <option value="fast">성능 우선</option>
+          <option value="full">기존 고품질</option>
+        </select>
+      </label>
+      <label className="graphics-option">
         <span>안티앨리어싱<small>지원되는 장면의 가장자리 보정</small></span>
         <select value={settings.antialias}
           onChange={event => onChange({ ...settings, antialias: event.currentTarget.value as GraphicsSettings['antialias'] })}>
