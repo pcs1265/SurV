@@ -6,7 +6,7 @@ import {
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
-import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader } from './planet-shaders';
+import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture, textureWidth } from './terrain';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
@@ -144,7 +144,7 @@ function createPlanetMesh(
     auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
   };
   const surfaceMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0, ...atmosphereMediaDefines([]) },
     uniforms: optics,
     vertexShader,
     fragmentShader: surfaceShader,
@@ -155,7 +155,7 @@ function createPlanetMesh(
     fragmentShader: gasDeckShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0 },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0, ...atmosphereMediaDefines([]) },
     uniforms: optics,
     vertexShader,
     fragmentShader: atmosphereShader,
@@ -346,14 +346,17 @@ function createPlanetMesh(
       }
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
+      const mediaDefines = atmosphereMediaDefines(layers);
       for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere]) {
         const { defines } = material;
         if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
-          && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine) continue;
+          && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine
+          && Object.entries(mediaDefines).every(([key, value]) => defines[key] === value)) continue;
         defines.ATMOSPHERE_LAYERS = layers.length;
         defines.ATMOSPHERE_BOUNDARIES = boundaries.length;
         defines.PLANET_GAS_GIANT = gasGiantDefine;
         defines.USE_SOLAR_TRANSMISSION_TABLE = solarTableDefine;
+        Object.assign(defines, mediaDefines);
         material.needsUpdate = true;
       }
       atmosphere.visible = optics.atmosphereRadius.value > 1;
@@ -746,7 +749,8 @@ export function createSystemLayer(
           const [radius] = JSON.parse(appearanceColumnKey(appearance)) as [number];
           const giant = Number(appearance.terrain === 'gas');
           const defines = { ATMOSPHERE_LAYERS: layers, ATMOSPHERE_BOUNDARIES: atmosphereBoundaries(appearance.atmosphere).length,
-            PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1) };
+            PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1),
+            ...atmosphereMediaDefines(appearance.atmosphere?.layers ?? []) };
           const key = JSON.stringify(defines);
           if (variants.has(key)) continue;
           variants.add(key);

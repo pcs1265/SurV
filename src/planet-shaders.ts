@@ -7,6 +7,19 @@ import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { referenceSkyIrradiance } from './radiance-policy';
 import { auroraMorphologies } from './aurora-profile';
+import type { AtmosphereLayer } from './space-scene';
+
+// Classify physical media, not named planets or device tiers. The same
+// definitions are used by live materials and catalogue warm-up.
+export function atmosphereMediaDefines(layers: readonly AtmosphereLayer[]) {
+  const auroras = layers.filter(layer => layer.kind === 'aurora');
+  const hydrogen = auroras.filter(layer => layer.spectrum === 'hydrogen').length;
+  return {
+    ATMOSPHERE_CLOUDS: Number(layers.some(layer => layer.kind === 'cloud')),
+    ATMOSPHERE_AURORAS: Number(auroras.length > 0),
+    ATMOSPHERE_HYDROGEN: hydrogen === 0 ? 0 : hydrogen === auroras.length ? 1 : 2,
+  };
+}
 
 export const vertexShader = /* glsl */ `
   varying vec3 viewPoint;
@@ -110,6 +123,17 @@ export const planetViewRay = /* glsl */ `
 `;
 
 const optics = /* glsl */ `
+  // Standalone shader consumers without explicit media definitions keep
+  // the general path; production supplies the exact media classification.
+  #ifndef ATMOSPHERE_CLOUDS
+    #define ATMOSPHERE_CLOUDS 1
+  #endif
+  #ifndef ATMOSPHERE_AURORAS
+    #define ATMOSPHERE_AURORAS 1
+  #endif
+  #ifndef ATMOSPHERE_HYDROGEN
+    #define ATMOSPHERE_HYDROGEN 2
+  #endif
   ${solarOptics}
   ${planetViewRay}
   const int MAX_SOLAR_LIGHTS = 2;
@@ -148,6 +172,13 @@ const optics = /* glsl */ `
     uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
+    bool isHydrogenAurora(int layer) {
+      #if ATMOSPHERE_HYDROGEN == 2
+        return hydrogenAuroras[layer];
+      #else
+        return ATMOSPHERE_HYDROGEN == 1;
+      #endif
+    }
   #endif
   #if ATMOSPHERE_BOUNDARIES > 0
     uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
@@ -203,6 +234,7 @@ const optics = /* glsl */ `
 
   #if ATMOSPHERE_LAYERS > 0
 
+    #if ATMOSPHERE_CLOUDS == 1
     ${cloudNoiseLookup}
 
     vec3 rotatedCloudParcel(vec3 direction) {
@@ -232,8 +264,12 @@ const optics = /* glsl */ `
       return weather;
     }
 
+    #endif
+    #if ATMOSPHERE_AURORAS == 1
     ${auroraShader}
+    #endif
 
+    #if ATMOSPHERE_CLOUDS == 1
     float cloudColumn(vec3 ground, int source) {
       if (!weatherReady) return 0.0;
       float column = 0.0;
@@ -255,6 +291,7 @@ const optics = /* glsl */ `
       }
       return column;
     }
+    #endif
   #endif
 
   struct ScatteringPhase {
@@ -265,7 +302,7 @@ const optics = /* glsl */ `
     vec3 bodyClosest;
     vec3 bodySlope;
     vec4 columnRay;
-    #if ATMOSPHERE_LAYERS > 0
+    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       vec3 magneticClosest;
       vec3 magneticSlope;
     #endif
@@ -282,7 +319,7 @@ const optics = /* glsl */ `
     phase.bodyClosest = viewToBody * ray.closestPoint;
     phase.bodySlope = viewToBody * ray.towardCamera;
     phase.columnRay = viewColumnRay(ray.radialSquared);
-    #if ATMOSPHERE_LAYERS > 0
+    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       phase.magneticClosest = viewToMagnetic * ray.closestPoint;
       phase.magneticSlope = viewToMagnetic * ray.towardCamera;
     #endif
@@ -309,28 +346,43 @@ const optics = /* glsl */ `
       bool inLayer = false;
       bool activeCloud = false;
       bool activeAurora = false;
-      vec3 magneticClosest = phase.magneticClosest;
-      vec3 magneticSlope = phase.magneticSlope;
+      #if ATMOSPHERE_AURORAS == 1
+        vec3 magneticClosest = phase.magneticClosest;
+        vec3 magneticSlope = phase.magneticSlope;
+      #endif
       bool activeLayers[ATMOSPHERE_LAYERS];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
       if (weatherReady) {
         float midpoint = 0.5 * (front + back);
         float midRadius = sqrt(max(0.0, ray.radialSquared + midpoint * midpoint));
-        vec2 magneticBack = (magneticClosest + back * magneticSlope).xz;
-        vec2 magneticSpan = magneticSlope.xz * (front - back);
-        float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
-        float minimumFootprint = auroraMinimumFootprint(magneticBack, magneticSpan, maxRadius);
+        #if ATMOSPHERE_AURORAS == 1
+          vec2 magneticBack = (magneticClosest + back * magneticSlope).xz;
+          vec2 magneticSpan = magneticSlope.xz * (front - back);
+          float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
+          float minimumFootprint = auroraMinimumFootprint(magneticBack, magneticSpan, maxRadius);
+        #endif
         for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
           vec4 parameters = layerParameters[layer];
           if (midRadius <= parameters.x || midRadius >= parameters.x + parameters.w) continue;
-          bool cloud = parameters.y < 0.0;
+          #if ATMOSPHERE_CLOUDS == 0
+            const bool cloud = false;
+          #elif ATMOSPHERE_AURORAS == 0
+            const bool cloud = true;
+          #else
+            bool cloud = parameters.y < 0.0;
+          #endif
           if (cloud && parameters.z <= 0.0) continue;
-          if (cloud || mayCrossAurora(minimumFootprint, parameters, hydrogenAuroras[layer])) {
+          #if ATMOSPHERE_AURORAS == 1
+          if (cloud || mayCrossAurora(minimumFootprint, parameters, isHydrogenAurora(layer))) {
+          #else
+          {
+          #endif
             activeLayers[layer] = true;
             inLayer = true;
             activeCloud = activeCloud || cloud;
             activeAurora = activeAurora || !cloud;
             float samples = 5.0;
+            #if ATMOSPHERE_AURORAS == 1
             if (!cloud) {
               // Integrated Gaussian bands do not need a midpoint sample
               // at every narrow emission peak. Retain longitude resolution
@@ -338,6 +390,7 @@ const optics = /* glsl */ `
               samples = max(clamp(ceil(6.0 * (front - back) / parameters.w), 6.0, 24.0),
                 auroraLongitudeSamples(magneticBack + magneticSpan, magneticBack));
             }
+            #endif
             viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.25), viewSteps);
           }
         }
@@ -349,7 +402,7 @@ const optics = /* glsl */ `
     // vectors for all volume samples rather than multiplying a matrix per step.
     vec3 bodyClosest = phase.bodyClosest;
     vec3 bodySlope = phase.bodySlope;
-    #if ATMOSPHERE_LAYERS > 0
+    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       vec3 magneticStep = magneticSlope * stepSize;
     #endif
 
@@ -376,23 +429,30 @@ const optics = /* glsl */ `
       float inverseRadius = 1.0 / max(1e-8, radius);
       #if ATMOSPHERE_LAYERS > 0
         if (inLayer) {
-          vec3 direction = activeCloud ? normalize(bodyClosest + z * bodySlope) : vec3(0.0);
-          vec2 cloudBaseUv = activeCloud ? terrainUv(direction) : vec2(0.0);
-          vec3 cloudParcel = activeCloud && cloudDetail ? rotatedCloudParcel(direction) : direction;
-          vec3 magneticDirection = activeAurora ? normalize(magneticClosest + z * magneticSlope) : vec3(0.0);
+          #if ATMOSPHERE_CLOUDS == 1
+            vec3 direction = activeCloud ? normalize(bodyClosest + z * bodySlope) : vec3(0.0);
+            vec2 cloudBaseUv = activeCloud ? terrainUv(direction) : vec2(0.0);
+            vec3 cloudParcel = activeCloud && cloudDetail ? rotatedCloudParcel(direction) : direction;
+          #endif
           vec2 normalSun = solarAlong * inverseRadius;
-          float elevation = solarCount > 0 ? max(-1.0, normalSun.x) : -1.0;
-          if (solarCount > 1) elevation = max(elevation, normalSun.y);
+          #if ATMOSPHERE_AURORAS == 1
+            vec3 magneticDirection = activeAurora ? normalize(magneticClosest + z * magneticSlope) : vec3(0.0);
+            float elevation = solarCount > 0 ? max(-1.0, normalSun.x) : -1.0;
+            if (solarCount > 1) elevation = max(elevation, normalSun.y);
+          #endif
           for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
             if (!activeLayers[layer]) continue;
             vec4 parameters = layerParameters[layer];
             if (radius <= parameters.x || radius >= parameters.x + parameters.w) continue;
+            #if ATMOSPHERE_AURORAS == 1
             if (parameters.y >= 0.0) {
               float night = 1.0 - smoothstep(-.25, .3, elevation);
-              float visibility = hydrogenAuroras[layer] ? 1.0 : mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)}, 1.0, night);
+              float visibility = isHydrogenAurora(layer) ? 1.0 : mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)}, 1.0, night);
               auroraLight += auroraEmission(magneticDirection, radius, magneticStep, layer) * (stepSize * visibility);
               continue;
             }
+            #endif
+            #if ATMOSPHERE_CLOUDS == 1
             float height = (radius - parameters.x) / parameters.w;
             vec2 weather = cloudWeather(cloudBaseUv, cloudParcel, layer, height);
             if (weather.r <= 0.0) continue;
@@ -408,6 +468,7 @@ const optics = /* glsl */ `
               float direct = light > 0.0 ? light * exp(-opticalDepth * (top - height) / max(0.24, light)) : 0.0;
               cloudLight[source] += layerColors[layer] * opticalStep * (0.025 + direct);
             }
+            #endif
           }
         }
       #endif
@@ -666,7 +727,7 @@ export const surfaceShader = /* glsl */ `
       // The reflected sky was accumulated above; a fully blocked direct ray
       // contributes no surface or liquid light regardless of its cloud column.
       if (visibility <= 0.0) continue;
-      #if ATMOSPHERE_LAYERS > 0
+      #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_CLOUDS == 1
         transmitted *= exp(-cloudColumn(point, source));
       #endif
       vec3 incident = visibility * sunlight[source] * transmitted;
