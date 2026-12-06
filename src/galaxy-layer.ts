@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
+  BufferAttribute, BufferGeometry, CustomBlending, DynamicDrawUsage, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
@@ -8,6 +8,7 @@ import type { GalaxyFrame } from './galaxy-camera';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { galaxySupport } from './galaxy-support';
+import { createStarVisibility } from './galaxy-star-visibility';
 import { broadNoiseLattice, broadNoiseMin, broadNoiseSize } from './galaxy-noise-lut';
 import { radialDensityLut, radialLutSize, radialLutRadius, barLaneLut, barLutWidth, barLutHeight, barLutExtent, bulgeDensityLut, bulgeLutSize, bulgeLutExtent } from './galaxy-density-lut';
 import { catalogStars, formationDensity, formationGrid, solarReference } from './galactic-structure';
@@ -372,7 +373,31 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       }
     `,
   });
+  const starVisibility = createStarVisibility(positions, backgroundStars.length);
+  const visibleGeometry = new BufferGeometry();
+  for (const name of Object.keys(pointsGeometry.attributes)) {
+    visibleGeometry.setAttribute(name, pointsGeometry.getAttribute(name));
+  }
+  // Indexed POINTS keeps gl_VertexID equal to the original star index,
+  // so observer/reference atlas lookup and additive draw order are unchanged.
+  const visibleIndices = new BufferAttribute(starVisibility.indices, 1).setUsage(DynamicDrawUsage);
+  visibleGeometry.setIndex(visibleIndices);
+  let visibleStarCount = starVisibility.count;
   const dots = new Points(pointsGeometry, pointsMaterial);
+  function cullStars(frame: GalaxyFrame) {
+    const result = starVisibility.select(camera.projectionMatrix.elements, galaxyToView.value.elements,
+      frame.position, [pointClipMargin.value.x, pointClipMargin.value.y]);
+    visibleStarCount = result.count;
+    if (result.indexed) {
+      if (result.changed) {
+        visibleIndices.clearUpdateRanges();
+        visibleIndices.addUpdateRange(0, result.count);
+        visibleIndices.needsUpdate = true;
+      }
+      visibleGeometry.setDrawRange(0, result.count);
+      dots.geometry = visibleGeometry;
+    } else dots.geometry = pointsGeometry;
+  }
   dots.frustumCulled = false;
   scene.add(dots);
 
@@ -791,6 +816,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get volumeTranslatedReprojection() { return reuseVolumeHistory.value && historyTranslated.value; },
     get volumeCheckerboard() { return usedCheckerboard; },
     get volumeSupportUpscale() { return supportUpscale.value; },
+    get submittedStars() { return visibleStarCount; },
+    get totalStars() { return starVisibility.count; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
@@ -847,6 +874,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
+        cullStars(frame);
         renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
         cachedView = { frame, density, overview, pixelBudget };
       }
@@ -894,6 +922,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       spareVolumeTarget.dispose();
       checkerTarget.dispose();
       skyMaterial.dispose();
+      visibleGeometry.dispose();
       pointsGeometry.dispose();
       pointsMaterial.dispose();
       catalogMaterial.dispose();
