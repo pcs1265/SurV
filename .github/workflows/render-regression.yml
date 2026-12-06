@@ -155,13 +155,15 @@ jobs:
   application:
     name: Production E2E / ${{ matrix.mode }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         mode: [gpu, no-webgl]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -187,6 +189,37 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4173/ > /dev/null
           npm run test:e2e 2>&1 | tee "$SURV_TEST_RESULTS/test.log"
+      - name: Compare PR base and candidate
+        if: github.event_name == 'pull_request' && matrix.mode == 'gpu'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          mkdir -p test-results/baseline test-results/comparison
+          node tests/browser/build-size.mjs dist > test-results/application/build-size.json
+          baseline="$RUNNER_TEMP/surv-baseline"
+          git worktree add --detach "$baseline" "$BASE_SHA"
+          server=
+          cleanup() {
+            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+            git worktree remove --force "$baseline" || true
+          }
+          trap cleanup EXIT
+          git rev-parse HEAD > test-results/application/revision.txt
+          git -C "$baseline" rev-parse HEAD > test-results/baseline/revision.txt
+          (cd "$baseline" && npm ci && npm run build)
+          node tests/browser/build-size.mjs "$baseline/dist" > test-results/baseline/build-size.json
+          (cd "$baseline" && exec node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4174 --strictPort) > test-results/baseline/preview.log 2>&1 &
+          server=$!
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4174/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4174/ > /dev/null
+          SURV_TEST_MODE=gpu SURV_TEST_URL=http://127.0.0.1:4174/ SURV_TEST_RESULTS=test-results/baseline npm run test:e2e 2>&1 | tee test-results/baseline/test.log
+          node tests/browser/compare-runs.mjs test-results/baseline test-results/application test-results/comparison | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Report scene diagnostics
         if: always()
         shell: bash
@@ -198,7 +231,10 @@ jobs:
         if: always()
         with:
           name: application-${{ matrix.mode }}
-          path: test-results/application/
+          path: |
+            test-results/application/
+            test-results/baseline/
+            test-results/comparison/
           if-no-files-found: ignore
           retention-days: 14
   # Preserve the old aggregate check name for existing branch protection.

@@ -55,7 +55,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
     async function sceneReady(title, target){
       await waitFor(`!document.querySelector('.startup-screen')&&document.querySelector('#space-canvas')?.dataset.ready==='true'&&document.querySelector('#explorer-title')?.textContent===${JSON.stringify(title)}&&!document.querySelector('.flight-status')?.textContent&&${visible('.explorer')}`,'scene '+title,300000);
       if(target)await waitFor(`document.querySelector('#explorer-target-title')?.textContent===${JSON.stringify(target)}`,'target '+target);
-      await waitFor(`!document.querySelector('.performance-overlay .graphics-panel-heading button')?.disabled&&!!document.querySelector('.performance-overlay')`,'performance snapshot');
+      await waitFor(`document.querySelector('.performance-overlay .graphics-panel-heading button')?.disabled===false`,'performance snapshot');
       await sleep(700);
     }
     async function screenshot(name,canvasOnly=false){
@@ -76,7 +76,16 @@ test('production application navigation and rendering', {timeout:900000}, async(
       return evaluate(`(async()=>{async function pixels(data){const img=new Image();img.src='data:image/png;base64,'+data;await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const ctx=c.getContext('2d');ctx.drawImage(img,0,0);return {w:c.width,h:c.height,data:ctx.getImageData(0,0,c.width,c.height).data};}const a=await pixels(${JSON.stringify(a)}),b=await pixels(${JSON.stringify(b)});if(a.w!==b.w||a.h!==b.h)throw Error('image size changed');let sum=0,peak=0,lit=0,error=0,changed=0;for(let i=0;i<a.data.length;i+=4){let max=0;for(let c=0;c<3;c++){const v=a.data[i+c],d=Math.abs(v-b.data[i+c]);sum+=v;peak=Math.max(peak,v);error+=d;max=Math.max(max,d);}if(Math.max(a.data[i],a.data[i+1],a.data[i+2])>8)lit++;if(max>8)changed++;}return {width:a.w,height:a.h,mean:sum/(a.w*a.h*3),peak,lit,mae:error/(a.w*a.h*3),changedFraction:changed/(a.w*a.h)};})()`);
     }
     async function record(name,sceneOnly=true){
-      const rows=await evaluate(`Object.fromEntries([...document.querySelectorAll('.performance-overlay dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]))`);
+      // Scene transitions reset performanceFrame asynchronously. A visible
+      // target heading does not imply the overlay has its next sample yet.
+      let rows;
+      const deadline=performance.now()+60000;
+      do {
+        rows=await evaluate(`Object.fromEntries([...document.querySelectorAll('.performance-overlay dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]))`);
+        if(['드로 콜 장면 / HDR','삼각형 / 점','텍스처 / 지오메트리'].every(key=>rows[key]&&!rows[key].includes('—')))break;
+        if(performance.now()>=deadline)throw Error('performance telemetry unavailable for '+name);
+        await sleep(250);
+      }while(true);
       const canvas=await evaluate(`(()=>{const c=document.querySelector('#space-canvas');return {width:c.width,height:c.height,clientWidth:c.clientWidth,clientHeight:c.clientHeight};})()`);
       assert.ok(canvas.width>0&&canvas.height>0);
       assert.equal(canvas.width,Math.max(1,Math.floor(canvas.clientWidth*.5)));
