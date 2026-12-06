@@ -1,6 +1,6 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import { Color, Euler, Group, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Color, Euler, Group, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader, vertexShader } from '/src/planet-shaders.ts';
 import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
 import { createStellarSurfaceMap } from '/src/emissive-star.ts';
@@ -90,6 +90,7 @@ try{
     molecularCoefficient:v3(),aerosolExtinction:v3(),absorptionCoefficient:v3(),aerosolScattering:v3(),aerosolAsymmetry:v3(),
     emission:v3(),emissionLayer:scalar(new Vector2(0,1)),viewToBody:scalar(new Matrix3()),atmosphereMotion:v2(),
     sampleQuality:scalar(1),terrain:tex(),solarTransmissionTable:tex(),viewColumnMap:tex(),surfaceTerrain:tex(),liquidMask:tex(),
+    scatteringAtlas:tex(),scatteringGrid:scalar(new Vector4()),scatteringEncoded:scalar(false),scatteringShellCount:scalar(0),scatteringRadii:scalar(Array(33).fill(1)),
     hasLiquid:scalar(false),liquidOptics:scalar(new Vector2(.02,.1)),terrainHorizonA:tex(),terrainHorizonB:tex(),terrainHorizonReady:scalar(false)};
   let productionShaders=0;
   const sphere=new SphereGeometry(1,24,16);

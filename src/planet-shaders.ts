@@ -3,6 +3,7 @@ import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
+import { maxScatteringShells, scatteringAtlasLookup } from './scattering-atlas';
 import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { referenceSkyIrradiance } from './radiance-policy';
@@ -152,6 +153,7 @@ const optics = /* glsl */ `
   uniform vec3 emission;
   uniform vec2 emissionLayer;
   ${atmosphereColumnLookup}
+  ${scatteringAtlasLookup}
   uniform sampler2D terrain;
   uniform sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
@@ -294,298 +296,182 @@ const optics = /* glsl */ `
     #endif
   #endif
 
-  struct ScatteringPhase {
-    vec3 rayleigh[MAX_SOLAR_LIGHTS];
-    vec3 mie[MAX_SOLAR_LIGHTS];
-    vec2 sunBase;
-    vec2 sunSlope;
+  // Dynamic media are sampled only inside their physical shells. The
+  // static source integral is never recomputed at display resolution.
+  struct ShellFrame {
     vec3 bodyClosest;
     vec3 bodySlope;
-    vec4 columnRay;
-    bool hasMolecularScattering;
-    bool hasAerosolScattering;
+    vec2 sunBase;
+    vec2 sunSlope;
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
       vec3 magneticClosest;
       vec3 magneticSlope;
     #endif
   };
 
-  ScatteringPhase scatteringPhase(ViewRay ray) {
-    // Photon travel is opposite to the direction toward the light. Phase factors
-    // include pi because radiance here is relative to a white Lambertian surface.
-    vec3 g2 = aerosolAsymmetry * aerosolAsymmetry;
-    ScatteringPhase phase;
-    phase.sunBase = vec2(0.0);
-    phase.sunSlope = vec2(0.0);
-    // These bases are shared by every atmospheric shell interval of this ray.
-    phase.bodyClosest = viewToBody * ray.closestPoint;
-    phase.bodySlope = viewToBody * ray.towardCamera;
-    phase.columnRay = viewColumnRay(ray.radialSquared);
-    phase.hasMolecularScattering = any(greaterThan(molecularCoefficient, vec3(0.0)));
-    phase.hasAerosolScattering = any(greaterThan(aerosolScattering, vec3(0.0)));
-    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
-      phase.magneticClosest = viewToMagnetic * ray.closestPoint;
-      phase.magneticSlope = viewToMagnetic * ray.towardCamera;
-    #endif
-    for (int source = 0; source < solarCount; source++) {
-      phase.sunBase[source] = dot(ray.closestPoint, sunDirection[source]);
-      phase.sunSlope[source] = dot(ray.towardCamera, sunDirection[source]);
-      float cosine = -phase.sunSlope[source];
-      phase.rayleigh[source] = 0.1875 * (1.0 + cosine * cosine) * molecularCoefficient;
-      vec3 denominator = 1.0 + g2 - 2.0 * aerosolAsymmetry * cosine;
-      phase.mie[source] = 0.25 * (1.0 - g2) * aerosolScattering
-        / (denominator * sqrt(denominator));
-    }
-    return phase;
-  }
-
-  // All media share the same column-difference and homogeneous-step
-  // transport equation. The source sampling budget resolves spatial detail,
-  // not a choice between an optimized and a legacy integrator.
-  void traceMedium(ViewRay ray, ScatteringPhase phase, float front, float back, float totalLength,
-    float raySampleScale, inout AtmosphereColumn previous, inout AtmosphereSample result) {
-    if (front <= back || !any(greaterThan(result.transmission, vec3(0.0)))) return;
-    float viewSteps = ceil(18.0 * (front - back) / totalLength) * raySampleScale;
+  void dynamicShell(ViewRay ray,ShellFrame frame,float front,float back,
+      out float cloudDepth,out vec3 dynamicLight) {
+    cloudDepth=0.0;dynamicLight=vec3(0.0);
     #if ATMOSPHERE_LAYERS > 0
-      bool inLayer = false;
-      bool activeCloud = false;
-      bool activeAurora = false;
-      #if ATMOSPHERE_AURORAS == 1
-        vec3 magneticClosest = phase.magneticClosest;
-        vec3 magneticSlope = phase.magneticSlope;
-      #endif
+      if(!weatherReady||front<=back)return;
+      float midpoint=.5*(front+back),span=front-back;
+      float midRadius=sqrt(max(1e-12,ray.radialSquared+midpoint*midpoint));
       bool activeLayers[ATMOSPHERE_LAYERS];
-      for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
-      if (weatherReady) {
-        float midpoint = 0.5 * (front + back);
-        float midRadius = sqrt(max(0.0, ray.radialSquared + midpoint * midpoint));
-        #if ATMOSPHERE_AURORAS == 1
-          vec2 magneticBack = (magneticClosest + back * magneticSlope).xz;
-          vec2 magneticSpan = magneticSlope.xz * (front - back);
-          float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
-          float minimumFootprint = auroraMinimumFootprint(magneticBack, magneticSpan, maxRadius);
-        #endif
-        for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
-          vec4 parameters = layerParameters[layer];
-          if (midRadius <= parameters.x || midRadius >= parameters.x + parameters.w) continue;
-          #if ATMOSPHERE_CLOUDS == 0
-            const bool cloud = false;
-          #elif ATMOSPHERE_AURORAS == 0
-            const bool cloud = true;
-          #else
-            bool cloud = parameters.y < 0.0;
-          #endif
-          if (cloud && parameters.z <= 0.0) continue;
-          #if ATMOSPHERE_AURORAS == 1
-          if (cloud || mayCrossAurora(minimumFootprint, parameters, isHydrogenAurora(layer))) {
-          #else
-          {
-          #endif
-            activeLayers[layer] = true;
-            inLayer = true;
-            activeCloud = activeCloud || cloud;
-            activeAurora = activeAurora || !cloud;
-            float samples = 5.0;
-            #if ATMOSPHERE_AURORAS == 1
-            if (!cloud) {
-              // Integrated Gaussian bands do not need a midpoint sample
-              // at every narrow emission peak. Retain longitude resolution
-              // for winding curtains, with extra samples on grazing rays.
-              samples = max(clamp(ceil(6.0 * (front - back) / parameters.w), 6.0, 24.0),
-                auroraLongitudeSamples(magneticBack + magneticSpan, magneticBack));
-            }
-            #endif
-            viewSteps = max(samples * mix(1.0, raySampleScale, cloud ? 0.8 : 0.25), viewSteps);
-          }
-        }
-      }
-    #endif
-    viewSteps = max(3.0, ceil(viewSteps * sampleQuality));
-    float stepSize = (front - back) / viewSteps;
-    // Body coordinates are affine along the ray. Reuse the two transformed
-    // vectors for all volume samples rather than multiplying a matrix per step.
-    vec3 bodyClosest = phase.bodyClosest;
-    vec3 bodySlope = phase.bodySlope;
-    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
-      vec3 magneticStep = magneticSlope * stepSize;
-    #endif
-
-    float orientation = front > 0.0 ? 1.0 : -1.0;
-    float halfChord = phase.columnRay.w;
-
-    for (int index = 0; index < int(viewSteps); index++) {
-      float z = front - (float(index) + 0.5) * stepSize;
-      float radiusSquared = ray.radialSquared + z * z;
-      float radius = sqrt(radiusSquared);
-      float end = index + 1 == int(viewSteps) ? back : front - float(index + 1) * stepSize;
-      AtmosphereColumn next = viewColumnAt(phase.columnRay, end);
-      vec4 integrated = max(vec4(0.0), orientation * (next.optical - previous.optical)) * halfChord;
-      float airglowColumn = max(0.0, orientation * (next.airglow - previous.airglow)) * halfChord * emissionLayer.y;
-      previous = next;
-      vec3 segment = integrated.rgb * scaleHeights;
-      vec3 gasExtinction = extinction(segment);
-      // The radial table contains no deck column for solid worlds.
-      // Make that physical zero visible to the shader compiler so all
-      // deck illumination and terrain sampling disappear from these programs.
-      float deckDepth = gasGiant ? integrated.a : 0.0;
-      float cloudDepth = 0.0;
-      vec3 cloudLight[MAX_SOLAR_LIGHTS];
-      for (int source = 0; source < MAX_SOLAR_LIGHTS; source++) cloudLight[source] = vec3(0.0);
-      vec3 auroraLight = vec3(0.0);
-      vec2 solarAlong = phase.sunBase + z * phase.sunSlope;
-      float inverseRadius = 1.0 / max(1e-8, radius);
-      #if ATMOSPHERE_LAYERS > 0
-        if (inLayer) {
-          #if ATMOSPHERE_CLOUDS == 1
-            vec3 direction = activeCloud ? normalize(bodyClosest + z * bodySlope) : vec3(0.0);
-            vec2 cloudBaseUv = activeCloud ? terrainUv(direction) : vec2(0.0);
-            vec3 cloudParcel = activeCloud && cloudDetail ? rotatedCloudParcel(direction) : direction;
-          #endif
-          vec2 normalSun = solarAlong * inverseRadius;
-          #if ATMOSPHERE_AURORAS == 1
-            vec3 magneticDirection = activeAurora ? normalize(magneticClosest + z * magneticSlope) : vec3(0.0);
-            float elevation = solarCount > 0 ? max(-1.0, normalSun.x) : -1.0;
-            if (solarCount > 1) elevation = max(elevation, normalSun.y);
-          #endif
-          for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
-            if (!activeLayers[layer]) continue;
-            vec4 parameters = layerParameters[layer];
-            if (radius <= parameters.x || radius >= parameters.x + parameters.w) continue;
-            #if ATMOSPHERE_AURORAS == 1
-            if (parameters.y >= 0.0) {
-              float night = 1.0 - smoothstep(-.25, .3, elevation);
-              float visibility = isHydrogenAurora(layer) ? 1.0 : mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)}, 1.0, night);
-              auroraLight += auroraEmission(magneticDirection, radius, magneticStep, layer) * (stepSize * visibility);
-              continue;
-            }
-            #endif
-            #if ATMOSPHERE_CLOUDS == 1
-            float height = (radius - parameters.x) / parameters.w;
-            vec2 weather = cloudWeather(cloudBaseUv, cloudParcel, layer, height);
-            if (weather.r <= 0.0) continue;
-            // Denser columns rise higher, while the cloud base remains above the ground.
-            float top = mix(0.35, 1.0, weather.g);
-            float profile = smoothstep(0.0, 0.22, height) * (1.0 - smoothstep(top - 0.24, top, height));
-            if (profile <= 0.0) continue;
-            float opticalDepth = -log(max(0.025, 1.0 - weather.r * parameters.z));
-            float opticalStep = opticalDepth * profile * stepSize / (parameters.w * (top - 0.23));
-            cloudDepth += opticalStep;
-            for (int source = 0; source < solarCount; source++) {
-              float light = max(0.0, normalSun[source]);
-              float direct = light > 0.0 ? light * exp(-opticalDepth * (top - height) / max(0.24, light)) : 0.0;
-              cloudLight[source] += layerColors[layer] * opticalStep * (0.025 + direct);
-            }
-            #endif
-          }
-        }
+      int samples=0;
+      #if ATMOSPHERE_AURORAS == 1
+        vec2 magneticBack=(frame.magneticClosest+back*frame.magneticSlope).xz;
+        vec2 magneticSpan=frame.magneticSlope.xz*span;
+        float maxRadius=sqrt(ray.radialSquared+max(front*front,back*back));
+        float footprint=auroraMinimumFootprint(magneticBack,magneticSpan,maxRadius);
       #endif
-      // Exact transport for a constant source per optical depth within this
-      // interval. Gas, cloud, deck and both emissions use the same weight.
-      vec3 opticalDepth = gasExtinction + vec3(deckDepth + cloudDepth);
-      vec3 through = exp(-opticalDepth);
-      vec3 meanThrough = mix(1.0 - opticalDepth * (0.5 - opticalDepth / 6.0),
-        (1.0 - through) / max(opticalDepth, vec3(1e-6)), step(vec3(.001), opticalDepth));
-      vec3 intervalLight = auroraLight + emission * airglowColumn;
-      bool illuminated = false;
-      vec3 deckIllumination = vec3(0.0);
-      vec3 cloudIllumination = vec3(0.0);
-      float visibilityRadius = max(1.0, radius);
-      float horizonDip = gasGiant ? 0.0 : sqrt(1.0 - 1.0 / max(1.0, radiusSquared));
-      // When this interval has no scattering or illuminated emission, the
-      // solar lookup cannot affect the transport. Airglow and aurora remain
-      // independent sources, and all absorption is retained.
-      bool needsDeckLight = deckDepth > 0.0002;
-      bool needsCloudLight = cloudDepth > 0.0001;
-      bool needsGasLight = (segment.x > 0.0 && phase.hasMolecularScattering)
-        || (segment.y > 0.0 && phase.hasAerosolScattering);
-      float solarRow = 0.0;
-      bool solarRowReady = false;
-      for (int source = 0; source < solarCount; source++) {
-        if (!needsGasLight && !needsDeckLight && !needsCloudLight) break;
-        if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
-        float alongSun = solarAlong[source];
-        float visibleSun = sunVisibility(alongSun, visibilityRadius, horizonDip, source);
-        if (visibleSun <= 0.0) continue;
-        if (!solarRowReady) {
-          solarRow = solarTableRow(radius);
-          solarRowReady = true;
+      for(int layer=0;layer<ATMOSPHERE_LAYERS;layer++){
+        activeLayers[layer]=false;
+        vec4 p=layerParameters[layer];
+        if(midRadius<=p.x||midRadius>=p.x+p.w||p.z<=0.0)continue;
+        if(p.y<0.0){
+          #if ATMOSPHERE_CLOUDS == 1
+            activeLayers[layer]=true;
+            // One sample for short normal chords, up to four for long
+            // grazing paths. The static atmospheric integral is unchanged.
+            samples=max(samples,int(clamp(ceil(span/max(p.w,1e-6)*.75*sampleQuality),1.0,4.0)));
+          #endif
+        }else{
+          #if ATMOSPHERE_AURORAS == 1
+            if(!mayCrossAurora(footprint,p,isHydrogenAurora(layer)))continue;
+            activeLayers[layer]=true;
+            samples=max(samples,int(clamp(max(2.0,auroraLongitudeSamples(magneticBack+magneticSpan,magneticBack)*.5),2.0,12.0)));
+          #endif
         }
-        vec3 direct = sunTransmission(radiusSquared, inverseRadius, alongSun, solarRow) * visibleSun * sunlight[source];
-        if (!any(greaterThan(direct, vec3(0.0)))) continue;
-        illuminated = true;
-        if (needsGasLight) intervalLight += direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
-        if (needsDeckLight) deckIllumination += direct;
-        if (needsCloudLight) cloudIllumination += cloudLight[source] * direct;
       }
-      if (illuminated && needsDeckLight) {
-        vec2 uv = cloudUv(normalize(bodyClosest + z * bodySlope), atmosphereMotion.x, atmosphereMotion.y);
-        vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
-        intervalLight += deckDepth * color * deckIllumination;
+      if(samples==0)return;
+      float ds=span/float(samples);
+      for(int j=0;j<12;j++){
+        if(j>=samples)break;
+        float z=front-(float(j)+.5)*ds;
+        float r2=ray.radialSquared+z*z,r=sqrt(max(1e-12,r2));
+        vec2 along=frame.sunBase+z*frame.sunSlope;
+        vec2 normalSun=along/r;
+        #if ATMOSPHERE_CLOUDS == 1
+          vec3 direction=normalize(frame.bodyClosest+z*frame.bodySlope);
+          vec2 uv=terrainUv(direction);
+          vec3 parcel=cloudDetail?rotatedCloudParcel(direction):direction;
+        #endif
+        #if ATMOSPHERE_AURORAS == 1
+          vec3 magnetic=normalize(frame.magneticClosest+z*frame.magneticSlope);
+          float elevation=solarCount>0?normalSun.x:-1.0;
+          if(solarCount>1)elevation=max(elevation,normalSun.y);
+        #endif
+        vec3 cloudSource[MAX_SOLAR_LIGHTS];
+        for(int source=0;source<MAX_SOLAR_LIGHTS;source++)cloudSource[source]=vec3(0.0);
+        bool illuminatedCloud=false;
+        for(int layer=0;layer<ATMOSPHERE_LAYERS;layer++){
+          if(!activeLayers[layer])continue;
+          vec4 p=layerParameters[layer];
+          if(r<=p.x||r>=p.x+p.w)continue;
+          if(p.y>=0.0){
+            #if ATMOSPHERE_AURORAS == 1
+              float night=1.0-smoothstep(-.25,.3,elevation);
+              float visibility=isHydrogenAurora(layer)?1.0:mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)},1.0,night);
+              dynamicLight+=auroraEmission(magnetic,r,frame.magneticSlope*ds,layer)*(ds*visibility);
+            #endif
+            continue;
+          }
+          #if ATMOSPHERE_CLOUDS == 1
+            float h=(r-p.x)/p.w;
+            vec2 weather=cloudWeather(uv,parcel,layer,h);
+            if(weather.r<=0.0)continue;
+            float top=mix(.35,1.0,weather.g);
+            float profile=smoothstep(0.0,.22,h)*(1.0-smoothstep(top-.24,top,h));
+            if(profile<=0.0)continue;
+            float depth=-log(max(.025,1.0-weather.r*p.z));
+            float optical=depth*profile*ds/(p.w*(top-.23));
+            cloudDepth+=optical;
+            illuminatedCloud=true;
+            for(int source=0;source<solarCount;source++){
+              float l=max(0.0,normalSun[source]);
+              float direct=l>0.0?l*exp(-depth*(top-h)/max(.24,l)):0.0;
+              cloudSource[source]+=layerColors[layer]*optical*(.025+direct);
+            }
+          #endif
+        }
+        #if ATMOSPHERE_CLOUDS == 1
+          if(illuminatedCloud){
+            float row=solarTableRow(r),dip=gasGiant?0.0:sqrt(max(0.0,1.0-1.0/max(1.0,r2)));
+            for(int source=0;source<solarCount;source++){
+              float visibility=sunVisibility(along[source],max(1.0,r),dip,source);
+              if(visibility>0.0)dynamicLight+=cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
+            }
+          }
+        #endif
       }
-      if (needsCloudLight) intervalLight += cloudIllumination;
-      result.light += result.transmission * meanThrough * intervalLight;
-      result.transmission *= through;
-      // A small residual can still show a bright HDR star through an opaque column.
-      if (all(lessThan(result.transmission, vec3(1e-8)))) {
-        result.transmission = vec3(0.0);
-        break;
-      }
-    }
+    #endif
   }
 
-
-  AtmosphereSample traceAtmosphere(ViewRay ray, float back) {
-    float front = sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
-    float sampleLength = front - back;
-    if (gasGiant && back < 0.0) {
-      float outsideDeck = smoothstep(opaqueDeckRadius() * opaqueDeckRadius(), pow(1.0 + 3.0 * cloudDeckScaleHeight(), 2.0), ray.radialSquared);
-      sampleLength = mix(front, sampleLength, outsideDeck);
+  AtmosphereSample traceAtmosphere(ViewRay ray,float back) {
+    AtmosphereSample result=AtmosphereSample(vec3(0.0),vec3(1.0));
+    int count=scatteringShellCount;
+    if(count<=0||ray.radialSquared>=atmosphereRadius*atmosphereRadius)return result;
+    ShellFrame frame;
+    frame.bodyClosest=viewToBody*ray.closestPoint;
+    frame.bodySlope=viewToBody*ray.towardCamera;
+    frame.sunBase=vec2(0.0);frame.sunSlope=vec2(0.0);
+    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
+      frame.magneticClosest=viewToMagnetic*ray.closestPoint;
+      frame.magneticSlope=viewToMagnetic*ray.towardCamera;
+    #endif
+    float impactRadius=sqrt(max(0.0,ray.radialSquared));
+    vec2 azimuth=vec2(0.0);
+    for(int source=0;source<solarCount;source++){
+      frame.sunBase[source]=dot(ray.closestPoint,sunDirection[source]);
+      frame.sunSlope[source]=dot(ray.towardCamera,sunDirection[source]);
+      float denom=impactRadius*sqrt(max(0.0,1.0-frame.sunSlope[source]*frame.sunSlope[source]));
+      azimuth[source]=denom>1e-6?clamp(frame.sunBase[source]/denom,-1.0,1.0):0.0;
     }
-    sampleLength = max(0.00001, sampleLength);
-    float cursor = front;
-    AtmosphereSample result = AtmosphereSample(vec3(0.0), vec3(1.0));
-    ScatteringPhase phase = scatteringPhase(ray);
-    AtmosphereColumn previous = AtmosphereColumn(vec4(0.0), 0.0);
-    // Keep grazing rays dense, where extinction shapes the limb and a star may
-    // shine through the atmospheric column behind the planet.
-    float limbStart = gasGiant ? 0.46 : 0.60;
-    float limbEnd = gasGiant ? 0.82 : 0.97;
-    float raySampleScale = mix(gasGiant ? 0.56 : 0.42, 0.88, smoothstep(limbStart, limbEnd, ray.radialSquared));
-
-    // Stream the same ordered shell events and tangent split through ONE
-    // static integration call site. Shader compilers otherwise inline
-    // traceMedium into both tangent branches, each boundary and the tail.
-    // Keep the pending endpoint when a shell spans the tangent.
-    int event = 0;
-    float endpoint = back;
-    bool pendingEndpoint = false;
-    for (int interval = 0; interval < ATMOSPHERE_BOUNDARIES * 2 + 2; interval++) {
-      if (!pendingEndpoint) {
-        endpoint = back;
-        #if ATMOSPHERE_BOUNDARIES > 0
-          while (event < ATMOSPHERE_BOUNDARIES * 2) {
-            int current = event++;
-            bool nearSide = current < ATMOSPHERE_BOUNDARIES;
-            float radius = layerBoundaries[nearSide ? current : ATMOSPHERE_BOUNDARIES * 2 - 1 - current];
-            float squaredDepth = radius * radius - ray.radialSquared;
-            if (squaredDepth <= 0.0) continue;
-            float depth = sqrt(squaredDepth) * (nearSide ? 1.0 : -1.0);
-            if (depth < back) {
-              event = ATMOSPHERE_BOUNDARIES * 2;
-              break;
-            }
-            endpoint = depth;
-            break;
-          }
-        #endif
+    vec4 columnRay=viewColumnRay(ray.radialSquared);
+    AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
+    // Near shells are traversed outside-in, then far shells inside-out.
+    // Each source integral is local to a shell, so foreground extinction
+    // never requires dividing by cumulative transmission.
+    for(int event=0;event<${maxScatteringShells * 2};event++){
+      if(event>=2*count)break;
+      bool farSide=event>=count;
+      if(farSide&&back>=0.0)break;
+      int shell=farSide?event-count:count-1-event;
+      float low=scatteringRadii[shell],high=scatteringRadii[shell+1];
+      if(ray.radialSquared>=high*high)continue;
+      float outer=sqrt(max(0.0,high*high-ray.radialSquared));
+      float inner=sqrt(max(0.0,low*low-ray.radialSquared));
+      float front=farSide?-inner:outer,end=farSide?-outer:inner;
+      if(front<=end)continue;
+      AtmosphereColumn next=viewColumnAt(columnRay,end);
+      vec4 integrated=max(vec4(0.0),(farSide?-1.0:1.0)*(next.optical-previous.optical))*columnRay.w;
+      float glow=max(0.0,(farSide?-1.0:1.0)*(next.airglow-previous.airglow))*columnRay.w*emissionLayer.y;
+      previous=next;
+      float deckDepth=gasGiant?integrated.a:0.0;
+      vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(deckDepth);
+      bool grazing=ray.radialSquared>=low*low;
+      float slot=float(4*shell+(grazing?2:0)+(farSide?1:0));
+      float impact=scatteringImpact(low,high,ray.radialSquared,grazing);
+      vec3 clearLight=vec3(0.0),deckLight=vec3(0.0);
+      for(int source=0;source<solarCount;source++){
+        if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
+        clearLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],azimuth[source],false);
+        if(gasGiant&&deckDepth>.0002)deckLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],azimuth[source],true);
       }
-      bool splitTangent = cursor > 0.0 && endpoint < 0.0;
-      float next = splitTangent ? 0.0 : endpoint;
-      traceMedium(ray, phase, cursor, next, sampleLength, raySampleScale, previous, result);
-      cursor = next;
-      if (!any(greaterThan(result.transmission, vec3(0.0)))) return result;
-      pendingEndpoint = splitTangent;
-      if (!pendingEndpoint && endpoint == back) break;
+      if(gasGiant&&any(greaterThan(deckLight,vec3(0.0)))){
+        // Deck albedo is dynamic; sample nearer the dense inner boundary.
+        float z=farSide?mix(front,end,.25):mix(front,end,.75);
+        vec2 uv=cloudUv(normalize(frame.bodyClosest+z*frame.bodySlope),atmosphereMotion.x,atmosphereMotion.y);
+        clearLight+=deckLight*sRGBTransferEOTF(textureLod(terrain,uv,0.0)).rgb;
+      }
+      float cloudDepth;vec3 dynamicLight;
+      dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight);
+      vec3 totalTau=tau+vec3(cloudDepth),weight=shellWeight(totalTau);
+      result.light+=result.transmission*(clearLight*weight/max(shellWeight(tau),vec3(1e-8))+(dynamicLight+emission*glow)*weight);
+      result.transmission*=exp(-totalTau);
+      if(all(lessThan(result.transmission,vec3(1e-8)))){
+        result.transmission=vec3(0.0);break;
+      }
     }
     return result;
   }
@@ -759,7 +645,7 @@ export const surfaceShader = /* glsl */ `
     }
     vec3 surface = albedo * illumination + reflected;
     if (atmosphereRadius > 1.0) {
-      AtmosphereSample atmosphere = traceAtmosphere(ray, dot(point, ray.towardCamera));
+      AtmosphereSample atmosphere = traceAtmosphere(ray, sqrt(max(0.0, 1.0 - ray.radialSquared)));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
     gl_FragColor = vec4(safeCapturedRadiance(surface * planetGain * radianceScale), 0.0);
