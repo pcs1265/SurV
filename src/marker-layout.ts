@@ -20,9 +20,11 @@ function overlaps(a: Rect, b: Rect) {
 class RectIndex<T extends Rect> {
   private readonly cells = new Map<string, T[]>();
   private readonly entries: T[] = [];
-  constructor(private readonly indexed: boolean) {}
+  private readonly indexed: boolean;
+  constructor(indexed: boolean) { this.indexed = indexed; }
 
   private visit(rect: Rect, padding: number, visit: (key: string) => boolean) {
+    if (![rect.left, rect.right, rect.top, rect.bottom].every(Number.isFinite)) return false;
     const x0 = Math.floor((rect.left - padding) / 64), x1 = Math.floor((rect.right + padding) / 64);
     const y0 = Math.floor((rect.top - padding) / 64), y1 = Math.floor((rect.bottom + padding) / 64);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
