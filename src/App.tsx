@@ -323,7 +323,7 @@ export function App() {
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const startupVisible = !gpuIssue && !startupDismissed;
-  const startupExiting = startupVisible && bootComplete && startup.ready && (!destination || available);
+  const startupExiting = startupVisible && bootComplete && startup.ready === true && (!destination || available);
   const busy = startupVisible || travelling || (inGalaxy && waitingForObservation);
   const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
