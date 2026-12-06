@@ -22,7 +22,7 @@ import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
-import { createScatteringAtlasBaker, maxScatteringShells, scatteringShellRadii } from './scattering-atlas';
+import { createBrunetonBaker, maxScatteringShells, scatteringShellRadii } from './bruneton-atmosphere';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
@@ -122,6 +122,10 @@ function opticalUniforms() {
     viewColumnMap: { value: null as DataTexture | null },
     scatteringAtlas: { value: null as Texture | null },
     scatteringGrid: { value: new Vector4() },
+    multipleScatteringAtlas: { value: null as Texture | null },
+    multipleScatteringGrid: { value: new Vector4() },
+    irradianceAtlas: { value: null as Texture | null },
+    irradianceGrid: { value: new Vector2() },
     scatteringEncoded: { value: false },
     scatteringShellCount: { value: 0 },
     scatteringRadii: { value: Array<number>(maxScatteringShells + 1).fill(1) },
@@ -144,7 +148,7 @@ function createPlanetMesh(
   horizonBaker: ReturnType<typeof createTerrainHorizonBaker>, invalidate: () => void,
   columnTables: ReturnType<typeof createAtmosphereColumnTables>,
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
-  scatteringBaker: ReturnType<typeof createScatteringAtlasBaker>,
+  scatteringBaker: ReturnType<typeof createBrunetonBaker>,
 ) {
   const optics = {
     ...opticalUniforms(), radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
@@ -206,7 +210,7 @@ function createPlanetMesh(
   let scattering: ReturnType<typeof scatteringBaker.acquire> | undefined;
   function releaseScattering() {
     scattering?.release(); scattering = undefined; scatteringKey = '';
-    optics.scatteringAtlas.value = null; optics.scatteringShellCount.value = 0;
+    optics.scatteringAtlas.value = optics.multipleScatteringAtlas.value = optics.irradianceAtlas.value = null; optics.scatteringShellCount.value = 0;
   }
   let columnKey = '';
   let columnReady: Promise<unknown> = Promise.resolve();
@@ -256,6 +260,10 @@ function createPlanetMesh(
       scatteringKey = scatteringBaker.key(optics, scatteringRadii);
       optics.scatteringAtlas.value = scattering.texture;
       optics.scatteringGrid.value.copy(scattering.grid);
+      optics.multipleScatteringAtlas.value = scattering.multiple;
+      optics.multipleScatteringGrid.value.copy(scattering.multiGrid);
+      optics.irradianceAtlas.value = scattering.irradiance;
+      optics.irradianceGrid.value.setScalar(scattering.irradianceSize);
       optics.scatteringEncoded.value = scattering.encoded;
       optics.scatteringShellCount.value = scatteringRadii.length - 1;
       optics.scatteringRadii.value.fill(scatteringRadii.at(-1)!);
@@ -486,7 +494,7 @@ export function createSystemLayer(
   const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap, policy.stellarGain));
   const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
-  const scatteringBaker = createScatteringAtlasBaker(renderer);
+  const scatteringBaker = createBrunetonBaker(renderer);
   const cloudNoise = createCloudNoiseTable(renderer);
   const auroraIntegral = createAuroraIntegralTable();
   const horizonBaker = createTerrainHorizonBaker(renderer);

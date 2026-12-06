@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
-import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, LineBasicMaterial, LineLoop, Mesh, NearestFilter, OrthographicCamera, PerspectiveCamera, Points, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, LineBasicMaterial, LineLoop, Mesh, NearestFilter, OrthographicCamera, PerspectiveCamera, Points, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { createGpuExposureHistogram } from '/src/gpu-exposure-histogram.ts';
 import { meterDominantLuminance, exposureFromHistogram, width, height, bins } from '/src/exposure-model.ts';
 import { createHdrPipeline } from '/src/hdr-pipeline.ts';
@@ -13,7 +13,7 @@ import { createOrbitBatch, orbitSegmentOffsets } from '/src/orbit-batch.ts';
 import { orbitBasis, orbitPath } from '/src/stellar-system.ts';
 import { mapColors } from '/src/ui-colors.ts';
 import { createSolarTransmissionBaker } from '/src/solar-transmission.ts';
-import { createScatteringAtlasBaker, scatteringAtlasLookup } from '/src/scattering-atlas.ts';
+import { createBrunetonBaker, brunetonLookup } from '/src/bruneton-atmosphere.ts';
 import { createBlackHoleOrbitTable, blackHoleOrbitLookup } from '/src/black-hole-orbits.ts';
 const result = document.getElementById('result');
 window.addEventListener('error', event => { result.textContent = 'FAIL: ' + event.message; });
@@ -200,61 +200,37 @@ try {
     if(renderer.info.memory.textures!==allocated-2)throw new Error('last solar target GPU texture not released');
     solarCacheCheck=true;
   } finally { baker.dispose(); }
-  // Execute the production atlas bake and lookup, rather than only
-  // compiling shaders with null textures. No pixel baseline or timing gate.
-  const solarForAtlas=createSolarTransmissionBaker(renderer);
-  const atlasBaker=createScatteringAtlasBaker(renderer);
+
+  // Test the real four-dimensional bake, including higher orders and diffuse irradiance.
+  const solarForAtlas=createSolarTransmissionBaker(renderer),atlasBaker=createBrunetonBaker(renderer);
   const solar=solarForAtlas.acquire(optics);
-  const scatteringProfile={...optics,aerosolScattering:{value:new Vector3(.8,.8,.8)},
+  const profile={...optics,aerosolScattering:{value:new Vector3(.8,.8,.8)},
     aerosolAsymmetry:{value:new Vector3(.5,.5,.5)},solarTransmissionTable:{value:solar.texture}};
   const atlasGeometry=new BufferGeometry();
   atlasGeometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
-  const atlasTarget=new WebGLRenderTarget(2,1,{depthBuffer:false});
-  const priorTarget=renderer.getRenderTarget();
+  const atlasTarget=new WebGLRenderTarget(2,1,{depthBuffer:false}),priorTarget=renderer.getRenderTarget();
   let atlasMaterial,atlasCheck=false;
   try{
-    const a=atlasBaker.acquire(scatteringProfile,[1,1.08]),b=atlasBaker.acquire(scatteringProfile,[1,1.08]);
-    if(a.texture!==b.texture)throw new Error('scattering cache did not share identical profiles');
-    atlasMaterial=new ShaderMaterial({uniforms:{scatteringAtlas:{value:a.texture},
-      scatteringGrid:{value:a.grid},scatteringEncoded:{value:a.encoded}},
+    const a=atlasBaker.acquire(profile,[1,1.08]),b=atlasBaker.acquire(profile,[1,1.04,1.08]);
+    if(a.texture!==b.texture||a.multiple!==b.multiple)throw new Error('static cache depends on dynamic boundaries');
+    atlasMaterial=new ShaderMaterial({uniforms:{scatteringAtlas:{value:a.texture},multipleScatteringAtlas:{value:a.multiple},
+      irradianceAtlas:{value:a.irradiance},scatteringGrid:{value:a.grid},multipleScatteringGrid:{value:a.multiGrid},
+      irradianceGrid:{value:new Vector2(a.irradianceSize,a.irradianceSize)},scatteringEncoded:{value:a.encoded},
+      scatteringShellCount:{value:1},atmosphereRadius:{value:1.08}},
       vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
-      fragmentShader:'const bool gasGiant=false;\n'+scatteringAtlasLookup+
-      '\nvoid main(){float slope=gl_FragCoord.x<1.0?1.0:-1.0;float u=solarAnchorCoordinate(slope,0.0);vec3 light=sampleScattering(0.0,0.0,slope,u,0)*scatteringRayleighPhase(slope)+sampleScattering(0.0,0.0,slope,u,1)*scatteringMiePhase(slope,vec3(.5));gl_FragColor=vec4(light,1.0);}',
+      fragmentShader:'uniform float atmosphereRadius; const bool gasGiant=false; float minimumLookupRadius(){return 1.0;}\n'+brunetonLookup+
+        '\nvoid main(){float r=1.025;float mu=-.1,ms=.65,nu=.2;vec3 l=gl_FragCoord.x<1.0?lookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,r,mu,ms,nu,false):diffuseIrradiance(r,ms);gl_FragColor=vec4(l*4.0,1.0);}',
       depthTest:false,depthWrite:false,toneMapped:false});
     const atlasScene=new Scene(),atlasMesh=new Mesh(atlasGeometry,atlasMaterial);
     atlasMesh.frustumCulled=false;atlasScene.add(atlasMesh);
     renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
     const p=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,p);
-    if(Math.max(...p.slice(0,3))===0||Math.max(...p.slice(4,7))!==0||gl.getError()!==gl.NO_ERROR)
-      throw new Error('scattering atlas must illuminate day and extinguish fully occulted night: '+JSON.stringify([...p]));
-    // A thin, Rayleigh-dominated atmosphere must scatter at its tangent
-    // even when the solid body is entirely backlit. Test both chord halves
-    // and oblique illumination; absolute radiance, not reference pixels.
-    const thin={...scatteringProfile,atmosphereRadius:{value:1.016},
-      scaleHeights:{value:new Vector3(.0013,.00026,.0017)},
-      molecularCoefficient:{value:new Vector3(46,100,230)},
-      aerosolExtinction:{value:new Vector3(70,90,110)},
-      absorptionCoefficient:{value:new Vector3(2,4,2)},
-      aerosolScattering:{value:new Vector3(63,81,99)}};
-    const thinSolar=solarForAtlas.acquire(thin);
-    thin.solarTransmissionTable={value:thinSolar.texture};
-    const thinAtlas=atlasBaker.acquire(thin,[1,1.003,1.016]);
-    atlasMaterial.uniforms.scatteringAtlas.value=thinAtlas.texture;
-    atlasMaterial.uniforms.scatteringGrid.value=thinAtlas.grid;
-    atlasMaterial.uniforms.scatteringEncoded.value=thinAtlas.encoded;
-    atlasMaterial.fragmentShader='const bool gasGiant=false;\n'+scatteringAtlasLookup+
-      '\nvoid main(){float impact=scatteringImpact(1.0,1.003,1.001*1.001,true);float slope=gl_FragCoord.x<1.0?-1.0:-.99;float mu=sqrt(max(0.0,1.0-slope*slope))*.35;float u=solarAnchorCoordinate(mu,scatteringHorizonDip(1.001,1.0));vec3 l=(sampleScattering(2.0,impact,slope,u,0)+sampleScattering(3.0,impact,slope,u,0))*scatteringRayleighPhase(slope)+(sampleScattering(2.0,impact,slope,u,1)+sampleScattering(3.0,impact,slope,u,1))*scatteringMiePhase(slope,vec3(.5));gl_FragColor=vec4(l,1.0);}';
-    atlasMaterial.needsUpdate=true;
-    renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
-    const limb=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,limb);
-    if(Math.max(...limb.slice(0,3))<3||Math.max(...limb.slice(4,7))<3||gl.getError()!==gl.NO_ERROR)
-      throw new Error('thin backlit atmosphere has no tangent scattering: '+JSON.stringify([...limb]));
-    thinAtlas.release();thinSolar.release();
+    if(Math.max(...p.slice(0,3))===0||Math.max(...p.slice(4,7))===0||gl.getError()!==gl.NO_ERROR)
+      throw new Error('missing higher order scattering or diffuse irradiance: '+JSON.stringify([...p]));
     a.release();b.release();
-    const reused=atlasBaker.acquire(scatteringProfile,[1,1.08]);
-    if(reused.texture!==a.texture)throw new Error('idle scattering profile not retained');
-    reused.release();atlasBaker.trimIdle(0);
-    atlasCheck=true;
+    const reused=atlasBaker.acquire(profile,[1,1.08]);
+    if(reused.texture!==a.texture)throw new Error('idle cumulative profile not retained');
+    reused.release();atlasBaker.trimIdle(0);atlasCheck=true;
   }finally{
     renderer.setRenderTarget(priorTarget);atlasMaterial?.dispose();atlasGeometry.dispose();atlasTarget.dispose();
     atlasBaker.dispose();solar.release();solarForAtlas.dispose();

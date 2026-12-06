@@ -3,7 +3,7 @@ import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
 import { atmosphereColumnLookup } from './atmosphere-column';
-import { maxScatteringShells, scatteringAtlasLookup } from './scattering-atlas';
+import { maxScatteringShells, brunetonLookup } from './bruneton-atmosphere';
 import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { referenceSkyIrradiance } from './radiance-policy';
@@ -153,7 +153,7 @@ const optics = /* glsl */ `
   uniform vec3 emission;
   uniform vec2 emissionLayer;
   ${atmosphereColumnLookup}
-  ${scatteringAtlasLookup}
+  ${brunetonLookup}
   uniform sampler2D terrain;
   uniform highp sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
@@ -391,6 +391,7 @@ const optics = /* glsl */ `
               float l=max(0.0,normalSun[source]);
               float direct=l>0.0?l*exp(-depth*(top-h)/max(.24,l)):0.0;
               cloudSource[source]+=layerColors[layer]*optical*(.025+direct);
+              dynamicLight+=layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
             }
           #endif
         }
@@ -420,23 +421,32 @@ const optics = /* glsl */ `
       frame.magneticSlope=viewToMagnetic*ray.towardCamera;
     #endif
     float impactRadius=sqrt(max(0.0,ray.radialSquared));
-    float rayleighPhase[MAX_SOLAR_LIGHTS];
-    vec3 miePhase[MAX_SOLAR_LIGHTS];
+    float phasesR[MAX_SOLAR_LIGHTS];
+    vec3 phasesM[MAX_SOLAR_LIGHTS];
     for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
-      rayleighPhase[source]=0.0;
-      miePhase[source]=vec3(0.0);
+      phasesR[source]=0.0;
+      phasesM[source]=vec3(0.0);
     }
     for(int source=0;source<solarCount;source++){
       frame.sunBase[source]=dot(ray.closestPoint,sunDirection[source]);
       frame.sunSlope[source]=dot(ray.towardCamera,sunDirection[source]);
-      rayleighPhase[source]=scatteringRayleighPhase(frame.sunSlope[source]);
-      miePhase[source]=scatteringMiePhase(frame.sunSlope[source],aerosolAsymmetry);
+      phasesR[source]=rayleighPhase(-frame.sunSlope[source]);
+      phasesM[source]=miePhase(-frame.sunSlope[source],aerosolAsymmetry);
     }
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
-    // Near shells are traversed outside-in, then far shells inside-out.
-    // Each source integral is local to a shell, so foreground extinction
-    // never requires dividing by cumulative transmission.
+    bool hitsGround=impactRadius<groundRadius();
+    CumulativeRadiance previousLight[MAX_SOLAR_LIGHTS];
+    float entryDepth=sqrt(max(0.0,atmosphereRadius*atmosphereRadius-ray.radialSquared));
+    for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
+      previousLight[source]=CumulativeRadiance(vec3(0.0),vec3(0.0));
+      if(source>=solarCount)continue;
+      float r=atmosphereRadius;
+      previousLight[source]=cumulativeScattering(r,-entryDepth/r,
+        (frame.sunBase[source]+entryDepth*frame.sunSlope[source])/r,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
+    }
+    // Dynamic media define intervals, not independent static atlases.
+    // Subtract attenuated cumulative light at consecutive endpoints.
     for(int event=0;event<${maxScatteringShells * 2};event++){
       if(event>=2*count)break;
       bool farSide=event>=count;
@@ -454,19 +464,18 @@ const optics = /* glsl */ `
       previous=next;
       float deckDepth=gasGiant?integrated.a:0.0;
       vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(deckDepth);
-      bool grazing=ray.radialSquared>=low*low;
-      float slot=float(4*shell+(grazing?2:0)+(farSide?1:0));
-      float impact=scatteringImpact(low,high,ray.radialSquared,grazing);
+      vec3 clearThrough=exp(-tau);
       vec3 clearLight=vec3(0.0),deckLight=vec3(0.0);
+      float radius=max(groundRadius(),sqrt(max(0.0,ray.radialSquared+end*end)));
+      bool terminal=abs(end-back)<1e-6||(farSide&&shell==count-1)||(hitsGround&&shell==0);
       for(int source=0;source<solarCount;source++){
         if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
-        float anchorRadius=max(low,impactRadius),anchorZ=farSide?-inner:inner;
-        float dip=scatteringHorizonDip(anchorRadius,minimumLookupRadius());
-        float solarU=solarAnchorCoordinate((frame.sunBase[source]+anchorZ*frame.sunSlope[source])/anchorRadius,dip);
-        vec3 molecular=sampleScattering(slot,impact,frame.sunSlope[source],solarU,0);
-        vec3 aerosol=sampleScattering(slot,impact,frame.sunSlope[source],solarU,1);
-        clearLight+=sunlight[source]*(molecular*rayleighPhase[source]+aerosol*miePhase[source]);
-        if(gasGiant&&deckDepth>.0002)deckLight+=sunlight[source]*sampleScattering(slot,impact,frame.sunSlope[source],solarU,2);
+        CumulativeRadiance nextLight=CumulativeRadiance(vec3(0.0),vec3(0.0));
+        if(!terminal)nextLight=cumulativeScattering(radius,clamp(-end/radius,-1.0,1.0),
+          (frame.sunBase[source]+end*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
+        clearLight+=sunlight[source]*max(vec3(0.0),previousLight[source].gas-clearThrough*nextLight.gas);
+        if(gasGiant)deckLight+=sunlight[source]*max(vec3(0.0),previousLight[source].deck-clearThrough*nextLight.deck);
+        previousLight[source]=nextLight;
       }
       if(gasGiant&&any(greaterThan(deckLight,vec3(0.0)))){
         // Deck albedo is dynamic; sample nearer the dense inner boundary.
@@ -476,12 +485,12 @@ const optics = /* glsl */ `
       }
       float cloudDepth;vec3 dynamicLight;
       dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight);
-      vec3 totalTau=tau+vec3(cloudDepth),through=exp(-totalTau);
+      vec3 totalTau=tau+vec3(cloudDepth),through=clearThrough*exp(-cloudDepth);
       vec3 sourceLight=clearLight;
       vec3 localEmission=dynamicLight+emission*glow;
       if(cloudDepth>0.0||any(greaterThan(localEmission,vec3(0.0)))){
-        vec3 weight=shellWeight(totalTau,through);
-        if(cloudDepth>0.0)sourceLight*=weight/max(shellWeight(tau,exp(-tau)),vec3(1e-8));
+        vec3 weight=sourceWeight(totalTau,through);
+        if(cloudDepth>0.0)sourceLight*=weight/max(sourceWeight(tau,clearThrough),vec3(1e-8));
         sourceLight+=localEmission*weight;
       }
       result.light+=result.transmission*sourceLight;
@@ -619,6 +628,7 @@ export const surfaceShader = /* glsl */ `
     }
     for (int source = 0; source < solarCount; source++) {
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
+      if(atmosphereRadius>1.0)illumination+=sunlight[source]*diffuseIrradiance(max(1.0,length(point)),dot(radialNormal,sunDirection[source]));
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
