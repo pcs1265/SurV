@@ -11,7 +11,7 @@ import { createStartupAssets, type StartupProgress } from './startup-assets';
 import { atmosphereDetails, defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
-import type { SpaceCamera, SpaceScene } from './space-scene';
+import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { createSystemLayer } from './system-layer';
 
 const scaleFlightDuration = 1800;
@@ -51,6 +51,7 @@ interface RenderPerformance {
   realtimePlayback: boolean;
   cameraDistance?: number;
   exposure: ReturnType<typeof createHdrPipeline>['exposureDiagnostics'];
+  reusedCapture: boolean;
 }
 
 type ContextLossDiagnostics = {
@@ -462,6 +463,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         performanceFrame = {
           frameTime: time, interval,
           exposure: hdr.exposureDiagnostics,
+          reusedCapture,
           cpuScene: postStarted - started, cpuPost: postEnded - postStarted, dispatchDelay,
           sceneDrawCalls, postDrawCalls: info.render.calls - sceneDrawCalls,
           triangles: info.render.triangles, points: info.render.points,
