@@ -30,7 +30,10 @@ test('production application navigation and rendering', {timeout:900000}, async(
       const end=performance.now()+timeout;
       let state;
       do{
-        state=await evaluate(`({ok:Boolean(${expression}),error:document.querySelector('.error-page')?.innerText??'',status:document.querySelector('.startup-label')?.textContent??document.querySelector('.flight-status')?.textContent??'',title:document.title})`);
+        try { state=await evaluate(`({ok:Boolean(${expression}),error:document.querySelector('.error-page')?.innerText??'',status:document.querySelector('.startup-label')?.textContent??document.querySelector('.flight-status')?.textContent??'',title:document.title})`); } catch(error) {
+          if(!/Execution context|Cannot find context|Inspected target navigated/.test(String(error)))throw error;
+          await sleep(300);continue;
+        }
         if(state.error&&!allowError)throw Error(label+': '+state.error);
         if(state.ok)return;
         await sleep(300);
@@ -81,7 +84,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
       assert.ok(rows['드로 콜 장면 / HDR']&&!rows['드로 콜 장면 / HDR'].includes('—'),'missing draw-call telemetry');
       const image=await screenshot(name,sceneOnly);
       const pixels=await pixelStats(image);
-      assert.ok(pixels.peak>8&&pixels.lit>0,'blank scene '+name);
+      assert.ok(pixels.peak>24&&pixels.lit>0&&pixels.peak-pixels.mean>5,'blank/flat scene '+name);
       report.scenes.push({name,hash:await evaluate('location.hash'),canvas,rows,pixels});
       console.log('SCENE',name,JSON.stringify({canvas,pixels,draws:rows['드로 콜 장면 / HDR'],resources:rows['텍스처 / 지오메트리']}));
       return image;
@@ -91,8 +94,9 @@ test('production application navigation and rendering', {timeout:900000}, async(
     if(mode==='no-webgl'){
       for(const hash of ['#galaxy','#system/orion/planet/selene','#system/noctis/black-hole/observe']){
         stage=hash;
-        await go(hash);
-        await waitFor(visible('.error-screen'),hash,30000,true);
+        await call('Page.navigate',{url:base+hash});
+        await call('Page.reload',{ignoreCache:true});
+        await waitFor(`location.hash===${JSON.stringify(hash)}&&${visible('.error-screen')}`,hash,60000,true);
         assert.match(await evaluate("document.querySelector('.error-screen h1').textContent"),/그래픽 연결을 시작하지 못했습니다/);
         await screenshot('unavailable-'+hash.split('/').at(-1).replace('#',''));
         report.checks.push(hash+' unavailable');
