@@ -45,7 +45,7 @@ try{
       a.ctx.putImageData(d,0,0);
       return {width:a.c.width,height:a.c.height,mae:total/(count*3),changedFraction:changed/count,peak,diff:a.c.toDataURL('image/png').split(',')[1]};
     })()`);
-    const counters=compareCounters(previous.rows,scene.rows);
+    const counters=compareCounters(previous.rows,scene.rows,['galaxy','galaxy-zoom','galaxy-reset'].includes(scene.name));
     const passed=imagePass(pixels);
     await writeFile(join(output,scene.name+'-diff.png'),Buffer.from(diff,'base64'));
     result.scenes.push({name:scene.name,pixels,passed,counters,timing:{
@@ -69,6 +69,6 @@ for(const s of result.scenes)console.log('| '+[s.name,fmt(s.pixels.mae),fmt(100*
 console.log('\n| Build payload | Base KiB | Candidate KiB | Limit KiB | Result |');
 console.log('|---|---:|---:|---:|---|');
 for(const s of result.build)console.log('| '+[s.key,fmt(s.base/1024),fmt(s.head/1024),fmt(s.maximum/1024),s.passed?'PASS':'FAIL'].join(' | ')+' |');
-console.log('\nFresh-capture scene counter comparisons: '+result.scenes.filter(s=>s.counters.find(c=>c.key==='sceneDraws').comparable).length+'/'+result.scenes.length+'. Cached-vs-fresh scene counters are reported but not gated.');
+console.log('\nFresh-capture scene counter comparisons: '+result.scenes.filter(s=>s.counters.find(c=>c.key==='sceneDraws').comparable).length+'/'+result.scenes.length+'. Only settled fresh galaxy submissions are gated; local resource-bake and cached submissions remain diagnostic.');
 console.log('Startup and CPU/GPU timings are diagnostic only; gzip totals are per-file estimates, not measured network traffic.');
 if(result.failures.length){console.error(result.failures.join('\n'));process.exitCode=1;}
