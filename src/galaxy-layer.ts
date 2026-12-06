@@ -501,7 +501,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   });
   let volumeTarget = createVolumeTarget();
   let spareVolumeTarget = createVolumeTarget();
-  historySource.value = spareVolumeTarget.texture;
   let historyFresh = false;
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
@@ -572,7 +571,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       spareVolumeTarget = previousVolume;
       historySize.value.set(previousVolume.width, previousVolume.height);
     }
-    historySource.value = spareVolumeTarget.texture;
+    historySource.value = useHistory ? spareVolumeTarget.texture : null;
     reuseVolumeHistory.value = useHistory;
     historyFresh = false;
     volumeTarget.setSize(targetWidth, targetHeight);
@@ -700,6 +699,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       laneTexture.dispose();
       historyFresh = false;
       reuseVolumeHistory.value = false;
+      historySource.value = null;
       volumeTarget.dispose();
       spareVolumeTarget.dispose();
       skyMaterial.dispose();
