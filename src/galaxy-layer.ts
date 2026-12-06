@@ -354,9 +354,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   // at a two-triangle diagonal in the expensive volume pass.
   const volumeGeometry = new BufferGeometry();
   volumeGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const volumeSamples = { value: 96 };
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -371,6 +372,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
       uniform bool panorama;
+      uniform int volumeSamples;
       varying vec2 screenPoint;
       ${galacticMedium}
       #if PACKED_SKY == 1
@@ -388,7 +390,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
-        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle);
+        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle, volumeSamples);
         #if PACKED_SKY == 1
           gl_FragColor = encodeStarColor(radiance);
         #else
@@ -462,6 +464,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     // Only the diffuse volume is reconstructed at a reduced grid. Point
     // sprites and all overlays still use the original capture resolution.
     const scale = Math.min(overview ? 1 : .70, Math.sqrt(pixelBudget / (width * height)));
+    volumeSamples.value = pixelBudget < (overview ? 1_100_000 : 220000) ? 64 : 96;
     volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     try {
       renderer.setRenderTarget(volumeTarget);
@@ -492,6 +495,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       ]);
     },
     get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
+    get volumeSampleCount() { return volumeSamples.value; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
