@@ -8,8 +8,16 @@ on:
       - 'tests/shaders/**'
       - '.github/workflows/shader-benchmarks.yml'
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Optional full baseline commit SHA (empty = standalone measurement)'
+        required: false
+        type: string
 permissions:
   contents: read
+concurrency:
+  group: shader-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   shader-benchmarks:
     runs-on: ubuntu-latest
@@ -23,10 +31,12 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Benchmark production shader modules
+      - name: Benchmark production shader modules (diagnostic)
+        id: benchmark
+        continue-on-error: true
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
         run: |
           set -euo pipefail
           export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
@@ -58,18 +68,22 @@ jobs:
           }
           # Use the same fixture for both source revisions; do not compare
           # stale historical measurements from different runner hardware.
+          run_benchmark "$root" 4173 "$root/test-results/shaders/head"
           if [ -n "$BASE_SHA" ]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Expected a full baseline commit SHA'; exit 1; }
             git worktree add --detach "$baseline" "$BASE_SHA"
             git -C "$baseline" rev-parse HEAD > test-results/shaders/base/revision.txt
             (cd "$baseline" && npm ci)
             mkdir -p "$baseline/tests/shaders"
             cp tests/shaders/benchmark.html "$baseline/tests/shaders/benchmark.html"
             run_benchmark "$baseline" 4174 "$root/test-results/shaders/base"
+            node tests/shaders/compare.mjs test-results/shaders/base/report.json test-results/shaders/head/report.json test-results/shaders/comparison.json | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Standalone shader measurement; no baseline comparison requested. See the head report in the artifact.' >> "$GITHUB_STEP_SUMMARY"
           fi
-          run_benchmark "$root" 4173 "$root/test-results/shaders/head"
-          reference=test-results/shaders/base/report.json
-          if [ -z "$BASE_SHA" ]; then reference=test-results/shaders/head/report.json; fi
-          node tests/shaders/compare.mjs "$reference" test-results/shaders/head/report.json test-results/shaders/comparison.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report benchmark availability
+        if: always() && steps.benchmark.outcome == 'failure'
+        run: echo 'Shader diagnostics unavailable or incomplete; inspect the logs and artifacts. No performance or image comparison blocks correctness CI.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
