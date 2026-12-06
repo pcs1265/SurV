@@ -30,7 +30,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
       const end=performance.now()+timeout;
       let state;
       do{
-        try { state=await evaluate(`({ok:Boolean(${expression}),error:document.querySelector('.error-page')?.innerText??'',status:document.querySelector('.startup-label')?.textContent??document.querySelector('.flight-status')?.textContent??'',title:document.title})`); } catch(error) {
+        try { state=await evaluate(`({ok:Boolean(${expression}),error:(()=>{const e=document.querySelector('.error-page:not([hidden])');return e&&e.getClientRects().length?e.innerText+'\\n'+(e.querySelector('pre')?.textContent??''):''})(),status:document.querySelector('.startup-label')?.textContent??document.querySelector('.flight-status')?.textContent??'',title:document.title})`); } catch(error) {
           if(!/Execution context|Cannot find context|Inspected target navigated/.test(String(error)))throw error;
           await sleep(300);continue;
         }
@@ -90,13 +90,12 @@ test('production application navigation and rendering', {timeout:900000}, async(
       return image;
     }
     const started=performance.now();
-    await call('Page.navigate',{url:base+'#galaxy'});
     if(mode==='no-webgl'){
       for(const hash of ['#galaxy','#system/orion/planet/selene','#system/noctis/black-hole/observe']){
         stage=hash;
-        await call('Page.navigate',{url:base+hash});
-        await call('Page.reload',{ignoreCache:true});
-        await waitFor(`location.hash===${JSON.stringify(hash)}&&${visible('.error-screen')}`,hash,60000,true);
+        const url=new URL(base);url.searchParams.set('test-route',hash.slice(1));url.hash=hash;
+        await call('Page.navigate',{url:url.href});
+        await waitFor(`location.href===${JSON.stringify(url.href)}&&${visible('.error-screen')}`,hash,60000,true);
         assert.match(await evaluate("document.querySelector('.error-screen h1').textContent"),/그래픽 연결을 시작하지 못했습니다/);
         await screenshot('unavailable-'+hash.split('/').at(-1).replace('#',''));
         report.checks.push(hash+' unavailable');
@@ -104,6 +103,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
       return;
     }
 
+    await call('Page.navigate',{url:base+'#galaxy'});
     stage='galaxy startup';
     await sceneReady('은하 지도');
     report.startupMs=performance.now()-started;
@@ -178,6 +178,8 @@ test('production application navigation and rendering', {timeout:900000}, async(
     report.checks.push('all scene transitions');
   }catch(error){
     report.failure={stage,message:error.stack??String(error)};
+    console.error('FAILED STAGE',stage,error.message);
+    for(const event of browser.events.filter(e=>e.method==='Runtime.exceptionThrown'||e.method==='Log.entryAdded'&&e.params.entry.level==='error').slice(-10))console.error(JSON.stringify(event));
     try{const data=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(output,'failure.png'),Buffer.from(data.data,'base64'));}catch{}
     try{await writeFile(join(output,'failure.html'),await evaluate('document.documentElement.outerHTML'));}catch{}
     throw error;
