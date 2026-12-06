@@ -466,9 +466,16 @@ const optics = /* glsl */ `
       }
       float cloudDepth;vec3 dynamicLight;
       dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight);
-      vec3 totalTau=tau+vec3(cloudDepth),weight=shellWeight(totalTau);
-      result.light+=result.transmission*(clearLight*weight/max(shellWeight(tau),vec3(1e-8))+(dynamicLight+emission*glow)*weight);
-      result.transmission*=exp(-totalTau);
+      vec3 totalTau=tau+vec3(cloudDepth),through=exp(-totalTau);
+      vec3 sourceLight=clearLight;
+      vec3 localEmission=dynamicLight+emission*glow;
+      if(cloudDepth>0.0||any(greaterThan(localEmission,vec3(0.0)))){
+        vec3 weight=shellWeight(totalTau,through);
+        if(cloudDepth>0.0)sourceLight*=weight/max(shellWeight(tau,exp(-tau)),vec3(1e-8));
+        sourceLight+=localEmission*weight;
+      }
+      result.light+=result.transmission*sourceLight;
+      result.transmission*=through;
       if(all(lessThan(result.transmission,vec3(1e-8)))){
         result.transmission=vec3(0.0);break;
       }

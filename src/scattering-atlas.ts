@@ -51,9 +51,9 @@ export const scatteringAtlasLookup = /* glsl */ `
     vec3 b = decodeScattering(textureLod(scatteringAtlas,(xy+vec2(second*n.z,0.0))/size,0.0).rgb);
     return mix(a,b,fract(p));
   }
-  vec3 shellWeight(vec3 tau) {
+  vec3 shellWeight(vec3 tau,vec3 through) {
     return mix(vec3(1.0)-tau*(.5-tau/6.0),
-      (vec3(1.0)-exp(-tau))/max(tau,vec3(1e-6)),step(vec3(.001),tau));
+      (vec3(1.0)-through)/max(tau,vec3(1e-6)),step(vec3(.001),tau));
   }
 `;
 

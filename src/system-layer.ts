@@ -359,7 +359,12 @@ function createPlanetMesh(
       });
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, ...boundaries);
       optics.layerBoundaries.value = boundaries;
-      scatteringRadii = optics.atmosphereRadius.value > 1 ? scatteringShellRadii(optics.atmosphereRadius.value, optics.scaleHeights.value.x, gasGiant, boundaries) : [];
+      // Density-only boundaries are baked into the source integral, not
+      // iterated on screen. Split only at dynamic media / emission boundaries.
+      const dynamicBoundaries = layers.flatMap(layer => [1 + layer.altitude, 1 + layer.altitude + atmosphereLayerThickness(layer)]);
+      const glow = planet.appearance.atmosphere?.airglow;
+      if (glow) dynamicBoundaries.push(1 + glow.altitude - 2 * glow.width, 1 + glow.altitude + 2 * glow.width);
+      scatteringRadii = optics.atmosphereRadius.value > 1 ? scatteringShellRadii(optics.atmosphereRadius.value, optics.scaleHeights.value.x, gasGiant, dynamicBoundaries) : [];
       if (scattering && scatteringKey !== scatteringBaker.key(optics, scatteringRadii)) releaseScattering();
       if (solarTable && solarKey !== solarBaker.key(optics)) {
         solarTable.release();
