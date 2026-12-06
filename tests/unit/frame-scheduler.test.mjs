@@ -85,7 +85,7 @@ test('adaptive quality reduces on overload, recovers on stable frames and resets
   assert.equal(draw(),.4);
   for(let i=0;i<80;i++)draw(100,0,0,true);
   // Intentional playback gaps must not themselves trigger overload.
-  assert.ok(draw(100,0,0,true)>=.4);
+  assert.equal(draw(100,0,0,true),1);
 }));
 test('GPU timing separates scene and post work and ignores disjoint results',()=>withFrameClock(clock=>{
   const timer={TIME_ELAPSED_EXT:1,GPU_DISJOINT_EXT:2};
