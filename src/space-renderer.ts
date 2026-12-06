@@ -49,6 +49,8 @@ interface RenderPerformance {
   galaxyVolumeTranslatedReprojection?: boolean;
   galaxyVolumeCheckerboard?: boolean;
   galaxyVolumeSupportUpscale?: boolean;
+  galaxySubmittedStars?: number;
+  galaxyTotalStars?: number;
   flying: boolean;
   realtimePlayback: boolean;
   cameraDistance?: number;
@@ -483,6 +485,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           galaxyVolumeTranslatedReprojection: progress === 0 ? galaxyLayer.volumeTranslatedReprojection : undefined,
           galaxyVolumeCheckerboard: progress === 0 ? galaxyLayer.volumeCheckerboard : undefined,
           galaxyVolumeSupportUpscale: progress === 0 ? galaxyLayer.volumeSupportUpscale : undefined,
+          galaxySubmittedStars: progress === 0 ? galaxyLayer.submittedStars : undefined,
+          galaxyTotalStars: progress === 0 ? galaxyLayer.totalStars : undefined,
           flying, realtimePlayback: slowPlayback,
           cameraDistance: camera ? Math.hypot(
             camera.position[0] - camera.target[0], camera.position[1] - camera.target[1], camera.position[2] - camera.target[2],

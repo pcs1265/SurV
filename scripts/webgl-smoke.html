@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
-import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, NearestFilter, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, NearestFilter, OrthographicCamera, Points, Scene, ShaderMaterial, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { createGpuExposureHistogram } from '/src/gpu-exposure-histogram.ts';
 import { meterDominantLuminance, exposureFromHistogram, width, height, bins } from '/src/exposure-model.ts';
 import { createHdrPipeline } from '/src/hdr-pipeline.ts';
@@ -77,6 +77,35 @@ try {
   if (!upscale.some((v,i)=>i%4!==3&&v>0)) throw new Error('empty reconstructed sky');
   capture(1100000,distant);
   if (layer.volumeSupportUpscale) throw new Error('native resolution unexpectedly reconstructed');
+  // A camera facing away from the galaxy should submit only the visible
+  // background clusters. Ensure the actual indexed POINTS draw executes.
+  capture(110001,{...frame,forward:[0,1,0]});
+  if (!(layer.submittedStars > 0 && layer.submittedStars < layer.totalStars*.5)) throw new Error('star culling not selected');
+  const submittedStars = layer.submittedStars, totalStars = layer.totalStars;
+  // Verify the atlas-addressing assumption on the real WebGL backend:
+  // gl_VertexID is the original indexed vertex, not its draw-order ordinal.
+  const idGeometry = new BufferGeometry();
+  idGeometry.setAttribute('position',new Float32BufferAttribute(new Float32Array(24),3));
+  idGeometry.setIndex([1,3,6]);
+  const idMaterial = new ShaderMaterial({
+    vertexShader:'varying float id; void main(){id=float(gl_VertexID+1);gl_Position=vec4(2.0*(float(gl_VertexID)+0.5)/8.0-1.0,0.0,0.0,1.0);gl_PointSize=1.0;}',
+    fragmentShader:'varying float id;void main(){gl_FragColor=vec4(id/255.0,0.0,0.0,1.0);}',
+    depthTest:false,depthWrite:false,toneMapped:false
+  });
+  const idScene = new Scene(), idPoints = new Points(idGeometry,idMaterial);
+  idPoints.frustumCulled=false;idScene.add(idPoints);
+  const idTarget = new WebGLRenderTarget(8,1,{depthBuffer:false});
+  const oldClear=renderer.getClearColor(new Color()),oldAlpha=renderer.getClearAlpha();
+  try {
+    renderer.setRenderTarget(idTarget);renderer.setClearColor(0,0);renderer.clear();
+    renderer.render(idScene,new OrthographicCamera());
+    const values=new Uint8Array(32);
+    renderer.readRenderTargetPixels(idTarget,0,0,8,1,values);
+    for(let i=0;i<8;i++)if(values[4*i]!==([1,3,6].includes(i)?i+1:0))throw new Error('indexed star atlas ID mismatch');
+  } finally {
+    renderer.setRenderTarget(output);renderer.setClearColor(oldClear,oldAlpha);
+    idGeometry.dispose();idMaterial.dispose();idTarget.dispose();
+  }
   // Exercise real HDR capture, metering and composite shaders. Substitute
   // synchronous readback only in this smoke test for deterministic completion
   // with headless virtual time; production retains asynchronous readback.
@@ -159,7 +188,7 @@ try {
     if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
   }
   renderer.readRenderTargetPixelsAsync = asyncRead;
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, reads, renderer: gl.getParameter(gl.RENDERER) });
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
