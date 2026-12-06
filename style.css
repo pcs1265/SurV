@@ -721,6 +721,28 @@ h1, h2, h3, p { margin: 0; }
   .startup-orbit-satellite { animation: startup-revolution 12s linear infinite; }
 }
 @keyframes startup-revolution { to { transform: rotate(360deg); } }
+
+/* Keep the boot overlay over the already rendered scene until the reveal ends. */
+.startup-screen[data-exiting="true"] {
+  animation: startup-reveal 640ms cubic-bezier(.32, 0, .2, 1) both;
+}
+.startup-screen[data-exiting="true"] .startup-content {
+  animation: startup-content-exit 440ms var(--ease-out) both;
+}
+.startup-screen[data-exiting="true"] .startup-orbit-satellite { animation-play-state: paused; }
+@keyframes startup-reveal {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes startup-content-exit {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.035); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .startup-screen[data-exiting="true"], .startup-screen[data-exiting="true"] .startup-content {
+    animation-duration: 1ms;
+  }
+}
 @media (max-height: 480px) {
   .startup-content { gap: 5px; }
   .startup-orbit { width: 64px; margin-bottom: 2px; }

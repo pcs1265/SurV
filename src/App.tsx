@@ -286,6 +286,7 @@ export function App() {
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [startup, setStartup] = useState<StartupProgress>({ label: '렌더링 엔진 초기화' });
   const [bootComplete, setBootComplete] = useState(false);
+  const [startupDismissed, setStartupDismissed] = useState(false);
   const [graphicsSettings, setGraphicsSettings] = useState(readGraphicsSettings);
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
   const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
@@ -321,8 +322,9 @@ export function App() {
     : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
-  const booting = !gpuIssue && !bootComplete && (!startup.ready || Boolean(destination && !available));
-  const busy = booting || travelling || (inGalaxy && waitingForObservation);
+  const startupVisible = !gpuIssue && !startupDismissed;
+  const startupExiting = startupVisible && bootComplete && startup.ready && (!destination || available);
+  const busy = startupVisible || travelling || (inGalaxy && waitingForObservation);
   const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
     : (inGalaxy || viewing) && !available ? loadingMessage : '';
@@ -389,8 +391,20 @@ export function App() {
   }, [handleRendererError, rendererAttempt]);
 
   useEffect(() => {
-    if (startup.ready && (!destination || available)) setBootComplete(true);
-  }, [startup.ready, destination, available]);
+    if (!gpuIssue && startup.ready && (!destination || available)) setBootComplete(true);
+  }, [gpuIssue, startup.ready, destination, available]);
+
+  const dismissStartup = useCallback(() => setStartupDismissed(true), []);
+  useEffect(() => {
+    if (!startupExiting) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      dismissStartup();
+      return;
+    }
+    // Safety net if the browser suppresses the animationend event.
+    const timeout = window.setTimeout(dismissStartup, 850);
+    return () => window.clearTimeout(timeout);
+  }, [startupExiting, dismissStartup]);
 
   useEffect(() => {
     renderer?.setGraphicsSettings(graphicsSettings);
@@ -457,8 +471,8 @@ export function App() {
 
   return (
     <>
-      {booting && <StartupScreen progress={startup} />}
-      <header className="topbar" hidden={unavailable} inert={recovering || booting}>
+      {startupVisible && <StartupScreen progress={startup} exiting={startupExiting} onExited={dismissStartup} />}
+      <header className="topbar" hidden={unavailable} inert={recovering || startupVisible}>
         <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
@@ -502,7 +516,7 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main" hidden={unavailable} inert={recovering || booting}>
+      <main ref={main} className="app-main" hidden={unavailable} inert={recovering || startupVisible}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
@@ -622,6 +636,7 @@ export function App() {
             setRenderer(undefined);
             setStartup({ label: '렌더링 엔진 초기화' });
             setBootComplete(false);
+            setStartupDismissed(false);
             setGpuIssue(undefined);
             setRendererAttempt(attempt => attempt + 1);
           }} />

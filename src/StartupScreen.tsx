@@ -10,7 +10,11 @@ const stages = [
 ];
 const number = new Intl.NumberFormat('ko-KR');
 
-export function StartupScreen({ progress }: { progress: StartupProgress }) {
+export function StartupScreen({ progress, exiting, onExited }: {
+  progress: StartupProgress;
+  exiting: boolean;
+  onExited: () => void;
+}) {
   const step = progress.ready ? stages.length : Math.max(1, stages.indexOf(progress.label) + 1);
   const measured = !progress.ready && progress.total !== undefined && progress.total > 0;
   const total = measured ? progress.total! : 0;
@@ -18,7 +22,10 @@ export function StartupScreen({ progress }: { progress: StartupProgress }) {
   const percent = measured ? Math.floor(100 * completed / total) : undefined;
 
   return (
-    <section className="startup-screen" aria-label="SurV 시작">
+    <section className="startup-screen" data-exiting={exiting} aria-label="SurV 시작"
+      onAnimationEnd={event => {
+        if (exiting && event.target === event.currentTarget && event.animationName === 'startup-reveal') onExited();
+      }}>
       <div className="startup-content">
         <div className="startup-orbit" aria-hidden="true">
           <span className="startup-orbit-track" />
@@ -33,12 +40,12 @@ export function StartupScreen({ progress }: { progress: StartupProgress }) {
             <span aria-label={`전체 5단계 중 ${step}단계`}>{String(step).padStart(2, '0')} / 05</span>
           </div>
           <div className="startup-stages" aria-hidden="true">
-            {stages.map((stage, index) => <i key={stage} className={index + 1 < step ? 'is-done' : index + 1 === step ? 'is-current' : undefined} />)}
+            {stages.map((stage, index) => <i key={stage} className={exiting || index + 1 < step ? 'is-done' : index + 1 === step ? 'is-current' : undefined} />)}
           </div>
-          <p className="startup-label" role="status">{progress.label}</p>
-          <progress aria-label={measured ? '행성 리소스 준비 진행률' : progress.label}
-            max={measured ? total : undefined} value={measured ? completed : undefined} />
-          <p className="startup-hint">{measured
+          <p className="startup-label" role="status">{exiting ? '탐사 준비 완료' : progress.label}</p>
+          <progress aria-label={exiting ? '탐사 준비 완료' : measured ? '행성 리소스 준비 진행률' : progress.label}
+            max={exiting ? 1 : measured ? total : undefined} value={exiting ? 1 : measured ? completed : undefined} />
+          <p className="startup-hint">{exiting ? '탐사를 시작합니다.' : measured
             ? `${number.format(completed)} / ${number.format(total)} · ${percent}%`
             : progress.ready ? '탐사 화면을 표시하는 중입니다.' : '탐사를 위한 시스템을 준비하고 있습니다.'}</p>
         </div>
