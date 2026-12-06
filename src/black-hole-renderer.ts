@@ -20,6 +20,7 @@ export function createBlackHoleRenderer(
     skyTraces: { value: null as Texture | null },
     useSkyTraces: { value: false },
     orbitTable: { value: null as Texture | null },
+    orbitExitTable: { value: null as Texture | null },
     orbitTableReady: { value: false },
     orbitTableLinear: { value: false },
     ...sky.starUniforms,
@@ -161,7 +162,7 @@ export function createBlackHoleRenderer(
         float orbitDirection = radialSpeed > 0.0 ? -1.0 : 1.0;
         if (hasOrbitColumn(impact, criticalImpact)) {
           column = orbitColumn(impact, criticalImpact);
-          tableExit = orbitSample(column, 0.0).z;
+          tableExit = orbitExit(column);
           if (radialSpeed < 0.0 && u <= outerU && impact * u <= 0.88) {
             // Retain the cheap quadrature for distant incoming observers.
             observerAngle = orbitObserverAngle(impact, u);
@@ -178,15 +179,13 @@ export function createBlackHoleRenderer(
           float exitAngle = orbitDirection < 0.0 ? observerAngle : (tableExit < 0.0 ? -1.0 : tableExit - observerAngle);
           float tableSpan = orbitDirection < 0.0 ? observerAngle : (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle;
           float maxAngle = min(328.0 * stepSize, tableSpan);
-          if (exitAngle >= 0.0 && exitAngle <= maxAngle) {
-            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
-            maxAngle = exitAngle;
-          }
+          bool escapes = exitAngle >= 0.0 && exitAngle <= maxAngle;
+          if (escapes) maxAngle = exitAngle;
           // Disk crossings are pi apart in the ray plane. Sample only these
           // locations instead of marching every intermediate angular step.
           for (int hitIndex = 0; hitIndex < 5; hitIndex++) {
             if (crossing >= maxAngle) break;
-            vec2 state = orbitSample(column, observerAngle + orbitDirection * crossing).xy;
+            vec2 state = orbitSample(column, observerAngle + orbitDirection * crossing);
             float diskU = state.x;
             if (diskU > outerU && diskU < innerU) {
               float c = cos(crossing), s = sin(crossing);
@@ -198,6 +197,11 @@ export function createBlackHoleRenderer(
               if (emission.a >= 0.999) break;
             }
             crossing += pi;
+          }
+          // At exactly opaque coverage the background term is zero. Defer
+          // the sky texture and star-cell queries until visibility is known.
+          if (escapes && emission.a < 1.0) {
+            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
           }
           gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
           return;
@@ -255,9 +259,11 @@ export function createBlackHoleRenderer(
       orbits = createBlackHoleOrbitTable(renderer);
       if (orbits) {
         uniforms.orbitTable.value = orbits.texture;
+        uniforms.orbitExitTable.value = orbits.exitTexture;
         uniforms.orbitTableLinear.value = orbits.linear;
         uniforms.orbitTableReady.value = true;
         renderer.initTexture(orbits.texture);
+        renderer.initTexture(orbits.exitTexture);
       }
     }
   }

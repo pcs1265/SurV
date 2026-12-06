@@ -151,7 +151,7 @@ const optics = /* glsl */ `
       // If even its highest possible cloud top is below this sample, the
       // original vertical profile is exactly zero. Avoid all noise reads.
       float maximumTop = mix(0.35, 1.0, min(1.0, weather.g + (cloudDetail ? 0.11 : 0.0)));
-      if (sampleHeight >= maximumTop) return vec2(0.0);
+      if (weather.r <= 0.0 || sampleHeight >= maximumTop) return vec2(0.0);
       if (cloudDetail && weather.r > 0.0) {
         vec3 parcel = rotatedParcel + float(layer) * 2.74;
         float eddy = cloudNoise(parcel * 81.0);
@@ -176,7 +176,7 @@ const optics = /* glsl */ `
       vec3 bodySun = bodySunDirection[source];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
         vec4 parameters = layerParameters[layer];
-        if (parameters.y >= 0.0) continue;
+        if (parameters.y >= 0.0 || parameters.z <= 0.0) continue;
         float radius = parameters.x + parameters.w * 0.45;
         float depth = -towardSun + sqrt(max(0.0, radius * radius - impactSquared));
         vec3 normal = normalize(bodyGround + depth * bodySun);
@@ -245,7 +245,8 @@ const optics = /* glsl */ `
       bool activeLayers[ATMOSPHERE_LAYERS];
       for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) activeLayers[layer] = false;
       if (weatherReady) {
-        float midRadius = length(ray.closestPoint + 0.5 * (front + back) * ray.towardCamera);
+        float midpoint = 0.5 * (front + back);
+        float midRadius = sqrt(max(0.0, ray.radialSquared + midpoint * midpoint));
         vec2 magneticBack = (magneticClosest + back * magneticSlope).xz;
         vec2 magneticSpan = magneticSlope.xz * (front - back);
         float maxRadius = sqrt(ray.radialSquared + max(front * front, back * back));
@@ -254,6 +255,7 @@ const optics = /* glsl */ `
           vec4 parameters = layerParameters[layer];
           if (midRadius <= parameters.x || midRadius >= parameters.x + parameters.w) continue;
           bool cloud = parameters.y < 0.0;
+          if (cloud && parameters.z <= 0.0) continue;
           if (cloud || mayCrossAurora(minimumFootprint, parameters, hydrogenAuroras[layer])) {
             activeLayers[layer] = true;
             inLayer = true;
@@ -352,23 +354,38 @@ const optics = /* glsl */ `
       vec3 cloudIllumination = vec3(0.0);
       float visibilityRadius = max(1.0, radius);
       float horizonDip = gasGiant ? 0.0 : sqrt(1.0 - 1.0 / max(1.0, radiusSquared));
-      float solarRow = solarTableRow(radius);
+      // When this interval has no scattering or illuminated emission, the
+      // solar lookup cannot affect the transport. Airglow and aurora remain
+      // independent sources, and all absorption is retained.
+      bool needsDeckLight = deckDepth > 0.0002;
+      bool needsCloudLight = cloudDepth > 0.0001;
+      bool needsGasLight = (segment.x > 0.0 && any(greaterThan(molecularCoefficient, vec3(0.0))))
+        || (segment.y > 0.0 && any(greaterThan(aerosolScattering, vec3(0.0))));
+      float solarRow = 0.0;
+      bool solarRowReady = false;
       for (int source = 0; source < solarCount; source++) {
+        if (!needsGasLight && !needsDeckLight && !needsCloudLight) break;
+        if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
         float alongSun = solarAlong[source];
         float visibleSun = sunVisibility(alongSun, visibilityRadius, horizonDip, source);
         if (visibleSun <= 0.0) continue;
-        illuminated = true;
+        if (!solarRowReady) {
+          solarRow = solarTableRow(radius);
+          solarRowReady = true;
+        }
         vec3 direct = sunTransmission(radiusSquared, inverseRadius, alongSun, solarRow) * visibleSun * sunlight[source];
-        intervalLight += direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
-        deckIllumination += direct;
-        cloudIllumination += cloudLight[source] * direct;
+        if (!any(greaterThan(direct, vec3(0.0)))) continue;
+        illuminated = true;
+        if (needsGasLight) intervalLight += direct * (phase.rayleigh[source] * segment.x + phase.mie[source] * segment.y);
+        if (needsDeckLight) deckIllumination += direct;
+        if (needsCloudLight) cloudIllumination += cloudLight[source] * direct;
       }
-      if (illuminated && deckDepth > 0.0002) {
+      if (illuminated && needsDeckLight) {
         vec2 uv = cloudUv(normalize(bodyClosest + z * bodySlope), atmosphereMotion.x, atmosphereMotion.y);
         vec3 color = sRGBTransferEOTF(textureLod(terrain, uv, 0.0)).rgb;
         intervalLight += deckDepth * color * deckIllumination;
       }
-      if (cloudDepth > 0.0001) intervalLight += cloudIllumination;
+      if (needsCloudLight) intervalLight += cloudIllumination;
       result.light += result.transmission * meanThrough * intervalLight;
       result.transmission *= through;
       // A small residual can still show a bright HDR star through an opaque column.
@@ -420,6 +437,7 @@ const optics = /* glsl */ `
         if (depth < back) break;
         traceAtmosphereSegment(ray, phase, cursor, depth, sampleLength, raySampleScale, previous, result);
         cursor = depth;
+        if (!any(greaterThan(result.transmission, vec3(0.0)))) return result;
       }
     #endif
     traceAtmosphereSegment(ray, phase, cursor, back, sampleLength, raySampleScale, previous, result);
@@ -541,6 +559,7 @@ export const surfaceShader = /* glsl */ `
       aerosolWeight = aerosolScattering * scaleHeights.y / totalDepth;
     }
     for (int source = 0; source < solarCount; source++) {
+      if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
@@ -561,6 +580,9 @@ export const surfaceShader = /* glsl */ `
         // roughly half the surface optical column before scattering.
         reflected += skyFresnel * visibility * sunlight[source] * sqrt(max(vec3(0.0), transmitted)) * skyRadiance;
       }
+      // Neither terrain shadowing nor cloud attenuation can restore light
+      // lost in an already opaque solar column.
+      if (!any(greaterThan(transmitted, vec3(0.0)))) continue;
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
       // The reflected sky was accumulated above; a fully blocked direct ray
       // contributes no surface or liquid light regardless of its cloud column.

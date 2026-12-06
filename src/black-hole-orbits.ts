@@ -1,4 +1,4 @@
-import { DataTexture, FloatType, LinearFilter, NearestFilter, RGBAFormat, WebGLRenderer } from 'three';
+import { DataTexture, FloatType, LinearFilter, NearestFilter, RGFormat, RedFormat, WebGLRenderer } from 'three';
 import { criticalImpact } from './black-hole';
 
 const columnsPerBranch = 384;
@@ -25,13 +25,14 @@ function impactAt(column: number) {
 }
 
 function trajectoryData() {
-  const data = new Float32Array(columns * rows * 4);
+  const data = new Float32Array(columns * rows * 2);
+  const exits = new Float32Array(columns);
   const h = angleStep, h2 = h * h;
   for (let column = 0; column < columns; column++) {
     let u = 0, velocity = 1 / impactAt(column);
     let exit = -1, finished = false;
     for (let row = 0; row < rows; row++) {
-      const index = (row * columns + column) * 4;
+      const index = (row * columns + column) * 2;
       data[index] = u;
       data[index + 1] = velocity;
       if (finished || row === rows - 1) continue;
@@ -52,25 +53,30 @@ function trajectoryData() {
       }
       velocity = nextVelocity;
     }
-    // Duplicate the exit angle along the column so the same lookup is valid
-    // at any angular coordinate. Negative means capture, not escape.
-    for (let row = 0; row < rows; row++) data[(row * columns + column) * 4 + 2] = exit;
+    // Exit angle is constant along the trajectory. Store it just once.
+    // Negative means capture, not escape.
+    exits[column] = exit;
   }
-  return data;
+  return { data, exits };
 }
 
 export function createBlackHoleOrbitTable(renderer: WebGLRenderer) {
   if (renderer.capabilities.maxTextureSize < Math.max(columns, rows)) return;
   const linear = renderer.extensions.has('OES_texture_float_linear');
-  const texture = new DataTexture(trajectoryData(), columns, rows, RGBAFormat, FloatType);
-  texture.minFilter = texture.magFilter = linear ? LinearFilter : NearestFilter;
-  texture.generateMipmaps = false;
-  texture.needsUpdate = true;
-  return { texture, linear, dispose() { texture.dispose(); } };
+  const { data, exits } = trajectoryData();
+  const texture = new DataTexture(data, columns, rows, RGFormat, FloatType);
+  const exitTexture = new DataTexture(exits, columns, 1, RedFormat, FloatType);
+  for (const table of [texture, exitTexture]) {
+    table.minFilter = table.magFilter = linear ? LinearFilter : NearestFilter;
+    table.generateMipmaps = false;
+    table.needsUpdate = true;
+  }
+  return { texture, exitTexture, linear, dispose() { texture.dispose(); exitTexture.dispose(); } };
 }
 
 export const blackHoleOrbitLookup = /* glsl */ `
   uniform highp sampler2D orbitTable;
+  uniform highp sampler2D orbitExitTable;
   uniform bool orbitTableReady;
   uniform bool orbitTableLinear;
   const float orbitMinImpact = ${minImpact.toFixed(2)};
@@ -91,17 +97,25 @@ export const blackHoleOrbitLookup = /* glsl */ `
     return t * last;
   }
 
-  vec3 orbitSample(float column, float angle) {
+  float orbitExit(float column) {
+    float x = clamp(column, 0.0, orbitTableSize.x - 1.0);
+    if (orbitTableLinear) return texture2D(orbitExitTable, vec2((x + 0.5) / orbitTableSize.x, 0.5)).r;
+    int lo = int(floor(x)), hi = min(lo + 1, int(orbitTableSize.x) - 1);
+    return mix(texelFetch(orbitExitTable, ivec2(lo, 0), 0).r,
+      texelFetch(orbitExitTable, ivec2(hi, 0), 0).r, fract(x));
+  }
+
+  vec2 orbitSample(float column, float angle) {
     vec2 cell = clamp(vec2(column, angle / orbitAngleStep), vec2(0.0), orbitTableSize - 1.0);
     if (orbitTableLinear) {
-      return texture2D(orbitTable, (cell + 0.5) / orbitTableSize).rgb;
+      return texture2D(orbitTable, (cell + 0.5) / orbitTableSize).rg;
     }
     // WebGL2 supports float textures even without float linear filtering.
     ivec2 lo = ivec2(floor(cell));
     ivec2 hi = min(lo + ivec2(1), ivec2(orbitTableSize) - ivec2(1));
     vec2 t = fract(cell);
-    vec3 a = mix(texelFetch(orbitTable, lo, 0).rgb, texelFetch(orbitTable, ivec2(hi.x, lo.y), 0).rgb, t.x);
-    vec3 b = mix(texelFetch(orbitTable, ivec2(lo.x, hi.y), 0).rgb, texelFetch(orbitTable, hi, 0).rgb, t.x);
+    vec2 a = mix(texelFetch(orbitTable, lo, 0).rg, texelFetch(orbitTable, ivec2(hi.x, lo.y), 0).rg, t.x);
+    vec2 b = mix(texelFetch(orbitTable, ivec2(lo.x, hi.y), 0).rg, texelFetch(orbitTable, hi, 0).rg, t.x);
     return mix(a, b, t.y);
   }
 
@@ -139,7 +153,7 @@ export const blackHoleOrbitLookup = /* glsl */ `
       }
     }
     observerAngle = mix(lo, hi, clamp((u - lowerU) / max(1e-8, upperU - lowerU), 0.0, 1.0));
-    vec2 state = orbitSample(column, observerAngle).xy;
+    vec2 state = orbitSample(column, observerAngle);
     // Reject ill-conditioned turning points and interpolation errors. The
     // original RKN solver remains the reference for these rays.
     return abs(state.x - u) <= 0.0002
