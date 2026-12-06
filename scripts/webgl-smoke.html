@@ -3,11 +3,13 @@
 <head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
-import { WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Color, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createHdrPipeline } from '/src/hdr-pipeline.ts';
+import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
 import { createGalaxyLayer } from '/src/galaxy-layer.ts';
 const result = document.getElementById('result');
 window.addEventListener('error', event => { result.textContent = 'FAIL: ' + event.message; });
-let renderer, layer, output;
+let renderer, layer, output, hdr;
 try {
   renderer = new WebGLRenderer({ antialias: false });
   renderer.setSize(33, 25);
@@ -45,11 +47,54 @@ try {
   if (error > Math.max(8, peak * 0.15)) throw new Error('large checkerboard difference: ' + error);
   capture(1100000);
   if (layer.volumeCheckerboard || layer.volumeSampleCount !== 96) throw new Error('high quality not restored');
-  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, renderer: gl.getParameter(gl.RENDERER) });
+  // Exercise real HDR capture, metering and composite shaders. Substitute
+  // synchronous readback only in this smoke test for deterministic completion
+  // with headless virtual time; production retains asynchronous readback.
+  renderer.setRenderTarget(null);
+  hdr = createHdrPipeline(renderer, { depthBuffer: false });
+  const settings = { ...defaultGraphicsSettings, exposureMode: 'auto' };
+  const asyncRead = renderer.readRenderTargetPixelsAsync;
+  let reads = 0;
+  renderer.readRenderTargetPixelsAsync = async (target, x, y, w, h, buffer) => {
+    reads++;
+    renderer.readRenderTargetPixels(target, x, y, w, h, buffer);
+    return buffer;
+  };
+  const start = performance.now();
+  function captureExposure(time, brightness) {
+    hdr.configure(settings, time);
+    hdr.begin(33, 25, undefined, false);
+    // Opaque clear prevents the test renderer's default premultiplied alpha from zeroing RGB.
+    renderer.setClearColor(new Color().setRGB(brightness, brightness, brightness), 1);
+    renderer.clear();
+    hdr.present(true, time, () => {});
+  }
+  captureExposure(start, .02);
+  await Promise.resolve();
+  const first = hdr.exposureDiagnostics;
+  if (first.targetEV >= 15) throw new Error('bright test capture measured as dark: ' + JSON.stringify(first));
+  captureExposure(start + 130, .001);
+  await Promise.resolve();
+  const before = hdr.exposureDiagnostics;
+  hdr.configure(settings, start + 146);
+  const after = hdr.exposureDiagnostics;
+  if (before.buffer === 'RGBA16F') {
+    if (before.captureEV !== after.captureEV || Math.abs(after.postEV) < 1e-6) {
+      throw new Error('exposure adaptation did not retain capture: ' + JSON.stringify({before,after}));
+    }
+    const beforeReads = reads;
+    hdr.present(true, start + 146, () => {}, [.5,.5], true);
+    if (reads !== beforeReads) throw new Error('redundant measurement of reused capture');
+    const exposureError = gl.getError();
+    if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
+  }
+  renderer.readRenderTargetPixelsAsync = asyncRead;
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, reads, renderer: gl.getParameter(gl.RENDERER) });
 } catch (error) {
   result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
 } finally {
   renderer?.setRenderTarget(null);
+  hdr?.dispose();
   layer?.dispose();
   output?.dispose();
   renderer?.dispose();

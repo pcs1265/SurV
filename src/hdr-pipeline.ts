@@ -5,6 +5,7 @@ import {
 import { hdrToneMapping } from './hdr-color';
 import type { GraphicsSettings } from './graphics-settings';
 import { createExposureMeter } from './exposure-meter';
+import { captureExposureEV } from './exposure-model';
 
 // Only the display-relevant part of very high radiance participates in
 // the approximate glare PSF. The remaining energy stays in the direct image.
@@ -50,6 +51,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     minFilter: LinearFilter, magFilter: LinearFilter });
   const glow = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false });
   let glowReady = false;
+  let glowPostExposure = 1;
+  let captureEV: number | undefined;
   const camera = new OrthographicCamera();
   const scene = new Scene();
   // A single oversized triangle covers the viewport without an internal
@@ -178,6 +181,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
 
   function releaseTargets() {
     glowReady = false;
+    captureEV = undefined;
     meter.releaseTargets();
     for (const target of [capture, highlights, horizontal, glow]) target.dispose();
   }
@@ -185,24 +189,24 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   return {
     radianceScale,
     get samples() { return capture.samples; },
-    get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
+    get exposureDiagnostics(): { mode: GraphicsSettings['exposureMode']; appliedEV: number; captureEV: number; postEV: number; targetEV?: number; status: 'failed' | 'sampling' | 'ready' | 'waiting' | 'fixed'; buffer: string } {
       return {
         mode: effectiveMode, appliedEV: Math.log2(captureExposure.value * postExposure.value),
+        captureEV: Math.log2(captureExposure.value), postEV: Math.log2(postExposure.value),
         targetEV: effectiveMode === 'auto' ? meter.diagnostics.targetEV : undefined,
         status: effectiveMode === 'auto' ? meter.diagnostics.status as 'failed' | 'sampling' | 'ready' | 'waiting' : 'fixed',
         buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
       };
     },
     configure(settings: GraphicsSettings, time: number, cameraMoving = false) {
+      if (effectiveMode !== settings.exposureMode) captureEV = undefined;
       effectiveMode = settings.exposureMode;
       visualAdaptation.value = effectiveMode === 'auto';
       const ev = meter.advance(settings.exposureMode, time, cameraMoving);
-      const exposure = 2 ** (settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0);
-      // Pre-expose in both buffer formats to keep faint sky above the
-      // quantization floor and bright stellar disks within representable range.
-      // The meter divides out the gain before estimating scene luminance.
-      captureExposure.value = exposure;
-      postExposure.value = 1;
+      const displayEV = settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0;
+      captureEV = captureExposureEV(displayEV, captureEV, halfFloat && effectiveMode === 'auto');
+      captureExposure.value = 2 ** captureEV;
+      postExposure.value = 2 ** (displayEV - captureEV);
       radianceScale.value = captureExposure.value / radianceRange.value;
     },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
@@ -251,7 +255,9 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       const adapting = meter.sample(time, invalidate, center, reusedCapture);
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
-      if (bloomEnabled && (!reusedCapture || !glowReady)) {
+      // The scatter shoulder is nonlinear in displayed brightness. A
+      // reused scene does not imply reusable glare when post exposure changes.
+      if (bloomEnabled && (!reusedCapture || !glowReady || glowPostExposure !== postExposure.value)) {
         renderPass(extract, highlights);
         blur.uniforms.source.value = highlights.texture;
         blur.uniforms.axis.value.set(1 / highlights.width, 0);
@@ -260,6 +266,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         blur.uniforms.axis.value.set(0, 1 / horizontal.height);
         renderPass(blur, glow);
         glowReady = true;
+        glowPostExposure = postExposure.value;
       }
       renderPass(composite, null);
       return adapting;

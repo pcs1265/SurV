@@ -124,6 +124,8 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
   const rows = [
     ['노출 모드 / 버퍼', exposure ? `${exposure.mode.toUpperCase()} / ${exposure.buffer}` : '—'],
     ['현재 / 목표 노출', `${evLabel(exposure?.appliedEV)} / ${evLabel(exposure?.targetEV)}`],
+    ['캡처 / 후처리 노출', `${evLabel(exposure?.captureEV)} / ${evLabel(exposure?.postEV)}`],
+    ['HDR 장면 캐시', snapshot ? snapshot.reusedCapture ? '재사용' : '새 캡처' : '—'],
     ['측광 상태', exposure ? ({ failed: '실패', sampling: '측정 중', ready: '정상', waiting: '대기', fixed: '고정' }[exposure.status]) : '—'],
     ['프레임 제출', fps],
     ['프레임 간격 P95', milliseconds(cadence?.p95)],

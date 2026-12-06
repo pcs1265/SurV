@@ -36,6 +36,14 @@ export function advanceExposureEV(ev: number, desired: number, dt: number) {
   return ev + difference * (1 - Math.exp(-Math.max(0, dt) / tau));
 }
 
+// Half-float HDR has enough exponent range to hold a nearby exposure
+// while the display adapts. Rebase only beyond one stop; the residual
+// is applied after rendering. RGBA8 needs its original per-frame gain.
+export function captureExposureEV(displayEV: number, previousEV: number | undefined, halfFloat: boolean) {
+  if (!halfFloat || previousEV === undefined || Math.abs(displayEV - previousEV) > 1) return displayEV;
+  return previousEV;
+}
+
 export interface ExposureReading {
   ev: number;
   logLuminance: number;
@@ -58,38 +66,54 @@ export function meterDominantLuminance(
     const code = 256 * pixels[4 * i] + pixels[4 * i + 1];
     logs[i] = Math.max(darkLimit, minLogLuminance + (maxLogLuminance - minLogLuminance) * code / 65535);
   }
-  const offsets = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+  // Each undirected edge has the same affinity in both directions.
+  // Evaluate it once and reuse it in both coherence passes.
   const affinity = (a: number, b: number) => Math.exp(-.5 * ((a - b) / 1.5) ** 2);
+  const edges = new Float64Array(logs.length * 4);
   const local = new Float64Array(logs.length);
+  const xWeight = Array.from({ length: width }, (_, x) => {
+    const d = ((x + .5) / width - cx) / .26;
+    return Math.exp(-.5 * d * d);
+  });
+  const yWeight = Array.from({ length: height }, (_, y) => {
+    const d = ((y + .5) / height - cy) / .26;
+    return Math.exp(-.5 * d * d);
+  });
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = x + y * width, k = i * 4, log = logs[i];
+    if (x + 1 < width) edges[k] = affinity(log, logs[i + 1]);
+    if (y + 1 < height) {
+      edges[k + 1] = affinity(log, logs[i + width]);
+      if (x + 1 < width) edges[k + 2] = affinity(log, logs[i + width + 1]);
+      if (x > 0) edges[k + 3] = affinity(log, logs[i + width - 1]);
+    }
+  }
+  // Keep the original summation order for both passes. A valid neighbour
+  // contributes to the denominator even when its affinity underflows.
+  function neighbours(x: number, y: number, weighted: boolean) {
+    const i = x + y * width, k = i * 4;
+    let sum = 0, count = 0;
+    if (x > 0) { sum += edges[k - 4] * (weighted ? local[i - 1] : 1); count++; }
+    if (x + 1 < width) { sum += edges[k] * (weighted ? local[i + 1] : 1); count++; }
+    if (y > 0) { sum += edges[k - 4 * width + 1] * (weighted ? local[i - width] : 1); count++; }
+    if (y + 1 < height) { sum += edges[k + 1] * (weighted ? local[i + width] : 1); count++; }
+    if (x > 0 && y > 0) { sum += edges[k - 4 * (width + 1) + 2] * (weighted ? local[i - width - 1] : 1); count++; }
+    if (x + 1 < width && y > 0) { sum += edges[k - 4 * (width - 1) + 3] * (weighted ? local[i - width + 1] : 1); count++; }
+    if (x > 0 && y + 1 < height) { sum += edges[k + 3] * (weighted ? local[i + width - 1] : 1); count++; }
+    if (x + 1 < width && y + 1 < height) { sum += edges[k + 2] * (weighted ? local[i + width + 1] : 1); count++; }
+    return sum / Math.max(1, count);
+  }
   // First-ring coherence estimates connected area; a second ring propagates
   // that support only along similar-luminance neighbours.
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const i = x + y * width;
-    let sum = 0, count = 0;
-    for (const [dx, dy] of offsets) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-      sum += affinity(logs[i], logs[nx + ny * width]);
-      count++;
-    }
-    local[i] = sum / Math.max(1, count);
+    local[x + y * width] = neighbours(x, y, false);
   }
   let total = 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = x + y * width;
     const log = logs[i];
-    let support = 0, count = 0;
-    for (const [dx, dy] of offsets) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-      const j = nx + ny * width;
-      support += affinity(log, logs[j]) * local[j];
-      count++;
-    }
-    const coherence = .6 * local[i] + .4 * support / Math.max(1, count);
-    const dx = ((x + .5) / width - cx) / .26;
-    const dy = ((y + .5) / height - cy) / .26;
-    const spatial = .15 + .85 * Math.exp(-.5 * (dx * dx + dy * dy));
+    const coherence = .6 * local[i] + .4 * neighbours(x, y, true);
+    const spatial = .15 + .85 * xWeight[x] * yWeight[y];
     const visible = smoothUnit((log - darkLimit) / 4);
     const weight = spatial * (.008 + .992 * visible)
       * (1 + 1.5 * smoothUnit((log + 1) / 6)) * (.003 + .997 * coherence ** 2);
