@@ -5,8 +5,8 @@ import { stripTypeScriptTypes } from 'node:module';
 const source = readFileSync(new URL('../src/black-hole-orbits.ts', import.meta.url), 'utf8');
 const criticalImpact = 3 * Math.sqrt(3) / 2;
 const implementation = stripTypeScriptTypes(source.slice(source.indexOf('const columnsPerBranch'), source.indexOf('export function createBlackHoleOrbitTable')));
-const { trajectoryData, columns, rows, angleStep, impactAt } = new Function('criticalImpact',
-  implementation + '\nreturn { trajectoryData, columns, rows, angleStep, impactAt };')(criticalImpact);
+const { trajectoryData, inverseTrajectoryData, inverseRows, columns, rows, angleStep, impactAt } = new Function('criticalImpact',
+  implementation + '\nreturn { trajectoryData, inverseTrajectoryData, inverseRows, columns, rows, angleStep, impactAt };')(criticalImpact);
 const compact = trajectoryData();
 assert.equal(compact.data.length, columns * rows * 2);
 assert.equal(compact.exits.length, columns);
@@ -54,6 +54,35 @@ for(let i=0;i<50000;i++){
   assert.equal(interpolation((a,b)=>baseline[4*(b*columns+a)+2],x,0),
     mix(compact.exits[Math.floor(x)],compact.exits[Math.min(Math.floor(x)+1,columns-1)],x-Math.floor(x)));
 }
+// The inverse lookup suggests a bracket on the original dyadic grid.
+// Check the verified bracket against the old binary search, including
+// float32 interpolation inputs and fallback for near-turning observers.
+const inverse = inverseTrajectoryData(compact.data, compact.exits);
+const sampleU=(x,t)=>interpolation((i,j)=>compact.data[2*(j*columns+i)],x,Math.max(0,Math.min(rows-1,t/angleStep)));
+let inverseHits=0,inverseCases=100000,maxAngleDifference=0,maxWeakDifference=0;
+for(let i=0;i<inverseCases;i++){
+  const x=(i%2?columns/2:0)+random()*(columns/2-1),loX=Math.floor(x);
+  const exit=mix(compact.exits[loX],compact.exits[loX+1],x-loX);
+  const hi=exit>=0?.5*exit:(rows-1)*angleStep,upper=sampleU(x,hi),u=random()*Math.min(.85,upper);
+  let left=0,right=hi;
+  for(let j=0;j<10;j++){const mid=(left+right)*.5;if(sampleU(x,mid)<u)left=mid;else right=mid;}
+  if(u>0&&u<.95*upper){
+    const y=u/upper*(inverseRows-1),loY=Math.floor(y),hiY=Math.min(inverseRows-1,loY+1);
+    const hint=mix(mix(inverse[loY*columns+loX],inverse[loY*columns+loX+1],x-loX),
+      mix(inverse[hiY*columns+loX],inverse[hiY*columns+loX+1],x-loX),y-loY);
+    const cell=Math.min(1023,Math.floor(hint*1024)),a=hi*cell/1024,b=hi*(cell+1)/1024;
+    if(sampleU(x,a)<u&&sampleU(x,b)>=u){
+      inverseHits++;
+      assert.ok(Math.abs(a-left)<1e-12&&Math.abs(b-right)<1e-12);
+      const angle=(a,b)=>mix(a,b,Math.max(0,Math.min(1,(u-sampleU(x,a))/Math.max(1e-8,sampleU(x,b)-sampleU(x,a)))));
+      maxAngleDifference=Math.max(maxAngleDifference,Math.abs(angle(a,b)-angle(left,right)));
+    }
+  }
+  const alpha=random()*Math.PI,delta=random()*.2,r=Math.cos(alpha),t=Math.sin(alpha),c=Math.cos(delta),sn=Math.sin(delta);
+  maxWeakDifference=Math.max(maxWeakDifference,Math.abs(Math.cos(alpha+delta)-(r*c-t*sn)),Math.abs(Math.sin(alpha+delta)-(t*c+r*sn)));
+}
+assert.ok(inverseHits>inverseCases*.85&&maxAngleDifference<1e-12&&maxWeakDifference<1e-14);
+console.log(JSON.stringify({inverseCases,inverseHits,maxAngleDifference,maxWeakDifference,inverseBytes:inverse.byteLength},null,2));
 // Exercise the actual algebra of the old and gated solar source sums.
 // Coefficients, densities, source radiances and transmission are nonnegative.
 const positive=()=>random()<.4?0:random()*4;

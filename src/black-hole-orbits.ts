@@ -4,6 +4,7 @@ import { criticalImpact } from './black-hole';
 const columnsPerBranch = 384;
 const columns = 2 * columnsPerBranch;
 const rows = 512;
+const inverseRows = 256;
 const angleStep = .025;
 const minImpact = .25;
 const maxImpact = 24;
@@ -60,23 +61,48 @@ function trajectoryData() {
   return { data, exits };
 }
 
+// Invert the monotonic incoming trajectory. Values are normalized angles
+// in [0,1]. The shader uses this only as a hint for the ORIGINAL 10-level
+// bisection bracket, not as a replacement for its validated final state.
+function inverseTrajectoryData(data: Float32Array, exits: Float32Array) {
+  const inverse = new Float32Array(columns * inverseRows);
+  for (let column = 0; column < columns; column++) {
+    const hi = exits[column] >= 0 ? .5 * exits[column] : (rows - 1) * angleStep;
+    const end = Math.min(rows - 1, hi / angleStep);
+    const row = Math.floor(end), fraction = end - row;
+    const read = (y: number) => data[(y * columns + column) * 2];
+    const upper = read(row) + fraction * (read(Math.min(rows - 1, row + 1)) - read(row));
+    let lowerRow = 0;
+    for (let j = 0; j < inverseRows; j++) {
+      const u = upper * j / (inverseRows - 1);
+      while (lowerRow + 1 < end && read(lowerRow + 1) < u) lowerRow++;
+      const a = read(lowerRow), b = read(Math.min(rows - 1, lowerRow + 1));
+      const t = Math.max(0, Math.min(1, (u - a) / Math.max(1e-12, b - a)));
+      inverse[j * columns + column] = Math.min(1, (lowerRow + t) * angleStep / hi);
+    }
+  }
+  return inverse;
+}
+
 export function createBlackHoleOrbitTable(renderer: WebGLRenderer) {
   if (renderer.capabilities.maxTextureSize < Math.max(columns, rows)) return;
   const linear = renderer.extensions.has('OES_texture_float_linear');
   const { data, exits } = trajectoryData();
   const texture = new DataTexture(data, columns, rows, RGFormat, FloatType);
   const exitTexture = new DataTexture(exits, columns, 1, RedFormat, FloatType);
-  for (const table of [texture, exitTexture]) {
+  const inverseTexture = new DataTexture(inverseTrajectoryData(data, exits), columns, inverseRows, RedFormat, FloatType);
+  for (const table of [texture, exitTexture, inverseTexture]) {
     table.minFilter = table.magFilter = linear ? LinearFilter : NearestFilter;
     table.generateMipmaps = false;
     table.needsUpdate = true;
   }
-  return { texture, exitTexture, linear, dispose() { texture.dispose(); exitTexture.dispose(); } };
+  return { texture, exitTexture, inverseTexture, linear, dispose() { texture.dispose(); exitTexture.dispose(); inverseTexture.dispose(); } };
 }
 
 export const blackHoleOrbitLookup = /* glsl */ `
   uniform highp sampler2D orbitTable;
   uniform highp sampler2D orbitExitTable;
+  uniform highp sampler2D orbitInverseTable;
   uniform bool orbitTableReady;
   uniform bool orbitTableLinear;
   const float orbitMinImpact = ${minImpact.toFixed(2)};
@@ -119,6 +145,17 @@ export const blackHoleOrbitLookup = /* glsl */ `
     return mix(a, b, t.y);
   }
 
+  float inverseOrbitHint(float column, float fraction) {
+    vec2 size = vec2(${columns}.0, ${inverseRows}.0);
+    vec2 cell = clamp(vec2(column, fraction * (size.y - 1.0)), vec2(0.0), size - 1.0);
+    if (orbitTableLinear) return texture2D(orbitInverseTable, (cell + 0.5) / size).r;
+    ivec2 lo = ivec2(floor(cell)), hi = min(lo + ivec2(1), ivec2(size) - 1);
+    vec2 t = fract(cell);
+    float a = mix(texelFetch(orbitInverseTable, lo, 0).r, texelFetch(orbitInverseTable, ivec2(hi.x, lo.y), 0).r, t.x);
+    float b = mix(texelFetch(orbitInverseTable, ivec2(lo.x, hi.y), 0).r, texelFetch(orbitInverseTable, hi, 0).r, t.x);
+    return mix(a, b, t.y);
+  }
+
   float orbitAngleIntegrand(float x, float impact) {
     return inversesqrt(max(1e-6, 1.0 - x * x + x * x * x / impact));
   }
@@ -141,7 +178,21 @@ export const blackHoleOrbitLookup = /* glsl */ `
     float lowerU = 0.0;
     float upperU = orbitSample(column, hi).x;
     if (upperU < u) return false;
+    // Far from the turning point the incoming branch is monotone.
+    // Test the exact dyadic bracket suggested by the inverse table.
+    // If it fails, keep the original ten bisections and validation.
+    bool bracketed = false;
+    if (u > 0.0 && u < 0.95 * upperU) {
+      float cell = min(1023.0, floor(inverseOrbitHint(column, u / upperU) * 1024.0));
+      float a = hi * (cell / 1024.0), b = hi * ((cell + 1.0) / 1024.0);
+      float ua = orbitSample(column, a).x, ub = orbitSample(column, b).x;
+      if (ua < u && ub >= u) {
+        lo = a; hi = b; lowerU = ua; upperU = ub;
+        bracketed = true;
+      }
+    }
     for (int i = 0; i < 10; i++) {
+      if (bracketed) break;
       float mid = 0.5 * (lo + hi);
       float midU = orbitSample(column, mid).x;
       if (midU < u) {

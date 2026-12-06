@@ -21,6 +21,7 @@ export function createBlackHoleRenderer(
     useSkyTraces: { value: false },
     orbitTable: { value: null as Texture | null },
     orbitExitTable: { value: null as Texture | null },
+    orbitInverseTable: { value: null as Texture | null },
     orbitTableReady: { value: false },
     orbitTableLinear: { value: false },
     ...sky.starUniforms,
@@ -124,8 +125,11 @@ export function createBlackHoleRenderer(
         if (weakFieldWeight > 0.0) {
           float inverseImpact = 1.0 / impact;
           float deflection = (1.0 - radialSpeed) * inverseImpact * (1.0 + 1.47262 * inverseImpact);
-          float weakExitAngle = atan(angularSpeed, radialSpeed) + deflection;
-          weakExit = radial * cos(weakExitAngle) + tangent * sin(weakExitAngle);
+          // sin/cos(atan(angularSpeed, radialSpeed)) are already the
+          // components of the normalized incoming ray. Rotate it directly.
+          float c = cos(deflection), s = sin(deflection);
+          weakExit = radial * (radialSpeed * c - angularSpeed * s)
+            + tangent * (angularSpeed * c + radialSpeed * s);
           if (weakFieldWeight >= 1.0) {
             gl_FragColor = vec4(skyLight(viewToSky * weakExit) * radianceScale, 0.0);
             return;
@@ -260,10 +264,12 @@ export function createBlackHoleRenderer(
       if (orbits) {
         uniforms.orbitTable.value = orbits.texture;
         uniforms.orbitExitTable.value = orbits.exitTexture;
+        uniforms.orbitInverseTable.value = orbits.inverseTexture;
         uniforms.orbitTableLinear.value = orbits.linear;
         uniforms.orbitTableReady.value = true;
         renderer.initTexture(orbits.texture);
         renderer.initTexture(orbits.exitTexture);
+        renderer.initTexture(orbits.inverseTexture);
       }
     }
   }
