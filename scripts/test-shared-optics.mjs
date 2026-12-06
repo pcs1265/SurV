@@ -114,3 +114,48 @@ for(let i=0;i<cases;i++){
 assert.ok(skippedSolar>0);
 console.log(JSON.stringify({states,interpolatedRays:50000,oldOrbitBytes:baseline.byteLength,
   newOrbitBytes:compact.data.byteLength+compact.exits.byteLength,cases,skippedSolar,totalSolar},null,2));
+
+// The solid-world night-side bound must never cull a visible portion of
+// a finite stellar disk. Exercise rays on both sides of their tangent,
+// including shallow chords and binary lights. Sample the original visibility
+// equation independently of the endpoint bound.
+let darkIntervals = 0;
+const darkCases = 30000;
+for (let i = 0; i < darkCases; i++) {
+  const b2 = random() * 1.44;
+  const outer = Math.sqrt(Math.max(0, 1.44 - b2));
+  const inner = Math.sqrt(Math.max(0, 1 - b2));
+  const sign = i % 2 ? 1 : -1;
+  const a = sign * mix(inner, outer, random());
+  const b = sign * mix(inner, outer, random());
+  const front = Math.max(a, b), back = Math.min(a, b);
+  const stars = Array.from({length: 1 + i % 2}, () => {
+    const slope = 2 * random() - 1;
+    const base = Math.sqrt(b2 * (1 - slope * slope)) * Math.cos(2 * Math.PI * random());
+    return {base, slope, angular: .0001 + .04 * random()};
+  });
+  const maxR2 = Math.max(1, b2 + Math.max(front * front, back * back));
+  const maxR = Math.sqrt(maxR2), horizon = Math.sqrt(maxR2 - 1);
+  const dark = stars.every(s =>
+    Math.max(s.base + front * s.slope, s.base + back * s.slope) + horizon
+      <= -s.angular * maxR - 1e-5);
+  if (!dark) continue;
+  darkIntervals++;
+  for (let j = 0; j <= 64; j++) {
+    const z = mix(back, front, j / 64);
+    const r = Math.max(1, Math.sqrt(b2 + z * z));
+    const dip = Math.sqrt(Math.max(0, 1 - 1 / (r * r)));
+    for (const s of stars) assert.ok((s.base + z * s.slope) / r + dip <= -s.angular);
+  }
+}
+// Absorption without sources composes multiplicatively. Compare the
+// single cumulative-column update with multiple positive subcolumns.
+for (let i = 0; i < 10000; i++) {
+  const pieces = Array.from({length: 3 + i % 23}, () => random() * 2);
+  const coefficient = random() * 4;
+  const stepped = pieces.reduce((transmission, column) => transmission * Math.exp(-coefficient * column), 1);
+  const combined = Math.exp(-coefficient * pieces.reduce((sum, column) => sum + column, 0));
+  assert.ok(Math.abs(stepped - combined) < 1e-12);
+}
+assert.ok(darkIntervals > 1000);
+console.log(JSON.stringify({darkCases, darkIntervals, absorptionCases: 10000}, null, 2));
