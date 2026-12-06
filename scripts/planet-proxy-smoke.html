@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader } from '/src/planet-shaders.ts';
+import { Color, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader, vertexShader } from '/src/planet-shaders.ts';
 import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
 import { createStellarSurfaceMap } from '/src/emissive-star.ts';
 import { createAuroraIntegralTable } from '/src/aurora-integral.ts';
@@ -90,14 +90,16 @@ try{
     sampleQuality:scalar(1),terrain:tex(),solarTransmissionTable:tex(),viewColumnMap:tex(),surfaceTerrain:tex(),liquidMask:tex(),
     hasLiquid:scalar(false),liquidOptics:scalar(new Vector2(.02,.1)),terrainHorizonA:tex(),terrainHorizonB:tex(),terrainHorizonReady:scalar(false)};
   let productionShaders=0;
-  for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
-    const material=new ShaderMaterial({uniforms:u,defines:{PLANET_PROXY:1,ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
-      vertexShader:planetProxyVertexShader,fragmentShader:shader,toneMapped:false});
-    const mesh=new Mesh(quad,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
+  const sphere=new SphereGeometry(1,24,16);
+  for(const proxy of [false,true])for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
+    const material=new ShaderMaterial({uniforms:u,defines:{...(proxy?{PLANET_PROXY:1}:{}),ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
+      vertexShader:proxy?planetProxyVertexShader:vertexShader,fragmentShader:shader,toneMapped:false});
+    const mesh=new Mesh(proxy?quad:sphere,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
     scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
     if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
     productionShaders++;
   }
+  sphere.dispose();
   // Compare the actual opaque deck masks, including occlusion against
   // a foreground/background surface, with their unbatched proxy draws.
   const batch=createGasDeckBatch();
