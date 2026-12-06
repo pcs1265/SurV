@@ -21,7 +21,7 @@ import type { RadiancePolicy } from './radiance-policy';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
-import { createSolarTransmissionBaker, createSolarTransmissionTarget } from './solar-transmission';
+import { createSolarTransmissionBaker } from './solar-transmission';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 import { mapColors } from './ui-colors';
 
@@ -175,8 +175,8 @@ function createPlanetMesh(
   let hasCloudLayers = false;
   let hasAuroraLayers = false;
   let weather: ReturnType<ReturnType<typeof createAtmosphereUpdates>['create']> | undefined;
-  let solarTable: ReturnType<typeof createSolarTransmissionTarget> | undefined;
-  let solarTableReady = false;
+  let solarTable: ReturnType<typeof solarBaker.acquire> | undefined;
+  let solarKey = '';
   let columnKey = '';
   let columnReady: Promise<unknown> = Promise.resolve();
   let viewColumn: ReturnType<typeof columnTables.acquire> | undefined;
@@ -192,8 +192,10 @@ function createPlanetMesh(
   function releaseGraphics(preserveColumn = false) {
     releaseHorizon();
     optics.weatherMap.value?.dispose();
-    solarTable?.dispose();
-    solarTableReady = false;
+    solarTable?.release();
+    solarTable = undefined;
+    solarKey = '';
+    optics.solarTransmissionTable.value = null;
     if (preserveColumn) {
       optics.viewColumnMap.value?.dispose();
     } else {
@@ -209,11 +211,10 @@ function createPlanetMesh(
   }
 
   function prepareOpticalResources() {
-    if (optics.atmosphereRadius.value > 1 && !solarTableReady) {
-      solarTable ??= createSolarTransmissionTarget(renderer);
-      solarBaker.bake(solarTable, optics);
+    if (optics.atmosphereRadius.value > 1 && !solarTable) {
+      solarTable = solarBaker.acquire(optics);
+      solarKey = solarBaker.key(optics);
       optics.solarTransmissionTable.value = solarTable.texture;
-      solarTableReady = true;
     }
     for (const texture of [optics.viewColumnMap.value, optics.terrain.value, optics.surfaceTerrain.value, optics.liquidMask.value]) {
       if (texture) renderer.initTexture(texture);
@@ -242,7 +243,6 @@ function createPlanetMesh(
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
-      solarTableReady = false;
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
@@ -292,6 +292,12 @@ function createPlanetMesh(
       });
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, ...boundaries);
       optics.layerBoundaries.value = boundaries;
+      if (solarTable && solarKey !== solarBaker.key(optics)) {
+        solarTable.release();
+        solarTable = undefined;
+        solarKey = '';
+        optics.solarTransmissionTable.value = null;
+      }
       const nextColumnKey = columnTables.key(optics);
       if (nextColumnKey !== columnKey) {
         viewColumn?.release();
