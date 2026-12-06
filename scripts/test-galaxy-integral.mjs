@@ -46,6 +46,45 @@ const mix = (a, b, t) => a + (b - a) * t;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const fract = x => x - Math.floor(x);
+const densityTables = new Function(plain(source('galaxy-density-lut.ts')) +
+  '\nreturn { radialLutSize, radialLutRadius, barLutWidth, barLutHeight, barLutExtent, radialDensityLut, barLaneLut, radialFactors, barLaneDensity };')();
+// Positive half-float truncation bounds the storage error (round-to-nearest
+// implementations have smaller per-texel error).
+const half = x => {
+  if (x === 0) return 0;
+  const step = 2 ** Math.max(-24, Math.floor(Math.log2(x)) - 10);
+  return Math.floor(x / step) * step;
+};
+const radialTable = Float32Array.from(densityTables.radialDensityLut(), half);
+const barTable = Float32Array.from(densityTables.barLaneLut(), half);
+const { radialLutSize, radialLutRadius, barLutWidth, barLutHeight, barLutExtent } = densityTables;
+function sampleRadial(r) {
+  const u = clamp(r / radialLutRadius, 0, 1) * (radialLutSize - 1);
+  const i = Math.floor(u), j = Math.min(radialLutSize - 1, i + 1);
+  return [0, 1, 2, 3].map(k => mix(radialTable[4*i+k], radialTable[4*j+k], u-i));
+}
+function sampleBar(x, y) {
+  if (Math.abs(x) > barLutExtent[0] || Math.abs(y) > barLutExtent[1]) return 0;
+  const u = (.5 + .5*x/barLutExtent[0])*(barLutWidth-1);
+  const v = (.5 + .5*y/barLutExtent[1])*(barLutHeight-1);
+  const i = Math.floor(u), j = Math.floor(v);
+  const ni = Math.min(i+1,barLutWidth-1), nj = Math.min(j+1,barLutHeight-1);
+  return mix(mix(barTable[i+j*barLutWidth],barTable[ni+j*barLutWidth],u-i),
+    mix(barTable[i+nj*barLutWidth],barTable[ni+nj*barLutWidth],u-i),v-j);
+}
+let radialLutError = 0, laneLutError = 0;
+for (let i=0;i<=20000;i++) {
+  const r = i * radialLutRadius / 20000;
+  const expected = densityTables.radialFactors(r);
+  const actual = sampleRadial(r);
+  for(let k=0;k<4;k++) radialLutError = Math.max(radialLutError, Math.abs(actual[k]/expected[k]-1));
+}
+for(let i=0;i<=960;i++) for(let j=0;j<=280;j++){
+  const x=50*i-24000, y=25*j-3500;
+  laneLutError=Math.max(laneLutError,Math.abs(sampleBar(x,y)-densityTables.barLaneDensity(x,y)));
+}
+assert.ok(radialLutError < .0011);
+assert.ok(laneLutError < .009);
 function sampleLevel(x, z, level) {
   const { n, data } = mips[level];
   const px = clamp((x / 140000 + .5) * n - .5, 0, n - 1), pz = clamp((z / 140000 + .5) * n - .5, 0, n - 1);
@@ -177,39 +216,44 @@ function vertical(y, w, h) {
 
 const observer = armPosition(1, .45, -.3, 55);
 const az0 = Math.atan2(-observer[2], -observer[0]);
-function integrate(angle, az, steps, oldGrid = false, hoisted = false) {
+function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025) {
   const ray = [Math.cos(angle) * Math.cos(az), Math.sin(angle), Math.cos(angle) * Math.sin(az)];
-  const ext = [76000, 14500, 76000], p = observer.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
+  const ext = [76000, 14500, 76000], p = camera.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
   const a = v.reduce((s, x) => s + x * x, 0), b = p.reduce((s, x, i) => s + x * v[i], 0);
-  const far = (-b + Math.sqrt(b * b - a * (p.reduce((s, x) => s + x * x, 0) - 1))) / a;
-  const lo = Math.asinh(observer[1] / 330), hi = Math.asinh((observer[1] + ray[1] * far) / 330);
+  const determinant = b * b - a * (p.reduce((s, x) => s + x * x, 0) - 1);
+  if (determinant <= 0) return 0;
+  const near = Math.max(0, (-b - Math.sqrt(determinant)) / a);
+  const far = (-b + Math.sqrt(determinant)) / a;
+  if (far <= near) return 0;
+  const lo = Math.asinh((camera[1] + ray[1] * near) / 330), hi = Math.asinh((camera[1] + ray[1] * far) / 330);
   const slope = Math.abs(ray[1]), blend = smooth(oldGrid ? .006 : .00005, oldGrid ? .065 : .0002, slope);
   const planar = Math.max(.0001, Math.hypot(ray[0], ray[2]));
-  const closest = -(observer[0] * ray[0] + observer[2] * ray[2]) / (planar * planar);
-  const impact = Math.hypot(observer[0] + closest * ray[0], observer[2] + closest * ray[2]);
+  const closest = -(camera[0] * ray[0] + camera[2] * ray[2]) / (planar * planar);
+  const impact = Math.hypot(camera[0] + closest * ray[0], camera[2] + closest * ray[2]);
   const scale = Math.hypot(2400, impact) / planar;
-  const clo = Math.asinh(-closest / scale), chi = Math.asinh((far - closest) / scale);
+  const clo = Math.asinh((near - closest) / scale), chi = Math.asinh((far - closest) / scale);
   const cb = .35 * (1 - smooth(.015, .13, slope)) * (1 - smooth(4000, 18000, impact));
   const band = mix(1000, 300, smooth(.12, .70, slope));
   const widths = hoisted ? rayNoiseWidths(ray, band) : undefined;
-  let start = 0, L = [0, 0, 0], T = [1, 1, 1];
+  let start = near, L = [0, 0, 0], T = [1, 1, 1];
   for (let i = 0; i < steps; i++) {
     const f = (i + 1) / steps;
-    let end = far * f;
+    let end = mix(near, far, f);
     if (i === steps - 1) end = far;
     else {
-      if (blend > 0) end = mix(end, clamp((Math.sinh(mix(lo, hi, f)) * 330 - observer[1]) / ray[1], 0, far), blend);
-      if (!oldGrid && cb > 0) end = mix(end, clamp(closest + scale * Math.sinh(mix(clo, chi, f)), 0, far), cb);
+      if (blend > 0) end = mix(end, clamp((Math.sinh(mix(lo, hi, f)) * 330 - camera[1]) / ray[1], near, far), blend);
+      if (!oldGrid && cb > 0) end = mix(end, clamp(closest + scale * Math.sinh(mix(clo, chi, f)), near, far), cb);
     }
     const ds = end - start, mid = (start + end) / 2;
     assert.ok(ds >= -1e-7 && Number.isFinite(ds));
     start = end;
-    const point = observer.map((o, k) => o + ray[k] * mid), [x, y, z] = point, r = Math.hypot(x, z);
+    const point = camera.map((o, k) => o + ray[k] * mid), [x, y, z] = point, r = Math.hypot(x, z);
     if (r >= 70000 || ds <= 0) continue;
-    const half = .5 * slope * ds, pixel = mid * .0025;
+    const half = .5 * slope * ds, pixel = mid * pixelAngle;
     const level = Math.log2(Math.max(1, Math.hypot(pixel, band * planar) * 1024 / 140000));
     const [R, G, B, A] = texture(x, z, level);
-    const rd = Math.exp(-r / 23800), ry = Math.exp(-r / 36000), flare = 1 + .6 * smooth(30000, 65000, r);
+    const [rd, ry, diffuse, inverseFlare] = lut ? sampleRadial(r) : densityTables.radialFactors(r);
+    const flare = 1 / inverseFlare;
     const alt = y - 850 * smooth(31000, 66000, r) * z / Math.max(1, r), edge = 1 - smooth(61000, 69000, r);
     const V = (h, offset = 0) => vertical(alt + offset, half, h * flare) / flare;
     const bx = .22 * x + .9755 * z, by = -.9755 * x + .22 * z;
@@ -225,9 +269,9 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false) {
     const young = edge * ry * (.085 * A + 15 * R + 5 * tr + 6 * B) * V(440);
     const ion = edge * ry * (57 * B + 4.5 * tr) * V(175);
     const lane = (by - 900 * Math.tanh(bx / 2300)) / 440;
-    const bar = Math.exp(-lane * lane - (bx / 9300) ** 4);
+    const bar = lut ? sampleBar(bx, by) : Math.exp(-lane * lane - (bx / 9300) ** 4);
     const dust = edge * (ry * (G * (38 + 92 * G) * molecular + 15 * bar + 1.7 * tr)
-      + 7 * Math.exp(-r / 28500) * (.65 + .70 * br)) * V(310, 85 * (cl - .5));
+      + diffuse * (.65 + .70 * br)) * V(310, 85 * (cl - .5));
     for (let c = 0; c < 3; c++) {
       const tau = [1.45, 2.2, 3.25][c] * dust * ds / 48000;
       const emission = old * [.91, .76, .56][c] + bulge * [1.35, .95, .53][c]
@@ -243,7 +287,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false) {
 }
 
 const results = [];
-let maxIntegratedRelativeDifference = 0;
+let maxIntegratedRelativeDifference = 0, maxLutRelativeDifference = 0;
 for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
   const old = [], current = [], performanceGrid = [];
   for (let i = -120; i <= 120; i++) {
@@ -252,6 +296,8 @@ for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
     old.push(100 * (integrate(angle, az, 40, true) / fine - 1));
     const baseline = integrate(angle, az, 96);
     const optimized = integrate(angle, az, 96, false, true);
+    const lutValue = integrate(angle, az, 96, false, true, true);
+    maxLutRelativeDifference = Math.max(maxLutRelativeDifference, Math.abs(lutValue / optimized - 1));
     const difference = Math.abs(optimized / baseline - 1);
     maxIntegratedRelativeDifference = Math.max(maxIntegratedRelativeDifference, difference);
     assert.ok(difference < 1e-6);
@@ -270,6 +316,22 @@ for (const az of [az0, az0 + Math.PI / 2, az0 + Math.PI]) {
   assert.ok(performance.p95 < .6 && performance.max < 1 && performance.jump < .8);
   results.push({ before, after, performance });
 }
+// Additional exterior face-on, edge-on, central and zoomed camera rays.
+let extraLutRays = 0;
+for (const camera of [[0,120000,0],[0,5000,0],[0,1000,0],[0,0,0],
+  [27000,55,0],[0,2000,120000],[60000,5000,0],[0,-30000,0]]) {
+  for (const pixelAngle of [.0005,.0025,.008]) for(let j=0;j<96;j++) {
+    const az=j*2.399963229728653;
+    const angle=Math.asin(-1+2*(j+.5)/96);
+    const baseline=integrate(angle,az,96,false,true,false,camera,pixelAngle);
+    const approx=integrate(angle,az,96,false,true,true,camera,pixelAngle);
+    if(baseline>1e-8) {
+      maxLutRelativeDifference=Math.max(maxLutRelativeDifference,Math.abs(approx/baseline-1));
+      extraLutRays++;
+    } else assert.ok(Math.abs(approx-baseline)<1e-9);
+  }
+}
+assert.ok(maxLutRelativeDifference < .004);
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
@@ -277,4 +339,5 @@ assert.ok(!shader.includes('planarHalfSpan'));
 assert.ok(shader.includes('GalaxyRayFilter rayFilter = galaxyRayFilter(ray);'));
 assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
-  maxIntegratedRelativeDifference, radialRejected, heightRejected, results }, null, 2));
+  maxIntegratedRelativeDifference, radialRejected, heightRejected, radialLutError, laneLutError,
+  maxLutRelativeDifference, extraLutRays, results }, null, 2));
