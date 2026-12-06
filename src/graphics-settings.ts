@@ -18,6 +18,30 @@ export const defaultGraphicsSettings: GraphicsSettings = {
   renderScale: 100, atmosphere: 'auto', galaxyVolume: 'auto', antialias: 'auto', exposureMode: 'auto', exposureEV: 0, bloom: true, cloudDetail: true, performanceOverlay: false,
 };
 
+// Resolution, exposure and diagnostic overlays are independent of quality.
+// Derive the selected preset from actual values, so old stored preferences
+// and custom edits never get silently overwritten by a stale preset name.
+type QualityOptions = Pick<GraphicsSettings, 'atmosphere' | 'galaxyVolume' | 'antialias' | 'bloom' | 'cloudDetail'>;
+export const graphicsQualityPresets = {
+  low: { atmosphere: 'low', galaxyVolume: 'fast', antialias: 'off', bloom: false, cloudDetail: false },
+  medium: { atmosphere: 'medium', galaxyVolume: 'auto', antialias: 'auto', bloom: true, cloudDetail: false },
+  high: { atmosphere: 'high', galaxyVolume: 'full', antialias: 'on', bloom: true, cloudDetail: true },
+  auto: { atmosphere: 'auto', galaxyVolume: 'auto', antialias: 'auto', bloom: true, cloudDetail: true },
+} as const satisfies Record<string, QualityOptions>;
+
+export type GraphicsQualityPreset = keyof typeof graphicsQualityPresets;
+export function graphicsQuality(settings: GraphicsSettings): GraphicsQualityPreset | 'custom' {
+  for (const name of Object.keys(graphicsQualityPresets) as GraphicsQualityPreset[]) {
+    const preset = graphicsQualityPresets[name];
+    if ((Object.keys(preset) as (keyof QualityOptions)[]).every(key => settings[key] === preset[key])) return name;
+  }
+  return 'custom';
+}
+
+export function applyGraphicsQuality(settings: GraphicsSettings, preset: GraphicsQualityPreset): GraphicsSettings {
+  return { ...settings, ...graphicsQualityPresets[preset] };
+}
+
 const storageKey = 'space-graphics-settings';
 
 export function readGraphicsSettings(): GraphicsSettings {
