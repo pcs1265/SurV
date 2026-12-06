@@ -482,6 +482,11 @@ h1, h2, h3, p { margin: 0; }
 .graphics-option small { display: block; margin-top: 2px; color: var(--color-secondary-strong); font-size: .8125rem; }
 .graphics-option input { width: 21px; height: 21px; margin: 8px; accent-color: var(--accent); flex: none; }
 .graphics-option select { min-width: 78px; color-scheme: dark; }
+.graphics-quality-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hud-line); }
+.graphics-quality-details summary { cursor: pointer; padding: 8px 0; font-size: .875rem; }
+.graphics-quality-hint { font-size: .8125rem; color: var(--color-secondary-strong); margin: 2px 0 8px; }
+.graphics-quality-details .graphics-option select { max-width: 56%; }
+.graphics-quality-details input[type="range"] { width: min(130px, 42%); }
 .performance-overlay {
   grid-area: 2 / 1; justify-self: end; align-self: start; z-index: 2;
   width: min(320px, calc(100% - 2 * var(--hud-inset))); max-height: calc(100% - 12px);
