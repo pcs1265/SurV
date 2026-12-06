@@ -17,12 +17,13 @@ test('budgets combine relative and absolute allowances without divide by zero',(
   assert.throws(()=>counters({}));
 });
 test('fresh scene counters enforce budgets; cached submissions cannot masquerade as comparisons',()=>{
-  assert.ok(compareCounters(rows,rows).every(v=>v.passed&&v.comparable));
+  assert.ok(compareCounters(rows,rows,true).every(v=>v.passed&&v.comparable));
   const worse={...rows,'드로 콜 장면 / HDR':'20 / 3'};
-  assert.equal(compareCounters(rows,worse).find(v=>v.key==='sceneDraws').passed,false);
+  assert.equal(compareCounters(rows,worse,true).find(v=>v.key==='sceneDraws').passed,false);
   const cached={...rows,'HDR 장면 캐시':'재사용','드로 콜 장면 / HDR':'0 / 3'};
-  assert.equal(compareCounters(cached,worse).find(v=>v.key==='sceneDraws').comparable,false);
+  assert.equal(compareCounters(cached,worse,true).find(v=>v.key==='sceneDraws').comparable,false);
   assert.equal(compareCounters(cached,{...worse,'텍스처 / 지오메트리':'100 / 12'}).find(v=>v.key==='textures').passed,false);
+  assert.equal(compareCounters(rows,worse).find(v=>v.key==='sceneDraws').comparable,false);
   assert.equal(imagePass({mae:3,changedFraction:.1}),true);
   assert.equal(imagePass({mae:3.01,changedFraction:.1}),false);
   assert.equal(imagePass({mae:0,changedFraction:.11}),false);
