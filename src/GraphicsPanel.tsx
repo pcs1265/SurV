@@ -134,7 +134,10 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     ['GPU 합계', gpuTotal],
     ['렌더링 해상도', buffer],
     ['해상도 비율', appliedScale],
-    ...(snapshot?.galaxyVolumeSize ? [['은하 볼륨 / 광선 샘플', `${snapshot.galaxyVolumeSize[0]} × ${snapshot.galaxyVolumeSize[1]}px / ${snapshot.galaxyVolumeSamples ?? '—'}회`]] : []),
+    ...(snapshot?.galaxyVolumeSize ? [
+      ['은하 볼륨 / 광선 샘플', `${snapshot.galaxyVolumeSize[0]} × ${snapshot.galaxyVolumeSize[1]}px / ${snapshot.galaxyVolumeSamples ?? '—'}회`],
+      ['은하 볼륨 재투영', snapshot.galaxyVolumeReprojection ? '시도 · 픽셀별 검증' : '직접 적분'],
+    ] : []),
     ['광선 품질 / MSAA', snapshot
       ? `${snapshot.atmosphereDetail === undefined ? '—' : Math.round(snapshot.atmosphereDetail * 100) + '%'} / ${snapshot.samples ? snapshot.samples + '×' : '끔'}` : '—'],
   ];

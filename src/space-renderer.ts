@@ -45,6 +45,7 @@ interface RenderPerformance {
   galaxyVolumeSize?: readonly [number, number];
   galaxyVolumeBudget?: number;
   galaxyVolumeSamples?: number;
+  galaxyVolumeReprojection?: boolean;
   flying: boolean;
   realtimePlayback: boolean;
   cameraDistance?: number;
@@ -463,6 +464,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           galaxyVolumeSize: progress === 0 ? galaxyLayer.volumeSize : undefined,
           galaxyVolumeBudget: progress === 0 ? volumeBudget : undefined,
           galaxyVolumeSamples: progress === 0 ? galaxyLayer.volumeSampleCount : undefined,
+          galaxyVolumeReprojection: progress === 0 ? galaxyLayer.volumeReprojection : undefined,
           flying, realtimePlayback: slowPlayback,
           cameraDistance: camera ? Math.hypot(
             camera.position[0] - camera.target[0], camera.position[1] - camera.target[1], camera.position[2] - camera.target[2],

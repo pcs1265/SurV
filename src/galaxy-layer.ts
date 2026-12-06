@@ -1,5 +1,5 @@
 import {
-  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, FloatType, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
+  BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
   OneFactor, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
@@ -119,7 +119,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 fromReference = (position - reference) + positionLow;
         float distance = length(fromReference);
         float column = distance > 0.0
-          ? dustColumnToStar(reference, fromReference / distance, distance) : 0.0;
+          ? dustColumnToStar(reference, fromReference / distance, distance, referenceColumnRange) : 0.0;
         encodedColumn = encodeReferenceColumn(column);
         vec2 cell = vec2(mod(referenceIndex, referenceSize.x), floor(referenceIndex / referenceSize.x));
         gl_Position = vec4(2.0 * (cell + 0.5) / referenceSize - 1.0, 0.0, 1.0);
@@ -161,13 +161,18 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const observerWidth = Math.min(1024, positions.length / 3, renderer.capabilities.maxTextureSize);
   const observerHeight = Math.ceil(positions.length / 3 / observerWidth);
   const observerSize = { value: new Vector2(observerWidth, observerHeight) };
-  const observerTarget = renderer.extensions.has('EXT_color_buffer_float')
-    && observerHeight <= renderer.capabilities.maxTextureSize
-    ? new WebGLRenderTarget(observerWidth, observerHeight, {
-      type: FloatType, depthBuffer: false, stencilBuffer: false,
-      minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
-    }) : undefined;
-  const observerTransmissionMap = { value: observerTarget?.texture ?? null as Texture | null };
+  // A 24-bit column in RGBA8 reconstructs all RGB transmission channels.
+  // Retain a small LRU of exact observer positions (no spatial rounding).
+  // RGBA8 is renderable on every supported WebGL2 device.
+  const observerCache: { target: WebGLRenderTarget; position?: Vec3 }[] =
+    observerHeight <= renderer.capabilities.maxTextureSize
+      ? Array.from({ length: 3 }, () => ({
+        target: new WebGLRenderTarget(observerWidth, observerHeight, {
+          depthBuffer: false, stencilBuffer: false,
+          minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false,
+        }),
+      })) : [];
+  const observerTransmissionMap = { value: observerCache[0]?.target.texture ?? null as Texture | null };
   const observerTransmissionReady = { value: false };
   const observerScene = new Scene();
   const observerMaterial = new ShaderMaterial({
@@ -179,7 +184,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 origin;
       uniform vec3 originLow;
       uniform vec2 observerSize;
-      varying vec3 cachedTransmission;
+      varying vec3 cachedColumn;
       ${galacticMedium}
 
       void main() {
@@ -187,7 +192,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         vec3 offset = isBackground ? position : (position - origin) + (positionLow - originLow);
         float distance = length(offset);
         vec3 direction = offset / max(distance, 0.000001);
-        cachedTransmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
+        float column = distance > 0.0
+          ? dustColumnToStar(origin, direction, isBackground ? 1.0e20 : distance, observerColumnRange) : 0.0;
+        cachedColumn = encodeObserverColumn(column);
         int width = int(observerSize.x);
         ivec2 cell = ivec2(gl_VertexID % width, gl_VertexID / width);
         gl_Position = vec4(2.0 * (vec2(cell) + 0.5) / observerSize - 1.0, 0.0, 1.0);
@@ -195,8 +202,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       }
     `,
     fragmentShader: /* glsl */ `
-      varying vec3 cachedTransmission;
-      void main() { gl_FragColor = vec4(cachedTransmission, 1.0); }
+      varying vec3 cachedColumn;
+      void main() { gl_FragColor = vec4(cachedColumn, 1.0); }
     `,
   });
   const observerPoints = new Points(pointsGeometry, observerMaterial);
@@ -206,16 +213,21 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   let stableObserverDraws = 0;
 
   function bakeObserverTransmission() {
-    if (!observerTarget || observerTransmissionReady.value || stableObserverDraws < 3) return;
+    const slot = observerCache[0];
+    if (!slot || !observerPosition || observerTransmissionReady.value || stableObserverDraws < 3) return;
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace();
     const level = renderer.getActiveMipmapLevel();
     try {
-      renderer.setRenderTarget(observerTarget);
+      slot.position = undefined;
+      renderer.setRenderTarget(slot.target);
       renderer.render(observerScene, referenceCamera);
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
+    slot.position = observerPosition;
+    observerCache.push(observerCache.shift()!);
+    observerTransmissionMap.value = slot.target.texture;
     observerTransmissionReady.value = true;
   }
 
@@ -281,7 +293,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         // Background light travels through the full galactic volume along this ray.
         if (observerTransmissionReady) {
           int width = int(observerSize.x);
-          transmission = texelFetch(observerTransmissionMap, ivec2(gl_VertexID % width, gl_VertexID / width), 0).rgb;
+          transmission = decodeObserverTransmission(texelFetch(observerTransmissionMap,
+            ivec2(gl_VertexID % width, gl_VertexID / width), 0).rgb);
         } else {
           transmission = attenuationToStar(origin, direction, isBackground ? 1.0e20 : distance);
         }
@@ -372,9 +385,16 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const volumeGeometry = new BufferGeometry();
   volumeGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   const volumeSamples = { value: 96 };
+  const reuseVolumeHistory = { value: false };
+  const historySource = { value: null as Texture | null };
+  const historyProjection = { value: new Matrix4() };
+  const historyInverseProjection = { value: new Matrix4() };
+  const historyWorldToView = { value: new Matrix3() };
+  const historySize = { value: new Vector2(1, 1) };
   const volumeMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples },
+    uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples,
+      reuseVolumeHistory, historySource, historyProjection, historyInverseProjection, historyWorldToView, historySize },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -390,11 +410,64 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat3 viewToGalaxy;
       uniform bool panorama;
       uniform int volumeSamples;
+      uniform bool reuseVolumeHistory;
+      uniform highp sampler2D historySource;
+      uniform mat4 historyProjection;
+      uniform mat4 historyInverseProjection;
+      uniform mat3 historyWorldToView;
+      uniform vec2 historySize;
       varying vec2 screenPoint;
       ${galacticMedium}
       #if PACKED_SKY == 1
         ${encodeStarRadiance}
+        ${samplePackedRadiance}
       #endif
+
+      vec3 historyTexel(ivec2 cell) {
+        vec4 stored = texelFetch(historySource, cell, 0);
+        #if PACKED_SKY == 1
+          return decodePackedRadiance(stored);
+        #else
+          return stored.rgb;
+        #endif
+      }
+
+      vec3 historyDirection(vec2 screen) {
+        return normalize((historyInverseProjection * vec4(screen, 0.0, 1.0)).xyz);
+      }
+
+      // Reuse only a freshly integrated frame at the identical observer.
+      // Perspective reprojection maps the same world ray to the old camera.
+      // Reject disoccluded edges, different footprints and high-contrast
+      // neighbourhoods; the caller integrates those pixels normally.
+      bool tryVolumeHistory(vec3 ray, float pixelAngle, out vec3 radiance) {
+        vec4 clip = historyProjection * vec4(historyWorldToView * ray, 0.0);
+        if (clip.w <= 0.0) return false;
+        vec2 screen = clip.xy / clip.w;
+        vec2 uv = 0.5 + 0.5 * screen;
+        vec2 border = 1.5 / historySize;
+        if (any(lessThan(uv, border)) || any(greaterThan(uv, 1.0 - border))) return false;
+        vec3 direction = historyDirection(screen);
+        vec2 spacing = 2.0 / historySize;
+        float oldAngle = max(length(historyDirection(screen + vec2(spacing.x, 0.0)) - direction),
+          length(historyDirection(screen + vec2(0.0, spacing.y)) - direction));
+        if (abs(oldAngle - pixelAngle) > 0.06 * max(pixelAngle, oldAngle)) return false;
+        vec2 coordinate = uv * historySize - 0.5;
+        ivec2 cell = ivec2(floor(coordinate));
+        vec3 a = historyTexel(cell);
+        vec3 b = historyTexel(cell + ivec2(1, 0));
+        vec3 c = historyTexel(cell + ivec2(0, 1));
+        vec3 d = historyTexel(cell + ivec2(1, 1));
+        vec3 lo = min(min(a, b), min(c, d));
+        vec3 hi = max(max(a, b), max(c, d));
+        vec3 spread = hi - lo;
+        float contrast = max(spread.r, max(spread.g, spread.b));
+        float peak = max(hi.r, max(hi.g, hi.b));
+        if (contrast > 0.12 * peak + 1.0e-12) return false;
+        vec2 weight = fract(coordinate);
+        radiance = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+        return true;
+      }
 
       void main() {
         vec3 ray;
@@ -407,7 +480,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
           ray = viewToGalaxy * normalize(viewRay);
         }
         float pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
-        vec3 radiance = galaxyRadiance(origin, ray, pixelAngle, volumeSamples);
+        vec3 radiance;
+        bool reused = false;
+        if (reuseVolumeHistory) reused = tryVolumeHistory(ray, pixelAngle, radiance);
+        if (!reused) radiance = galaxyRadiance(origin, ray, pixelAngle, volumeSamples);
         #if PACKED_SKY == 1
           gl_FragColor = encodeStarColor(radiance);
         #else
@@ -420,9 +496,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   volume.frustumCulled = false;
   volumeScene.add(volume);
 
-  const volumeTarget = new WebGLRenderTarget(1, 1, {
+  const createVolumeTarget = () => new WebGLRenderTarget(1, 1, {
     depthBuffer: false, ...(halfFloat ? { type: HalfFloatType } : { minFilter: NearestFilter, magFilter: NearestFilter }),
   });
+  let volumeTarget = createVolumeTarget();
+  let spareVolumeTarget = createVolumeTarget();
+  let historyFresh = false;
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama },
@@ -475,17 +554,32 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   let cachedView: { frame: GalaxyFrame; density: number; overview: boolean; pixelBudget: number } | undefined;
 
   function renderVolume(width: number, height: number, overview = false,
-    pixelBudget = overview ? 1_100_000 : 220000) {
+    pixelBudget = overview ? 1_100_000 : 220000, reproject = false) {
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
     // Only the diffuse volume is reconstructed at a reduced grid. Point
     // sprites and all overlays still use the original capture resolution.
     const scale = Math.min(overview ? 1 : .70, Math.sqrt(pixelBudget / (width * height)));
     volumeSamples.value = pixelBudget < (overview ? 1_100_000 : 220000) ? 64 : 96;
-    volumeTarget.setSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    const useHistory = reproject && historyFresh && volumeTarget.width === targetWidth && volumeTarget.height === targetHeight;
+    if (useHistory) {
+      // Ping-pong: never sample the texture attached to the current output.
+      const previousVolume = volumeTarget;
+      volumeTarget = spareVolumeTarget;
+      spareVolumeTarget = previousVolume;
+      historySize.value.set(previousVolume.width, previousVolume.height);
+    }
+    historySource.value = useHistory ? spareVolumeTarget.texture : null;
+    reuseVolumeHistory.value = useHistory;
+    historyFresh = false;
+    volumeTarget.setSize(targetWidth, targetHeight);
     try {
       renderer.setRenderTarget(volumeTarget);
       renderer.render(volumeScene, camera);
+      skyMaterial.uniforms.source.value = volumeTarget.texture;
+      historyFresh = !useHistory;
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
@@ -495,7 +589,14 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     if (observerPosition?.[0] === x && observerPosition[1] === y && observerPosition[2] === z) return;
     observerPosition = [x, y, z];
     stableObserverDraws = 0;
-    observerTransmissionReady.value = false;
+    const hit = observerCache.findIndex(slot => slot.position?.[0] === x
+      && slot.position[1] === y && slot.position[2] === z);
+    observerTransmissionReady.value = hit >= 0;
+    if (hit >= 0) {
+      const [slot] = observerCache.splice(hit, 1);
+      observerCache.push(slot);
+      observerTransmissionMap.value = slot.target.texture;
+    }
     origin.value.set(Math.fround(x), Math.fround(y), Math.fround(z));
     originLow.value.set(x - origin.value.x, y - origin.value.y, z - origin.value.z);
   }
@@ -508,16 +609,17 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         renderer.compileAsync(volumeScene, camera), renderer.compileAsync(scene, camera),
         renderer.compileAsync(referenceScene, referenceCamera),
         renderer.compileAsync(catalogScene, referenceCamera),
-        ...(observerTarget ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
+        ...(observerCache.length ? [renderer.compileAsync(observerScene, referenceCamera)] : []),
       ]);
     },
     get volumeSize() { return [volumeTarget.width, volumeTarget.height] as const; },
     get volumeSampleCount() { return volumeSamples.value; },
+    get volumeReprojection() { return reuseVolumeHistory.value; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
-      if (observerTarget && !observerTransmissionReady.value) {
+      if (observerCache.length && !observerTransmissionReady.value) {
         stableObserverDraws++;
         bakeObserverTransmission();
       }
@@ -530,6 +632,21 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         && frame.forward.every((value, i) => Math.abs(value - last.frame.forward[i]) < 1e-9)
         && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
       if (!sameView) {
+        // Only a lower-cost performance pass may use angular reprojection.
+        // The full-quality pass, every translated observer, and every
+        // panorama are freshly integrated. A reused frame is never a source.
+        const reproject = !!last && historyFresh && pixelBudget < (overview ? 1_100_000 : 220000)
+          && last.pixelBudget === pixelBudget && last.overview === overview && last.density === density
+          && last.frame.width === frame.width && last.frame.height === frame.height
+          && last.frame.verticalFov === frame.verticalFov
+          && frame.position.every((value, i) => value === last.frame.position[i])
+          && frame.forward.reduce((sum, value, i) => sum + value * last.frame.forward[i], 0) > .99
+          && frame.up.reduce((sum, value, i) => sum + value * last.frame.up[i], 0) > .99;
+        if (reproject) {
+          historyProjection.value.copy(camera.projectionMatrix);
+          historyInverseProjection.value.copy(projectionToView.value);
+          historyWorldToView.value.copy(galaxyToView.value);
+        }
         panorama.value = false;
         pixelRatio.value = density;
         // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
@@ -543,7 +660,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        renderVolume(frame.width * density, frame.height * density, overview, pixelBudget);
+        renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
         cachedView = { frame, density, overview, pixelBudget };
       }
       renderer.render(scene, camera);
@@ -551,6 +668,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     drawPanorama(position: Vec3) {
       bakeReferenceTransmission();
       cachedView = undefined;
+      historyFresh = false;
       panorama.value = true;
       pixelRatio.value = 1;
       placeObserver(...position);
@@ -567,7 +685,10 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       observerPosition = undefined;
       stableObserverDraws = 0;
       observerTransmissionReady.value = false;
-      observerTarget?.dispose();
+      for (const slot of observerCache) {
+        slot.position = undefined;
+        slot.target.dispose();
+      }
       observerMaterial.dispose();
       referenceTarget.dispose();
       referenceGeometry.dispose();
@@ -576,7 +697,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       armTexture.dispose();
       radialTexture.dispose();
       laneTexture.dispose();
+      historyFresh = false;
+      reuseVolumeHistory.value = false;
+      historySource.value = null;
       volumeTarget.dispose();
+      spareVolumeTarget.dispose();
       skyMaterial.dispose();
       pointsGeometry.dispose();
       pointsMaterial.dispose();
