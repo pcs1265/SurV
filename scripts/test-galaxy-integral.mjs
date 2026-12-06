@@ -239,7 +239,7 @@ function vertical(y, w, h) {
 
 const observer = armPosition(1, .45, -.3, 55);
 const az0 = Math.atan2(-observer[2], -observer[0]);
-function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025, rgb = false, bakedBulge = false, boundedExit = false, work = undefined) {
+function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = false, camera = observer, pixelAngle = .0025, rgb = false, bakedBulge = false, adaptive = false, work = undefined) {
   const ray = [Math.cos(angle) * Math.cos(az), Math.sin(angle), Math.cos(angle) * Math.sin(az)];
   const ext = [76000, 14500, 76000], p = camera.map((x, i) => x / ext[i]), v = ray.map((x, i) => x / ext[i]);
   const a = v.reduce((s, x) => s + x * x, 0), b = p.reduce((s, x, i) => s + x * v[i], 0);
@@ -248,6 +248,7 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
   const near = Math.max(0, (-b - Math.sqrt(determinant)) / a);
   const far = (-b + Math.sqrt(determinant)) / a;
   if (far <= near) return rgb ? [0,0,0] : 0;
+  if (adaptive && steps === 64) steps = Math.min(64,32+32*Math.max((far-near)*Math.hypot(ray[0],ray[2])/30000,(far-near)/85000));
   const lo = Math.asinh((camera[1] + ray[1] * near) / 330), hi = Math.asinh((camera[1] + ray[1] * far) / 330);
   const slope = Math.abs(ray[1]), blend = smooth(oldGrid ? .006 : .00005, oldGrid ? .065 : .0002, slope);
   const planar = Math.max(.0001, Math.hypot(ray[0], ray[2]));
@@ -261,9 +262,9 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
   let start = near, L = [0, 0, 0], T = [1, 1, 1];
   for (let i = 0; i < steps; i++) {
     if(work) work.cells++;
-    const f = (i + 1) / steps;
+    const f = Math.min(1,(i + 1) / steps);
     let end = mix(near, far, f);
-    if (i === steps - 1) end = far;
+    if (f >= 1) end = far;
     else {
       if (blend > 0) end = mix(end, clamp((Math.sinh(mix(lo, hi, f)) * 330 - camera[1]) / ray[1], near, far), blend);
       if (!oldGrid && cb > 0) end = mix(end, clamp(closest + scale * Math.sinh(mix(clo, chi, f)), near, far), cb);
@@ -306,7 +307,6 @@ function integrate(angle, az, steps, oldGrid = false, hoisted = false, lut = fal
       L[c] += T[c] * emission * ds / 48000 * mean;
       T[c] *= through;
     }
-    if (boundedExit && T[0] < .001 && T.every((v,c)=>v*Math.max(0,far-end)*160/48000 <= .0005*L[c])) break;
   }
   return rgb ? L : L.reduce((s, x, i) => s + x * [.2126, .7152, .0722][i], 0);
 }
@@ -367,7 +367,7 @@ for (const [camera, angle, az] of [
 ]) for (const spacing of [.0025,.008]) {
   const w=25,h=25, grid=[];
   for(let y=0;y<h;y++) for(let x=0;x<w;x++)
-    grid.push(integrate(angle+(y-12)*spacing,az+(x-12)*spacing,64,false,true,true,camera,spacing,true));
+    grid.push(integrate(angle+(y-12)*spacing,az+(x-12)*spacing,64,false,true,true,camera,spacing,true,true,true));
   const peak=Math.max(1e-12,...grid.flat());
   let accepted=0, maximum=0, sum=0;
   for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
@@ -404,7 +404,7 @@ const translationResults = [];
     function ray(x,y){return norm(add(add(forward,mul(right,(2*(x+.5)/w-1)/sx)),mul(up,(2*(y+.5)/h-1)/sy)));}
     function project(d){const z=dot(d,forward);if(z<=0)return;return [(sx*dot(d,right)/z+1)*w/2-.5,(sy*dot(d,up)/z+1)*h/2-.5];}
     function angle(x,y){const d=ray(x,y);return Math.max(length(sub(ray(x+(Math.floor(x)%2?-1:1),y),d)),length(sub(ray(x,y+(Math.floor(y)%2?-1:1)),d)));}
-    function integrateAt(x,y){const d=ray(x,y);return integrate(Math.asin(d[1]),Math.atan2(d[2],d[0]),64,false,true,true,position,angle(x,y),true);}
+    function integrateAt(x,y){const d=ray(x,y);return integrate(Math.asin(d[1]),Math.atan2(d[2],d[0]),64,false,true,true,position,angle(x,y),true,true,true);}
     return {position,ray,project,angle,integrateAt,w,h};
   }
   function translationGuard(before,after,d,pa){
@@ -455,36 +455,52 @@ const translationResults = [];
   assert.equal(translationGuard(far,jump,jump.ray(240,180),jump.angle(240,180)),undefined);
 }
 
-// Isolate the new field and error-controlled termination from the
-// prior radial/lane tables and the sampling-count approximation.
-let bulgeRayRelative=0,bulgeRayRgbRelative=0,exitMaxRelative=0,bulgeRays=0;
-const baselineWork={cells:0},exitWork={cells:0};
+// Isolate the new bulge field at full quality and compare the continuous
+// performance grid against the previous fixed 64-cell grid.
+let bulgeRayRelative=0,bulgeRayRgbRelative=0,bulgeRays=0;
+let adaptiveMax=0,adaptiveRGBMax=0,adaptiveRays=0;
+const baselineWork={cells:0},adaptiveWork={cells:0};
+const adaptiveErrors=[];
+const luminance=v=>v.reduce((sum,x,k)=>sum+x*[.2126,.7152,.0722][k],0);
+function compareAdaptive(angle,az,camera,spacing){
+  const a=integrate(angle,az,64,false,true,true,camera,spacing,true,true,false,baselineWork);
+  const b=integrate(angle,az,64,false,true,true,camera,spacing,true,true,true,adaptiveWork);
+  const peak=Math.max(...a);
+  if(peak<=1e-9)return;
+  adaptiveRays++;
+  const error=Math.abs(luminance(b)/luminance(a)-1);
+  adaptiveErrors.push(error);
+  adaptiveMax=Math.max(adaptiveMax,error);
+  adaptiveRGBMax=Math.max(adaptiveRGBMax,...a.map((v,k)=>Math.abs(v-b[k])/peak));
+}
 for(const camera of [[0,120000,0],[0,30000,0],[0,5000,0],[0,1000,0],[0,0,0],
-  [27000,55,0],[60000,5000,0],[0,-30000,0],[0,2000,120000]]){
+  [27000,55,0],[60000,5000,0],[0,-30000,0],[0,2000,120000],[40000,600,30000]]){
   for(const spacing of [.0005,.0025,.008])for(let j=0;j<144;j++){
     const az=j*2.399963229728653,angle=Math.asin(-1+2*(j+.5)/144);
     const a=integrate(angle,az,96,false,true,true,camera,spacing,true,false);
-    const b=integrate(angle,az,96,false,true,true,camera,spacing,true,true,false,baselineWork);
-    const c=integrate(angle,az,96,false,true,true,camera,spacing,true,true,true,exitWork);
-    const luminance=v=>v.reduce((sum,x,k)=>sum+x*[.2126,.7152,.0722][k],0);
+    const b=integrate(angle,az,96,false,true,true,camera,spacing,true,true);
     const peak=Math.max(...a);
     if(peak>1e-9){
       bulgeRays++;
       bulgeRayRelative=Math.max(bulgeRayRelative,Math.abs(luminance(b)/luminance(a)-1));
       bulgeRayRgbRelative=Math.max(bulgeRayRgbRelative,...a.map((v,k)=>Math.abs(v-b[k])/peak));
     }
-    for(let k=0;k<3;k++)if(b[k]>1e-12)exitMaxRelative=Math.max(exitMaxRelative,Math.abs(c[k]/b[k]-1));
+    compareAdaptive(angle,az,camera,spacing);
   }
 }
-// Dense in-plane rays, where early termination can actually occur.
-for(let j=0;j<180;j++){
-  const angle=(j%15-7)*.0002,az=j*2.399963229728653,camera=[27000,55,0];
-  const b=integrate(angle,az,96,false,true,true,camera,.0025,true,true,false,baselineWork);
-  const c=integrate(angle,az,96,false,true,true,camera,.0025,true,true,true,exitWork);
-  for(let k=0;k<3;k++)if(b[k]>1e-12)exitMaxRelative=Math.max(exitMaxRelative,Math.abs(c[k]/b[k]-1));
-}
+for(let j=0;j<180;j++)compareAdaptive((j%15-7)*.0002,j*2.399963229728653,[27000,55,0],.0025);
 assert.ok(bulgeRayRelative<.012&&bulgeRayRgbRelative<.012);
-assert.ok(exitMaxRelative<=.0005+1e-10&&exitWork.cells<=baselineWork.cells);
+adaptiveErrors.sort((a,b)=>a-b);
+const adaptiveP95=adaptiveErrors[Math.floor(.95*adaptiveErrors.length)];
+assert.ok(adaptiveMax<.008&&adaptiveRGBMax<.008&&adaptiveP95<.003);
+assert.ok(adaptiveWork.cells<.9*baselineWork.cells);
+// At an integer crossing all previous node coordinates tend continuously
+// to their old positions; the extra final cell starts with zero width.
+for(let n=32;n<64;n++){
+  const e=1e-7, left=n-e,right=n+e;
+  for(let j=0;j<=n;j++)assert.ok(Math.abs(Math.min(1,j/left)-Math.min(1,j/right))<1e-8);
+  assert.ok(1-n/right<1e-8);
+}
 const shader = source('galaxy-medium.ts');
 assert.ok(shader.includes('const int steps = 96;') && shader.includes('const int steps = 32;'));
 assert.ok(shader.includes('length(vec2(pixelWidth, longitudinalWidth))'));
@@ -494,4 +510,4 @@ assert.ok(shader.includes('oneMinusTransmission(opticalDepth.r, through.r)'));
 console.log(JSON.stringify({ restoredArm, restoredFormation, maxFilterDifference, maxMeanDifference,
   maxIntegratedRelativeDifference, radialRejected, heightRejected, radialLutError, laneLutError,
   maxLutRelativeDifference, extraLutRays, checkerResults, translationResults, bulgeRays, bulgeMaxRelative, bulgeBrightRelative, bulgeMaxAbsolute,
-  bulgeRayRelative, bulgeRayRgbRelative, exitMaxRelative, baselineWork, exitWork, results }, null, 2));
+  bulgeRayRelative, bulgeRayRgbRelative, adaptiveRays, adaptiveMax, adaptiveRGBMax, adaptiveP95, baselineWork, adaptiveWork, results }, null, 2));
