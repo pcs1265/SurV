@@ -1,5 +1,6 @@
 const maxTrackedFrames = 16;
 const maxObservationFrames = 2;
+const highRefreshObservationFrames = 3;
 const cadenceWindow = 2000;
 
 export function createFrameCompletion(gl: WebGL2RenderingContext) {
@@ -72,13 +73,14 @@ export function createFrameCompletion(gl: WebGL2RenderingContext) {
   }
 
   return {
-    canSubmitObservation(time: number) {
-      if (pending.length < maxObservationFrames) return true;
+    canSubmitObservation(time: number, highRefresh = false) {
+      const frameLimit = highRefresh ? highRefreshObservationFrames : maxObservationFrames;
+      if (pending.length < frameLimit) return true;
       if (time !== lastPollTime) {
         cancelAnimationFrame(pollFrame);
         poll(time);
       }
-      if (pending.length < maxObservationFrames) return true;
+      if (pending.length < frameLimit) return true;
       deferred++;
       return false;
     },

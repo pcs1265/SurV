@@ -436,17 +436,10 @@ const optics = /* glsl */ `
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
     bool hitsGround=impactRadius<groundRadius();
-    CumulativeRadiance previousLight[MAX_SOLAR_LIGHTS];
-    float entryDepth=sqrt(max(0.0,atmosphereRadius*atmosphereRadius-ray.radialSquared));
-    for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
-      previousLight[source]=CumulativeRadiance(vec3(0.0),vec3(0.0));
-      if(source>=solarCount)continue;
-      float r=atmosphereRadius;
-      previousLight[source]=cumulativeScattering(r,-entryDepth/r,
-        (frame.sunBase[source]+entryDepth*frame.sunSlope[source])/r,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-    }
-    // Dynamic media define intervals, not independent static atlases.
-    // Subtract attenuated cumulative light at consecutive endpoints.
+    vec3 previousGasWeight=vec3(0.0),previousDeckWeight=vec3(0.0);
+    bool firstInterval=true,previousCloud=false;
+    // A shared endpoint contributes only when its foreground weight
+    // changes. Adjacent clear intervals cancel that endpoint exactly.
     for(int event=0;event<${maxScatteringShells * 2};event++){
       if(event>=2*count)break;
       bool farSide=event>=count;
@@ -465,47 +458,136 @@ const optics = /* glsl */ `
       float deckDepth=gasGiant?integrated.a:0.0;
       vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(deckDepth);
       vec3 clearThrough=exp(-tau);
-      vec3 clearLight=vec3(0.0),deckLight=vec3(0.0);
-      float radius=clamp(sqrt(max(0.0,ray.radialSquared+end*end)),groundRadius(),atmosphereRadius);
       bool terminal=(farSide&&shell==count-1)||(hitsGround&&shell==0);
-      for(int source=0;source<solarCount;source++){
-        if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
-        CumulativeRadiance nextLight=CumulativeRadiance(vec3(0.0),vec3(0.0));
-        if(!terminal)nextLight=cumulativeScattering(radius,clamp(-end/radius,-1.0,1.0),
-          (frame.sunBase[source]+end*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-        clearLight+=sunlight[source]*max(vec3(0.0),previousLight[source].gas-clearThrough*nextLight.gas);
-        if(gasGiant)deckLight+=sunlight[source]*max(vec3(0.0),previousLight[source].deck-clearThrough*nextLight.deck);
-        previousLight[source]=nextLight;
-      }
-      if(gasGiant&&any(greaterThan(deckLight,vec3(0.0)))){
-        // Deck albedo is dynamic; sample nearer the dense inner boundary.
-        float z=farSide?mix(front,end,.25):mix(front,end,.75);
-        vec2 uv=cloudUv(normalize(frame.bodyClosest+z*frame.bodySlope),atmosphereMotion.x,atmosphereMotion.y);
-        clearLight+=deckLight*sRGBTransferEOTF(textureLod(terrain,uv,0.0)).rgb;
-      }
       float cloudDepth;vec3 dynamicLight;
       dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight);
-      vec3 totalTau=tau+vec3(cloudDepth),through=clearThrough*exp(-cloudDepth);
-      vec3 sourceLight=clearLight;
+      bool hasCloud=cloudDepth>0.0;
+      vec3 through=hasCloud?clearThrough*exp(-cloudDepth):clearThrough;
       vec3 localEmission=dynamicLight+emission*glow;
-      if(cloudDepth>0.0||any(greaterThan(localEmission,vec3(0.0)))){
-        vec3 weight=sourceWeight(totalTau,through);
-        if(cloudDepth>0.0)sourceLight*=weight/max(sourceWeight(tau,clearThrough),vec3(1e-8));
-        sourceLight+=localEmission*weight;
+      vec3 weight=vec3(1.0),clearWeight=vec3(1.0);
+      if(hasCloud||any(greaterThan(localEmission,vec3(0.0)))){
+        weight=sourceWeight(tau+vec3(cloudDepth),through);
+        if(hasCloud)clearWeight=weight/max(sourceWeight(tau,clearThrough),vec3(1e-8));
       }
-      result.light+=result.transmission*sourceLight;
+      vec3 gasWeight=result.transmission*clearWeight;
+      vec3 deckWeight=vec3(0.0);
+      if(gasGiant){
+        // A textured deck changes the endpoint weight even in clear gas.
+        float z=farSide?mix(front,end,.25):mix(front,end,.75);
+        vec2 uv=cloudUv(normalize(frame.bodyClosest+z*frame.bodySlope),atmosphereMotion.x,atmosphereMotion.y);
+        deckWeight=gasWeight*sRGBTransferEOTF(textureLod(terrain,uv,0.0)).rgb;
+      }
+      if(firstInterval||hasCloud||previousCloud||gasGiant){
+        float radius=clamp(sqrt(max(0.0,ray.radialSquared+front*front)),groundRadius(),atmosphereRadius);
+        vec3 gasDifference=gasWeight-previousGasWeight,deckDifference=deckWeight-previousDeckWeight;
+        for(int source=0;source<solarCount;source++){
+          if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
+          CumulativeRadiance light=cumulativeScattering(radius,clamp(-front/radius,-1.0,1.0),
+            (frame.sunBase[source]+front*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
+          result.light+=sunlight[source]*(gasDifference*light.gas+deckDifference*light.deck);
+        }
+      }
+      firstInterval=false;
+      previousCloud=hasCloud;
+      previousGasWeight=gasWeight*clearThrough;
+      previousDeckWeight=deckWeight*clearThrough;
+      result.light+=result.transmission*localEmission*weight;
       result.transmission*=through;
       if(all(lessThan(result.transmission,vec3(1e-8)))){
+        if(!terminal){
+          float radius=clamp(sqrt(max(0.0,ray.radialSquared+end*end)),groundRadius(),atmosphereRadius);
+          for(int source=0;source<solarCount;source++){
+            if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
+            CumulativeRadiance light=cumulativeScattering(radius,clamp(-end/radius,-1.0,1.0),
+              (frame.sunBase[source]+end*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
+            result.light-=sunlight[source]*(previousGasWeight*light.gas+previousDeckWeight*light.deck);
+          }
+        }
         result.transmission=vec3(0.0);break;
       }
     }
+    result.light=max(vec3(0.0),result.light);
     return result;
   }
 
 `;
 
+// Sample the disk and the full atmospheric chord on separate radial grids
+// so texture reconstruction never mixes the foreground with the far limb.
+const atmosphereAtlasCoordinates = /* glsl */ `
+  uniform vec3 atmosphereAtlasSize;
+  const float atmosphereTau = 6.283185307179586;
+  uniform mat3 atmosphereAtlasFrame;
+`;
+
+const atmosphereAtlasSampling = /* glsl */ `
+  #ifdef PLANET_TRANSPORT_ATLAS
+    ${atmosphereAtlasCoordinates}
+    uniform sampler2D atmosphereLightAtlas;
+    uniform sampler2D atmosphereTransmissionAtlas;
+    uniform bool atmosphereAtlasEncoded;
+  #endif
+
+  AtmosphereSample sampleAtmosphere(ViewRay ray, float back) {
+    #ifdef PLANET_TRANSPORT_ATLAS
+      float radius = sqrt(max(0.0, ray.radialSquared));
+      if (radius >= atmosphereRadius || scatteringShellCount <= 0)
+        return AtmosphereSample(vec3(0.0), vec3(1.0));
+      vec3 local = transpose(atmosphereAtlasFrame) * ray.closestPoint;
+      float u = radius > 1e-6 ? fract(atan(local.y, local.x) / atmosphereTau) : 0.0;
+      float inner = minimumLookupRadius();
+      float disk = atmosphereAtlasSize.y, limb = atmosphereAtlasSize.z;
+      float row;
+      if (radius < inner) {
+        float radial = asin(clamp(radius / inner, 0.0, 1.0)) * (4.0 / atmosphereTau);
+        row = 0.5 + (disk - 1.0) * radial;
+      } else {
+        float radial = sqrt(clamp((radius - inner) / (atmosphereRadius - inner), 0.0, 1.0));
+        row = disk + 0.5 + (limb - 1.0) * radial;
+      }
+      vec2 uv = vec2(u, row / (disk + limb));
+      vec3 light = decodeRadiance(textureLod(atmosphereLightAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
+      vec3 transmission = textureLod(atmosphereTransmissionAtlas, uv, 0.0).rgb;
+      return AtmosphereSample(light, transmission);
+    #else
+      return traceAtmosphere(ray, back);
+    #endif
+  }
+`;
+
+export const atmosphereAtlasBakeShader = /* glsl */ `
+  ${optics}
+  ${atmosphereAtlasCoordinates}
+  uniform bool atmosphereAtlasEncoded;
+  layout(location = 0) out vec4 lightOut;
+  layout(location = 1) out vec4 transmissionOut;
+
+  void main() {
+    float disk = atmosphereAtlasSize.y;
+    float row = gl_FragCoord.y - 0.5;
+    bool throughLimb = row >= disk;
+    float inner = minimumLookupRadius();
+    float radial = throughLimb ? (row - disk) / (atmosphereAtlasSize.z - 1.0) : row / (disk - 1.0);
+    float radius = throughLimb ? mix(inner, atmosphereRadius, radial * radial)
+      : inner * sin(min(radial, 0.999) * (0.25 * atmosphereTau));
+    float angle = gl_FragCoord.x * atmosphereTau / atmosphereAtlasSize.x;
+    mat3 frame = atmosphereAtlasFrame;
+    vec3 radialDirection = frame * vec3(cos(angle), sin(angle), 0.0);
+    float slope = perspective ? min(0.99999, radius * bodyRadius / length(centerInView)) : 0.0;
+    float forward = sqrt(1.0 - slope * slope);
+    ViewRay ray = ViewRay(-(forward * frame[2] + slope * radialDirection),
+      radius * (forward * radialDirection - slope * frame[2]), radius * radius);
+    float back = throughLimb ? -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared))
+      : sqrt(max(0.0, inner * inner - ray.radialSquared));
+    AtmosphereSample transport = traceAtmosphere(ray, back);
+    lightOut = vec4(encodeRadiance(transport.light, atmosphereAtlasEncoded), 0.0);
+    transmissionOut = vec4(transport.transmission, 1.0);
+  }
+`;
+
 export const surfaceShader = /* glsl */ `
   ${optics}
+  ${atmosphereAtlasSampling}
   varying vec3 localPoint;
   uniform samplerCube surfaceTerrain;
   uniform samplerCube liquidMask;
@@ -672,7 +754,7 @@ export const surfaceShader = /* glsl */ `
     }
     vec3 surface = albedo * illumination + reflected;
     if (atmosphereRadius > 1.0) {
-      AtmosphereSample atmosphere = traceAtmosphere(ray, sqrt(max(0.0, 1.0 - ray.radialSquared)));
+      AtmosphereSample atmosphere = sampleAtmosphere(ray, sqrt(max(0.0, 1.0 - ray.radialSquared)));
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
     gl_FragColor = vec4(safeCapturedRadiance(surface * planetGain * radianceScale), 0.0);
@@ -701,6 +783,7 @@ export const gasDeckShader = /* glsl */ `
 
 export const atmosphereShader = /* glsl */ `
   ${optics}
+  ${atmosphereAtlasSampling}
 
   void main() {
     ViewRay ray = viewRay();
@@ -721,7 +804,7 @@ export const atmosphereShader = /* glsl */ `
     float back = gasGiant && deckIntersection > 0.0
       ? sqrt(deckIntersection)
       : -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared));
-    AtmosphereSample atmosphere = traceAtmosphere(ray, back);
+    AtmosphereSample atmosphere = sampleAtmosphere(ray, back);
     vec3 color = atmosphere.light * planetGain * radianceScale;
     float extinctionAlpha = 1.0 - dot(atmosphere.transmission, vec3(0.2126, 0.7152, 0.0722));
     float coverage = gasGiant ? 1.0 : smoothstep(1.0 - 0.75 * edge, 1.0, radial);

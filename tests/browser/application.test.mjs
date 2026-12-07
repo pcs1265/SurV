@@ -9,8 +9,8 @@ const chrome=process.env.CHROME_BIN;
 const base=process.env.SURV_TEST_URL??'http://127.0.0.1:4173/';
 const output=process.env.SURV_TEST_RESULTS??'test-results/application';
 const mode=process.env.SURV_TEST_MODE??'gpu';
-const preferences={renderScale:50,atmosphere:'low',galaxyVolume:'fast',antialias:'off',
-  exposureMode:'hdr',exposureEV:0,bloom:false,cloudDetail:false,performanceOverlay:true};
+const preferences={exposureMode:'hdr',exposureEV:0,performanceOverlay:true};
+const legacyQuality={renderScale:100,atmosphere:'high',galaxyVolume:'full',antialias:'on',bloom:true,cloudDetail:true};
 const visible=selector=>`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[inert]');})()`;
 
 test('production application navigation and rendering', {timeout:900000}, async()=>{
@@ -24,7 +24,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
     await call('Emulation.setDeviceMetricsOverride',{width:640,height:480,deviceScaleFactor:1,mobile:false});
     await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     await call('Page.addScriptToEvaluateOnNewDocument',{source:`
-      if (!localStorage.getItem('space-graphics-settings')) localStorage.setItem('space-graphics-settings',${JSON.stringify(JSON.stringify(preferences))});
+      if (!localStorage.getItem('space-graphics-settings')) localStorage.setItem('space-graphics-settings',${JSON.stringify(JSON.stringify({...preferences,...legacyQuality}))});
     `});
     async function waitFor(expression, label, timeout=180000, allowError=false){
       const end=performance.now()+timeout;
@@ -88,8 +88,8 @@ test('production application navigation and rendering', {timeout:900000}, async(
       }while(true);
       const canvas=await evaluate(`(()=>{const c=document.querySelector('#space-canvas');return {width:c.width,height:c.height,clientWidth:c.clientWidth,clientHeight:c.clientHeight};})()`);
       assert.ok(canvas.width>0&&canvas.height>0);
-      assert.equal(canvas.width,Math.max(1,Math.floor(canvas.clientWidth*.5)));
-      assert.equal(canvas.height,Math.max(1,Math.floor(canvas.clientHeight*.5)));
+      assert.equal(canvas.width,Math.max(1,Math.floor(canvas.clientWidth*.75)));
+      assert.equal(canvas.height,Math.max(1,Math.floor(canvas.clientHeight*.75)));
       assert.ok(rows['드로 콜 장면 / HDR']&&!rows['드로 콜 장면 / HDR'].includes('—'),'missing draw-call telemetry');
       const image=await screenshot(name,sceneOnly);
       const pixels=await pixelStats(image);
@@ -134,15 +134,47 @@ test('production application navigation and rendering', {timeout:900000}, async(
 
     stage='settings persistence';
     await openMenu('settings');
-    const primary=await evaluate("Array.from(document.querySelectorAll('#explorer-settings > .graphics-option select'),e=>e.value)");
-    assert.deepEqual(primary,['50','low']);
+    const graphicsEntry='#explorer-settings button[aria-controls="explorer-graphics"]';
+    const graphicsBack='#explorer-graphics button[aria-controls="explorer-settings"]';
+    assert.equal(await evaluate(visible('#explorer-graphics')),false);
+    await click(graphicsEntry);
+    await waitFor(visible('#explorer-graphics'),'graphics submenu');
+    assert.equal(await evaluate(visible('#explorer-settings')),false);
+    const preset='#explorer-graphics select[name="graphics-preset"]';
+    const exposure='#explorer-graphics select[name="exposure-mode"]';
+    const resolution='#explorer-graphics select[name="render-scale"]';
+    const qualityValue=field=>`JSON.parse(localStorage.getItem('space-graphics-settings')).quality.${field}`;
+    const selected=selector=>`document.querySelector(${JSON.stringify(selector)}).value`;
+    const canvasScale=ratio=>`document.querySelector('#space-canvas').width===Math.floor(document.querySelector('#space-canvas').clientWidth*${ratio})`;
+    async function select(selector,value){
+      await waitFor(visible(selector),selector);
+      await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    }
+    assert.equal(await evaluate(selected(preset)),'medium');
+    assert.equal(await evaluate(selected(exposure)),'hdr');
+    await select(preset,'low');
+    await waitFor(`${qualityValue('renderScale')}===50&&${canvasScale(.5)}`,'low quality');
     await click('.graphics-quality-details summary');
-    assert.equal(await evaluate("document.querySelector('.graphics-quality-details').open"),true);
-    await evaluate(`(()=>{const e=document.querySelector('#explorer-settings > .graphics-option select');e.value='60';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).renderScale===60",'resolution persisted');
-    await evaluate(`(()=>{const e=document.querySelector('#explorer-settings > .graphics-option select');e.value='50';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).renderScale===50",'resolution restored');
-    report.checks.push('resolution persistence and advanced menu');
+    await select(resolution,'90');
+    await waitFor(`${qualityValue('renderScale')}===90&&${canvasScale(.9)}&&${selected(preset)}==='custom'`,'custom resolution');
+    await click('#explorer-graphics input[name="bloom"]');
+    await waitFor(`${qualityValue('bloom')}===true`,'custom bloom persisted');
+    await select(preset,'medium');
+    await waitFor(`${qualityValue('renderScale')}===75&&${canvasScale(.75)}`,'medium quality restored');
+    await select(exposure,'manual');
+    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).exposureMode==='manual'",'manual exposure persisted');
+    await waitFor(visible('#explorer-graphics input[type="range"]'),'exposure compensation');
+    await select(exposure,'hdr');
+    await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).exposureMode==='hdr'",'HDR exposure restored');
+    await click(graphicsBack);
+    await waitFor(visible('#explorer-settings'),'return to menu');
+    await click(graphicsEntry);
+    await waitFor(visible('#explorer-graphics'),'reopen graphics submenu');
+    assert.equal(await evaluate(selected(preset)),'medium');
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await waitFor(visible('#explorer-settings'),'Escape returns to menu');
+    report.checks.push('graphics submenu, manual presets, custom quality and exposure persistence');
 
     stage='search and catalog';
     await openMenu('directory');

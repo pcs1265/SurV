@@ -1,25 +1,13 @@
-const detailLevels = [1, .82, .66, .52, .4];
-const frameBudget = 1000 / 30;
-const initialLevel = 2;
-const idleGap = 250;
-
 interface FrameQuery {
   scene: WebGLQuery;
   post?: WebGLQuery;
-  level: number;
-  pendingFrames: number;
   frameTime: number;
 }
 
-export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStartup = false) {
+export function createFrameProfiler(gl: WebGL2RenderingContext) {
   let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   let query: FrameQuery | undefined;
-  let completed: { level: number; total: number; scene?: number; post?: number; frameTime: number } | undefined;
-  let pendingDuration = 0;
-  let level = initialLevel + Number(conservativeStartup);
-  let slow = 0, fast = 0;
-  let previousTime: number | undefined;
-  let previousWork = 0;
+  let completed: { total: number; scene?: number; post?: number; frameTime: number } | undefined;
 
   function releaseQuery() {
     if (!query) return;
@@ -37,10 +25,9 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       const duration = gl.getQueryParameter(query.scene, gl.QUERY_RESULT) / 1e6;
       const post = query.post ? gl.getQueryParameter(query.post, gl.QUERY_RESULT) / 1e6 : undefined;
       completed = {
-        level: query.level, total: duration + (post ?? 0), scene: post === undefined ? undefined : duration,
+        total: duration + (post ?? 0), scene: post === undefined ? undefined : duration,
         post, frameTime: query.frameTime,
       };
-      if (query.level === level) pendingDuration = completed.total;
     }
     releaseQuery();
   }
@@ -50,49 +37,17 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       if (!gl.isContextLost()) pollQuery();
       return { supported: Boolean(timer), timing: completed };
     },
-    begin(time: number, requestedAt: number, slowPlayback: boolean, profile = false) {
-      const interval = previousTime === undefined ? 0 : time - previousTime;
+    begin(time: number) {
       pollQuery();
-      const gpuTime = pendingDuration;
-      pendingDuration = 0;
-      const work = Math.max(gpuTime, previousWork);
-      const dispatchDelay = time - requestedAt;
-      const consecutive = interval > 0 && interval < idleGap;
-      const inMotion = consecutive && !slowPlayback;
-      const gpuDelay = query && ++query.pendingFrames >= 3;
-      if (consecutive || work > frameBudget * .9 || dispatchDelay > frameBudget || gpuDelay) {
-        const frameTime = Math.max(work, dispatchDelay, inMotion ? interval : 0);
-        if (frameTime > frameBudget * 1.35 || work > frameBudget * .9 || gpuDelay) {
-          fast = 0;
-          if (++slow >= 2 || frameTime > frameBudget * 2) {
-            level = Math.min(detailLevels.length - 1, level + (frameTime > frameBudget * 2 ? 2 : 1));
-            slow = 0;
-          }
-        } else if (frameTime < frameBudget * .8) {
-          slow = 0;
-          // Real-time playback intentionally leaves a gap between frames.
-          if (++fast >= (slowPlayback ? 16 : 90) && level > 0) {
-            level--;
-            fast = 0;
-          }
-        } else {
-          slow = fast = 0;
-        }
-      } else {
-        slow = fast = 0;
-      }
-      previousTime = time;
       const handle = timer && !query ? gl.createQuery() : null;
-      const activeQuery: FrameQuery | undefined = handle && timer ? { scene: handle, level, pendingFrames: 0, frameTime: time } : undefined;
+      const activeQuery: FrameQuery | undefined = handle ? { scene: handle, frameTime: time } : undefined;
       if (activeQuery && timer) {
         query = activeQuery;
         gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery.scene);
       }
-      const started = performance.now();
       return {
-        detail: detailLevels[level],
         beginPost() {
-          if (!profile || !activeQuery || !timer || gl.isContextLost()) return;
+          if (!activeQuery || !timer || gl.isContextLost()) return;
           const post = gl.createQuery();
           if (!post) return;
           activeQuery.post = post;
@@ -101,18 +56,12 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
         },
         end() {
           if (activeQuery && timer && !gl.isContextLost()) gl.endQuery(timer.TIME_ELAPSED_EXT);
-          previousWork = performance.now() - started;
         },
       };
     },
-    reset(contextLost = false, reduceDetail = false) {
+    reset(contextLost = false) {
       if (!contextLost) releaseQuery();
       query = completed = undefined;
-      pendingDuration = 0;
-      previousTime = undefined;
-      previousWork = 0;
-      slow = fast = 0;
-      if (reduceDetail) level = detailLevels.length - 1;
       timer = contextLost ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2');
     },
   };

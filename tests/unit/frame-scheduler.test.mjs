@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createFrameCompletion} from '../../src/frame-completion.ts';
-import {createFrameQuality} from '../../src/frame-quality.ts';
+import {createFrameProfiler} from '../../src/frame-quality.ts';
 
 // A deterministic WebGL fence/RAF double; no GPU timing assertions on CI.
 function withFrameClock(run) {
@@ -52,6 +52,16 @@ test('frame completion limits queued observation work and polls without blocking
   assert.equal(gl.deleted.length,3);
   tracker.reset();assert.equal(clock.pending,0);
 }));
+test('high refresh allows a third observation in flight',()=>withFrameClock(()=>{
+  const tracker=createFrameCompletion(fakeFences());
+  tracker.submit(false);
+  tracker.submit(false);
+  assert.equal(tracker.canSubmitObservation(0),false);
+  assert.equal(tracker.canSubmitObservation(0,true),true);
+  tracker.submit(false);
+  assert.equal(tracker.canSubmitObservation(0,true),false);
+  tracker.reset();
+}));
 test('fence failure, context loss, tracked-frame cap and metric reset release resources',()=>withFrameClock(clock=>{
   const gl=fakeFences(),tracker=createFrameCompletion(gl);
   for(let i=0;i<17;i++)tracker.submit(true);
@@ -66,28 +76,13 @@ test('fence failure, context loss, tracked-frame cap and metric reset release re
   tracker.reset();gl.failFence=false;tracker.submit(false);gl.lost=true;clock.tick(300);
   assert.equal(tracker.snapshot().pending,0);assert.equal(clock.pending,0);assert.equal(gl.deleted.length,17);
 }));
-test('adaptive quality reduces on overload, recovers on stable frames and resets after context loss',()=>withFrameClock(clock=>{
+test('GPU profiling does not require the timer extension',()=>{
   const gl={getExtension:()=>null,isContextLost:()=>false};
-  const quality=createFrameQuality(gl);
-  let now=0;
-  function draw(interval=16,delay=0,work=0,slow=false){
-    now+=interval;clock.setTime(now);
-    const frame=quality.begin(now,now-delay,slow,true);
-    frame.beginPost();clock.setTime(now+work);frame.end();
-    return frame.detail;
-  }
-  assert.equal(draw(),.66);
-  assert.equal(draw(80,80),.4);
-  for(let i=0;i<400;i++)draw();
-  assert.equal(draw(),1);
-  assert.deepEqual(quality.getGpuTiming(),{supported:false,timing:undefined});
-  quality.reset(true,true);
-  assert.equal(draw(),.4);
-  for(let i=0;i<80;i++)draw(100,0,0,true);
-  // Intentional playback gaps must not themselves trigger overload.
-  assert.equal(draw(100,0,0,true),1);
-}));
-test('GPU timing separates scene and post work and ignores disjoint results',()=>withFrameClock(clock=>{
+  const profiler=createFrameProfiler(gl),frame=profiler.begin(0);
+  frame.beginPost();frame.end();
+  assert.deepEqual(profiler.getGpuTiming(),{supported:false,timing:undefined});
+});
+test('GPU timing separates scene and post work and ignores disjoint results',()=>{
   const timer={TIME_ELAPSED_EXT:1,GPU_DISJOINT_EXT:2};
   const gl={QUERY_RESULT_AVAILABLE:3,QUERY_RESULT:4,ready:false,disjoint:false,queries:[],deleted:[],begun:[],ended:0,
     getExtension:()=>timer,isContextLost:()=>false,
@@ -96,17 +91,17 @@ test('GPU timing separates scene and post work and ignores disjoint results',()=
     getQueryParameter(q,key){return key===3?this.ready:q.duration;},
     getParameter(){return this.disjoint;},deleteQuery(q){this.deleted.push(q);}
   };
-  const quality=createFrameQuality(gl,true);
-  const frame=quality.begin(0,0,false,true);assert.equal(frame.detail,.52);
+  const profiler=createFrameProfiler(gl);
+  const frame=profiler.begin(0);
   frame.beginPost();frame.end();
   assert.equal(gl.begun.length,2);assert.equal(gl.ended,2);
-  assert.equal(quality.getGpuTiming().timing,undefined);
+  assert.equal(profiler.getGpuTiming().timing,undefined);
   gl.ready=true;
-  assert.deepEqual(quality.getGpuTiming().timing,{level:3,total:12,scene:9,post:3,frameTime:0});
+  assert.deepEqual(profiler.getGpuTiming().timing,{total:12,scene:9,post:3,frameTime:0});
   assert.equal(gl.deleted.length,2);
-  clock.setTime(16);const next=quality.begin(16,16,false,false);next.end();
-  gl.disjoint=true;assert.equal(quality.getGpuTiming().timing,undefined);
+  const next=profiler.begin(16);next.end();
+  gl.disjoint=true;assert.equal(profiler.getGpuTiming().timing,undefined);
   gl.disjoint=false;gl.ready=false;
-  const active=quality.begin(32,32,false,true);active.end();quality.reset();
+  const active=profiler.begin(32);active.end();profiler.reset();
   assert.equal(gl.deleted.length,4);
-}));
+});

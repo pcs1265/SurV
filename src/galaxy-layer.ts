@@ -1,7 +1,7 @@
 import {
   BufferAttribute, BufferGeometry, CustomBlending, DynamicDrawUsage, Data3DTexture, DataTexture, DataUtils, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearMipmapLinearFilter,
   Matrix3, Matrix4, Mesh, NearestFilter, OrthographicCamera,
-  OneFactor, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
+  OneFactor, PerspectiveCamera, Points, RedFormat, RepeatWrapping, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
@@ -31,6 +31,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const pixelRatio = { value: 1 };
   const pointClipMargin = { value: new Vector2() };
   const panorama = { value: false };
+  const angularSky = { value: false };
   const grid = formationGrid;
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   // Preserve low-density tails before ray integration. On WebGL2 devices
@@ -679,9 +680,15 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   let usedCheckerboard = false;
   let historyFresh = false;
   const supportUpscale = { value: false };
+  // The local observer is fixed in galactic coordinates while the camera
+  // orbits and zooms. Store diffuse radiance by direction before exposure.
+  const angularTarget = createVolumeTarget();
+  angularTarget.texture.wrapS = RepeatWrapping;
+  let angularObserver: Vec3 | undefined;
+  let angularSamples = 0;
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
-    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama,
+    uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama, angularSky,
       origin, projectionToView, viewToGalaxy, inverseArmSpan: medium.inverseArmSpan, supportUpscale },
     depthTest: false,
     depthWrite: false,
@@ -692,6 +699,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform float skyGain;
       uniform bool panorama;
       uniform bool supportUpscale;
+      uniform bool angularSky;
       uniform vec3 origin;
       uniform mat4 projectionToView;
       uniform mat3 viewToGalaxy;
@@ -717,9 +725,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
 
       void main() {
         vec2 uv = 0.5 + 0.5 * screenPoint;
+        if (angularSky) {
+          vec3 ray = viewToGalaxy * normalize((projectionToView * vec4(screenPoint, 0.0, 1.0)).xyz);
+          uv = vec2(0.5 + atan(ray.z, ray.x) / (2.0 * ${pi}), 0.5 + asin(clamp(ray.y, -1.0, 1.0)) / ${pi});
+        }
         #if PACKED_SKY == 1
           float coverage;
-          vec3 radiance = samplePackedSky(source, uv, panorama, coverage);
+          vec3 radiance = samplePackedSky(source, uv, panorama || angularSky, coverage);
           radiance = preserveSupport(radiance, coverage);
           if (panorama) {
             gl_FragColor = encodeStarColor(radiance);
@@ -751,7 +763,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   sky.frustumCulled = false;
   scene.add(sky);
 
-  let cachedView: { frame: GalaxyFrame; density: number; overview: boolean; pixelBudget: number } | undefined;
+  let cachedView: { frame: GalaxyFrame; density: number; overview: boolean; pixelBudget: number; fixedObserver: boolean } | undefined;
 
   function renderVolume(width: number, height: number, overview = false,
     pixelBudget = overview ? 1_100_000 : 220000, reproject = false) {
@@ -812,6 +824,37 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     }
   }
 
+  function sampleAngularSky(frame: GalaxyFrame, pixelBudget: number) {
+    const { width, height } = frame;
+    const scale = Math.min(.70, Math.sqrt(pixelBudget / (width * height)));
+    const focal = height * scale / (2 * Math.tan(frame.verticalFov * Math.PI / 360));
+    const maximum = Math.min(renderer.capabilities.maxTextureSize, halfFloat ? 2048 : 1536);
+    const size = Math.min(maximum, Math.max(256, 256 * Math.ceil(2 * Math.PI * focal / 256)));
+    const samples = pixelBudget < 220000 ? 64 : 96;
+    if (!angularObserver || frame.position.some((value, i) => value !== angularObserver![i])
+      || angularTarget.width < size || angularSamples !== samples) {
+      const previous = renderer.getRenderTarget();
+      const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+      angularTarget.setSize(size, size / 2);
+      volumeSamples.value = samples;
+      panorama.value = true;
+      try {
+        renderer.setRenderTarget(angularTarget);
+        renderer.render(volumeScene, camera);
+      } finally {
+        panorama.value = false;
+        renderer.setRenderTarget(previous, face, level);
+      }
+      angularObserver = frame.position;
+      angularSamples = samples;
+    }
+    skyMaterial.uniforms.source.value = angularTarget.texture;
+    supportUpscale.value = true;
+    historyFresh = false;
+    reuseVolumeHistory.value = false;
+    usedCheckerboard = false;
+  }
+
   function placeObserver(x: number, y: number, z: number) {
     if (observerPosition?.[0] === x && observerPosition[1] === y && observerPosition[2] === z) return;
     observerPosition = [x, y, z];
@@ -858,7 +901,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get submittedStars() { return visibleStarCount; },
     get totalStars() { return starVisibility.count; },
     draw(frame: GalaxyFrame, density: number, overview = false,
-      pixelBudget = overview ? 1_100_000 : 220000, startup = false) {
+      pixelBudget = overview ? 1_100_000 : 220000, startup = false, fixedObserver = false) {
       bakeReferenceTransmission();
       placeObserver(...frame.position);
       if (observerCache.length && !observerTransmissionReady.value) {
@@ -866,8 +909,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         bakeObserverTransmission();
       }
       const [x, y] = frame.center ?? [.5, .5];
+      angularSky.value = fixedObserver;
       const last = cachedView;
-      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget
+      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget && last.fixedObserver === fixedObserver
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -914,8 +958,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
         cullStars(frame);
-        renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
-        cachedView = { frame, density, overview, pixelBudget };
+        if (fixedObserver) sampleAngularSky(frame, pixelBudget);
+        else renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
+        cachedView = { frame, density, overview, pixelBudget, fixedObserver };
       }
       renderer.render(scene, camera);
     },
@@ -925,6 +970,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       historyFresh = false;
       historyTranslated.value = false;
       panorama.value = true;
+      angularSky.value = false;
       pixelRatio.value = 1;
       placeObserver(...position);
       const output = renderer.getRenderTarget();
@@ -959,6 +1005,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       historySource.value = null;
       volumeTarget.dispose();
       spareVolumeTarget.dispose();
+      angularTarget.dispose();
+      angularObserver = undefined;
+      angularSamples = 0;
 
       skyMaterial.dispose();
       visibleGeometry.dispose();

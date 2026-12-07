@@ -1,12 +1,12 @@
 import {
-  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Frustum, Group, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
+  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, Frustum, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
-  Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
+  Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
-import { atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
+import { atmosphereAtlasBakeShader, atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture, textureWidth } from './terrain';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
@@ -29,6 +29,13 @@ import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
 
 const detailTextureLimit = 2;
+const atmosphereBakeVertex = /* glsl */ `
+  varying vec3 viewPoint;
+  void main() {
+    viewPoint = vec3(0.0);
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
 function sceneTexture(data: Uint8Array, width: number, height: number) {
   const texture = new DataTexture(data, width, height);
   texture.wrapS = RepeatWrapping;
@@ -149,13 +156,22 @@ function createPlanetMesh(
   columnTables: ReturnType<typeof createAtmosphereColumnTables>,
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
   scatteringBaker: ReturnType<typeof createBrunetonBaker>,
+  drawAtlas: (material: ShaderMaterial, target: WebGLRenderTarget) => void,
 ) {
+  const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const optics = {
-    ...opticalUniforms(), radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
+    ...opticalUniforms(),
+    atmosphereLightAtlas: { value: null as Texture | null },
+    atmosphereTransmissionAtlas: { value: null as Texture | null },
+    atmosphereAtlasSize: { value: new Vector3() },
+    atmosphereAtlasFrame: { value: new Matrix3() },
+    atmosphereAtlasEncoded: { value: !halfFloat },
+    radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
     auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
   };
   const surfaceMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0, ...atmosphereMediaDefines([]) },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0,
+      PLANET_TRANSPORT_ATLAS: 1, ...atmosphereMediaDefines([]) },
     uniforms: optics,
     vertexShader,
     fragmentShader: surfaceShader,
@@ -166,7 +182,8 @@ function createPlanetMesh(
     fragmentShader: gasDeckShader,
   });
   const atmosphereMaterial = new ShaderMaterial({
-    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0, ...atmosphereMediaDefines([]) },
+    defines: { ATMOSPHERE_LAYERS: 0, ATMOSPHERE_BOUNDARIES: 0, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: 0,
+      PLANET_TRANSPORT_ATLAS: 1, ...atmosphereMediaDefines([]) },
     uniforms: optics,
     vertexShader,
     fragmentShader: atmosphereShader,
@@ -178,6 +195,13 @@ function createPlanetMesh(
     blendSrcAlpha: ZeroFactor,
     blendDstAlpha: OneMinusSrcAlphaFactor,
   });
+  const atlasMaterial = new ShaderMaterial({
+    defines: { ...atmosphereMaterial.defines },
+    uniforms: optics, vertexShader: atmosphereBakeVertex, fragmentShader: atmosphereAtlasBakeShader,
+    glslVersion: GLSL3, depthTest: false, depthWrite: false,
+  });
+  let atlas: WebGLRenderTarget | undefined;
+  const atlasForward = new Vector3(), atlasRight = new Vector3(), atlasUp = new Vector3();
   function proxyMaterial(material: ShaderMaterial) {
     const proxy = material.clone();
     proxy.uniforms = material.uniforms;
@@ -247,6 +271,10 @@ function createPlanetMesh(
     proxySurface.dispose();
     proxyGasDeck.dispose();
     proxyAtmosphere.dispose();
+    atlasMaterial.dispose();
+    atlas?.dispose();
+    atlas = undefined;
+    optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
   }
 
   function prepareOpticalResources() {
@@ -394,7 +422,7 @@ function createPlanetMesh(
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       const mediaDefines = atmosphereMediaDefines(layers);
-      for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere]) {
+      for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere, atlasMaterial]) {
         const { defines } = material;
         if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
           && defines.PLANET_GAS_GIANT === gasGiantDefine && defines.USE_SOLAR_TRANSMISSION_TABLE === solarTableDefine
@@ -411,7 +439,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
+      elapsedHours: number, quality: number, screenRadius: number, displayRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
     ) {
@@ -426,7 +454,7 @@ function createPlanetMesh(
         optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
         optics.planetViewportSize.value.copy(viewport);
       }
-      optics.sampleQuality.value = Math.max(.55, quality);
+      optics.sampleQuality.value = Math.min(1, Math.max(.55, quality));
       optics.cloudDetail.value = cloudDetail;
       const terrain = optics.surfaceTerrain.value;
       // Small preview textures and constrained devices retain direct tracing.
@@ -466,6 +494,36 @@ function createPlanetMesh(
         optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
+      if (optics.scatteringShellCount.value > 0) {
+        // Clouds and auroras share one display-space ray density. The
+        // selected quality and apparent size determine both grids.
+        const fidelity = (optics.sampleQuality.value - .55) / .45;
+        const radialDensity = .76 + 1.44 * fidelity;
+        const maximum = 8 * Math.round((288 + 480 * fidelity) / 8);
+        const angular = Math.max(8, Math.min(maximum, 8 * Math.ceil(displayRadius * radialDensity / 8)));
+        const disk = Math.max(4, angular / 4);
+        const limb = Math.max(4, Math.min(Math.round(24 + 12 * fidelity), angular / 8));
+        atlas ??= new WebGLRenderTarget(1, 1, {
+          count: 2, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
+          ...(halfFloat ? { type: HalfFloatType } : {}),
+        });
+        optics.atmosphereAtlasSize.value.set(angular, disk, limb);
+        if (perspective) atlasForward.copy(optics.centerInView.value).normalize();
+        else atlasForward.set(0, 0, -1);
+        if (Math.abs(atlasForward.y) < .99) atlasUp.set(0, 1, 0);
+        else atlasUp.set(0, 0, 1);
+        atlasRight.crossVectors(atlasForward, atlasUp).normalize();
+        atlasUp.crossVectors(atlasRight, atlasForward);
+        optics.atmosphereAtlasFrame.value.set(
+          atlasRight.x, atlasUp.x, atlasForward.x,
+          atlasRight.y, atlasUp.y, atlasForward.y,
+          atlasRight.z, atlasUp.z, atlasForward.z,
+        );
+        atlas.setSize(angular, disk + limb);
+        optics.atmosphereLightAtlas.value = atlas.textures[0];
+        optics.atmosphereTransmissionAtlas.value = atlas.textures[1];
+        drawAtlas(atlasMaterial, atlas);
+      }
     },
     dispose() {
       weather?.dispose();
@@ -480,6 +538,24 @@ export function createSystemLayer(
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
 ) {
   const scene = new Scene();
+  const atlasGeometry = new BufferGeometry();
+  atlasGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const atlasQuad = new Mesh<BufferGeometry, ShaderMaterial | ShaderMaterial[]>(atlasGeometry, []);
+  atlasQuad.frustumCulled = false;
+  const atlasScene = new Scene();
+  atlasScene.add(atlasQuad);
+  const atlasCamera = new OrthographicCamera();
+  function drawAtlas(material: ShaderMaterial, target: WebGLRenderTarget) {
+    const previous = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    atlasQuad.material = material;
+    try {
+      renderer.setRenderTarget(target);
+      renderer.render(atlasScene, atlasCamera);
+    } finally {
+      renderer.setRenderTarget(previous, face, level);
+    }
+  }
   const orbitBatch = createOrbitBatch();
   const gasDeckBatch = createGasDeckBatch();
   scene.add(gasDeckBatch.mesh);
@@ -679,6 +755,8 @@ export function createSystemLayer(
       orbitBatch.releaseGraphics();
       gasDeckBatch.releaseGraphics();
       geometry.dispose();
+      atlasGeometry.dispose();
+      atlasQuad.material = [];
       smallGeometry.dispose();
       tinyGeometry.dispose();
       proxyGeometry.dispose();
@@ -741,7 +819,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral, scatteringBaker);
+          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral, scatteringBaker, drawAtlas);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -797,8 +875,10 @@ export function createSystemLayer(
       if (!warmMaterials.length) {
         const variants = new Set<string>();
         function add(fragmentShader: string, defines: Record<string, number>, atmosphere = false, proxy = false) {
+          const bake = fragmentShader === atmosphereAtlasBakeShader;
           const material = new ShaderMaterial({ defines: proxy ? { ...defines, PLANET_PROXY: 1 } : defines,
-            vertexShader: proxy ? planetProxyVertexShader : vertexShader, fragmentShader,
+            vertexShader: bake ? atmosphereBakeVertex : proxy ? planetProxyVertexShader : vertexShader, fragmentShader,
+            ...(bake ? { glslVersion: GLSL3, depthTest: false, depthWrite: false } : {}),
             ...(atmosphere ? { transparent: true, depthWrite: false, blending: CustomBlending,
               blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: ZeroFactor,
               blendDstAlpha: OneMinusSrcAlphaFactor } : {}) });
@@ -812,13 +892,17 @@ export function createSystemLayer(
           const [radius] = JSON.parse(appearanceColumnKey(appearance)) as [number];
           const giant = Number(appearance.terrain === 'gas');
           const defines = { ATMOSPHERE_LAYERS: layers, ATMOSPHERE_BOUNDARIES: atmosphereBoundaries(appearance.atmosphere).length,
-            PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1),
+            PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1), PLANET_TRANSPORT_ATLAS: 1,
             ...atmosphereMediaDefines(appearance.atmosphere?.layers ?? []) };
           const key = JSON.stringify(defines);
           if (variants.has(key)) continue;
           variants.add(key);
           if (!giant) { add(surfaceShader, defines); add(surfaceShader, defines, false, true); }
-          if (radius > 1) { add(atmosphereShader, defines, true); add(atmosphereShader, defines, true, true); }
+          if (radius > 1) {
+            add(atmosphereShader, defines, true);
+            add(atmosphereShader, defines, true, true);
+            add(atmosphereAtlasBakeShader, defines);
+          }
         }
         add(gasDeckShader, {});
         add(gasDeckShader, {}, false, true);
@@ -855,7 +939,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true, allowPlanetProxy = false,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality,
     ) {
       const camera = prepareCamera(view);
       cameraToWorld.setFromMatrix4(camera.matrixWorld);
@@ -894,7 +978,8 @@ export function createSystemLayer(
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
-        const focalPixels = camera.projectionMatrix.elements[5] * height * renderer.getPixelRatio() / 2;
+        const focalLength = camera.projectionMatrix.elements[5] * height / 2;
+        const pixelRatio = renderer.getPixelRatio();
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
@@ -903,7 +988,8 @@ export function createSystemLayer(
           body.setDeckBatched(false);
           if (visible) {
             const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
-            const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
+            const displayRadius = focalLength * radius / (perspective ? Math.max(depth, radius) : 1);
+            const screenRadius = displayRadius * pixelRatio;
             // Shared mesh tiers for every planet and atmosphere. The new
             // tiers keep nominal sphere silhouette sagitta below .35px
             // at their upper radius; the original close-up mesh remains.
@@ -913,7 +999,8 @@ export function createSystemLayer(
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
+              screenRadius, displayRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
@@ -940,6 +1027,8 @@ export function createSystemLayer(
       for (const body of bodies.values()) body.dispose();
       for (const { globe } of textures.values()) disposeGlobe(globe);
       geometry.dispose();
+      atlasGeometry.dispose();
+      atlasQuad.material = [];
       smallGeometry.dispose();
       tinyGeometry.dispose();
       proxyGeometry.dispose();

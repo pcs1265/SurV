@@ -53,6 +53,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
   scene.add(mesh);
   const gpuHistogram = createGpuExposureHistogram(renderer, target.texture, geometry, vertexShader);
   let gpuDisabled = false;
+  let usedGpuHistogram = Boolean(gpuHistogram);
   let ev = 0, desired = 0, lastTime = 0, lastMeterTime = -Infinity;
   let initialized = false, pending = false, failed = false, generation = 0;
   let mode: GraphicsSettings['exposureMode'] | undefined;
@@ -92,7 +93,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
 
   return {
     get diagnostics() {
-      return { targetEV: desired, backend: gpuHistogram && !gpuDisabled ? 'gpu-histogram' as const : 'cpu-histogram' as const, status: failed ? 'failed' : pending ? 'sampling' : initialized ? 'ready' : 'waiting' };
+      return { targetEV: desired, backend: usedGpuHistogram && !gpuDisabled ? 'gpu-histogram' as const : 'cpu-histogram' as const, status: failed ? 'failed' : pending ? 'sampling' : initialized ? 'ready' : 'waiting' };
     },
     prepareShaders() {
       const previous = renderer.getRenderTarget();
@@ -110,7 +111,7 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       return ev;
     },
     sample(time: number, invalidate: () => void, center: readonly [number, number] = [.5, .5],
-      reusedCapture = false) {
+      reusedCapture = false, preferCpuHistogram = false) {
       if (mode !== 'auto') return false;
       if (!reusedCapture) captureRevision++;
       // Repeating the same pre-exposed capture, metering center and motion
@@ -132,7 +133,10 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
         const sampledMoving = moving;
         renderer.setRenderTarget(target);
         renderer.render(scene, camera);
-        const gpu = gpuDisabled ? undefined : gpuHistogram;
+        // Reading only the small luminance grid preserves the same metering
+        // model and reduces GPU work when rendering is under budget pressure.
+        const gpu = gpuDisabled || preferCpuHistogram ? undefined : gpuHistogram;
+        usedGpuHistogram = Boolean(gpu);
         const pixels = new Uint8Array(gpu ? 0 : width * height * 4);
         const votes = new Float32Array(gpu ? bins * 4 : 0);
         if (gpu) gpu.render(center);

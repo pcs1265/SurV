@@ -1,77 +1,77 @@
 import { useEffect, useState } from 'react';
-import { applyGraphicsQuality, defaultGraphicsSettings, graphicsQuality, renderScales, type GraphicsQualityPreset, type GraphicsSettings } from './graphics-settings';
+import { defaultGraphicsSettings, graphicsPresets, graphicsQuality, renderScales,
+  type GraphicsQuality, type GraphicsQualityOptions, type GraphicsSettings } from './graphics-settings';
 import type { SpaceRenderer } from './space-renderer';
+
+const qualityLabels = { low: '낮음', medium: '중간', high: '높음' } as const;
+const qualityLevels = Object.keys(qualityLabels) as GraphicsQuality[];
 
 export function GraphicsPanel({ settings, onChange }: {
   settings: GraphicsSettings;
   onChange: (settings: GraphicsSettings) => void;
 }) {
+  const quality = settings.quality;
+  const preset = graphicsQuality(quality);
+  const updateQuality = (changes: Partial<GraphicsQualityOptions>) =>
+    onChange({ ...settings, quality: { ...quality, ...changes } });
+
   return (
     <>
-      <div className="graphics-panel-heading">
-        <h2 id="graphics-settings-title">그래픽 설정</h2>
-        <button type="button" onClick={() => onChange(defaultGraphicsSettings)}>기본값 복원</button>
-      </div>
-      <p className="graphics-quality-hint graphics-intro">현재 관측 장면과 모든 천체에 적용됩니다.</p>
       <label className="graphics-option">
-        <span>해상도<small>네이티브 너비와 높이 기준</small></span>
-        <select value={settings.renderScale}
-          onChange={event => onChange({ ...settings, renderScale: Number(event.currentTarget.value) as GraphicsSettings['renderScale'] })}>
-          {renderScales.map(scale => <option key={scale} value={scale}>
-            {scale === 100 ? '100% · 네이티브' : `${scale}%`}
-          </option>)}
+        <span>그래픽 품질</span>
+        <select name="graphics-preset" value={preset}
+          onChange={event => updateQuality(graphicsPresets[event.currentTarget.value as GraphicsQuality])}>
+          {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
+          {preset === 'custom' && <option value="custom" disabled>사용자 지정</option>}
         </select>
       </label>
-      <label className="graphics-option">
-        <span>그래픽 품질<small>모든 관측 장면에 적용</small></span>
-        <select value={graphicsQuality(settings)}
-          onChange={event => onChange(applyGraphicsQuality(settings, event.currentTarget.value as GraphicsQualityPreset))}>
-          <option value="auto">자동</option>
-          <option value="low">낮음</option>
-          <option value="medium">중간</option>
-          <option value="high">높음</option>
-          {graphicsQuality(settings) === 'custom' && <option value="custom" disabled>사용자 지정</option>}
-        </select>
-      </label>
+      <details className="graphics-quality-details">
+        <summary>그래픽 품질 상세 설정</summary>
+        <label className="graphics-option">
+          <span>해상도<small>네이티브 너비와 높이 기준</small></span>
+          <select name="render-scale" value={quality.renderScale}
+            onChange={event => updateQuality({ renderScale: Number(event.currentTarget.value) as GraphicsQualityOptions['renderScale'] })}>
+            {renderScales.map(scale => <option key={scale} value={scale}>{scale}%</option>)}
+          </select>
+        </label>
+        <label className="graphics-option">
+          <span>렌더링 디테일<small>대기·블랙홀 광선 샘플</small></span>
+          <select name="atmosphere-detail" value={quality.atmosphere}
+            onChange={event => updateQuality({ atmosphere: event.currentTarget.value as GraphicsQuality })}>
+            {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
+          </select>
+        </label>
+        <label className="graphics-option">
+          <span>은하 볼륨 품질<small>은하의 확산광과 먼지층</small></span>
+          <select name="galaxy-volume" value={quality.galaxyVolume}
+            onChange={event => updateQuality({ galaxyVolume: event.currentTarget.value as GraphicsQuality })}>
+            {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
+          </select>
+        </label>
+        <label className="graphics-option">
+          <span>안티앨리어싱<small>지원되는 장면의 가장자리 보정</small></span>
+          <input name="multisample" type="checkbox" checked={quality.multisample}
+            onChange={event => updateQuality({ multisample: event.currentTarget.checked })} />
+        </label>
+        <label className="graphics-option">
+          <span>블룸<small>밝은 부분의 빛 번짐</small></span>
+          <input name="bloom" type="checkbox" checked={quality.bloom}
+            onChange={event => updateQuality({ bloom: event.currentTarget.checked })} />
+        </label>
+        <label className="graphics-option">
+          <span>구름 세부 무늬</span>
+          <input name="cloud-detail" type="checkbox" checked={quality.cloudDetail}
+            onChange={event => updateQuality({ cloudDetail: event.currentTarget.checked })} />
+        </label>
+      </details>
       <label className="graphics-option">
         <span>성능 오버레이<small>프레임 시간과 그래픽 상태</small></span>
         <input type="checkbox" checked={settings.performanceOverlay}
           onChange={event => onChange({ ...settings, performanceOverlay: event.currentTarget.checked })} />
       </label>
-      <details className="graphics-quality-details">
-        <summary>그래픽 품질 상세 설정</summary>
-        <p className="graphics-quality-hint">세부 품질을 변경하면 프리셋이 사용자 지정으로 표시됩니다.</p>
-      <label className="graphics-option">
-        <span>렌더링 품질<small>대기·블랙홀 광선 샘플</small></span>
-        <select value={settings.atmosphere}
-          onChange={event => onChange({ ...settings, atmosphere: event.currentTarget.value as GraphicsSettings['atmosphere'] })}>
-          <option value="auto">자동</option>
-          <option value="low">낮음</option>
-          <option value="medium">중간</option>
-          <option value="high">높음</option>
-        </select>
-      </label>
-      <label className="graphics-option">
-        <span>은하 볼륨 품질<small>별과 UI는 원래 해상도 유지</small></span>
-        <select value={settings.galaxyVolume}
-          onChange={event => onChange({ ...settings, galaxyVolume: event.currentTarget.value as GraphicsSettings['galaxyVolume'] })}>
-          <option value="auto">자동 · 이동 중 간소화, 정지 시 복원</option>
-          <option value="fast">성능 우선</option>
-          <option value="full">기존 고품질</option>
-        </select>
-      </label>
-      <label className="graphics-option">
-        <span>안티앨리어싱<small>지원되는 장면의 가장자리 보정</small></span>
-        <select value={settings.antialias}
-          onChange={event => onChange({ ...settings, antialias: event.currentTarget.value as GraphicsSettings['antialias'] })}>
-          <option value="auto">자동</option>
-          <option value="on">사용</option>
-          <option value="off">끄기</option>
-        </select>
-      </label>
       <label className="graphics-option">
         <span>노출 모드<small>천체별 밝기 보정 또는 물리 기반 노출</small></span>
-        <select value={settings.exposureMode}
+        <select name="exposure-mode" value={settings.exposureMode}
           onChange={event => onChange({ ...settings, exposureMode: event.currentTarget.value as GraphicsSettings['exposureMode'] })}>
           <option value="hdr">HDR · 천체별 밝기 보정</option>
           <option value="auto">Auto · 자동 노출</option>
@@ -83,17 +83,7 @@ export function GraphicsPanel({ settings, onChange }: {
         <input type="range" min={-24} max={24} step={0.5} value={settings.exposureEV}
           onChange={event => onChange({ ...settings, exposureEV: Number(event.currentTarget.value) })} />
       </label>}
-      <label className="graphics-option">
-        <span>블룸<small>밝은 부분의 빛 번짐</small></span>
-        <input type="checkbox" checked={settings.bloom}
-          onChange={event => onChange({ ...settings, bloom: event.currentTarget.checked })} />
-      </label>
-      <label className="graphics-option">
-        <span>구름 세부 무늬<small>구름 층의 작은 소용돌이와 결</small></span>
-        <input type="checkbox" checked={settings.cloudDetail}
-          onChange={event => onChange({ ...settings, cloudDetail: event.currentTarget.checked })} />
-      </label>
-      </details>
+      <button className="graphics-reset" type="button" onClick={() => onChange(defaultGraphicsSettings)}>기본값 복원</button>
     </>
   );
 }
@@ -133,7 +123,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
     : completion?.fps === undefined ? '—' : `${completion.fps.toFixed(1)} FPS`;
   const pending = completion?.available ? `${completion.pending}개` : '—';
   const buffer = snapshot ? `${snapshot.width} × ${snapshot.height}px · DPR ${snapshot.pixelRatio.toFixed(2)}` : '—';
-  const appliedScale = snapshot === undefined ? '—' : `${snapshot.renderScale}% 선택 · ${snapshot.appliedScale}% 적용`;
+  const appliedScale = snapshot === undefined ? '—' : `${snapshot.renderScale}% 기준 · ${snapshot.appliedScale}% 적용`;
   const gpuTotal = snapshot && !snapshot.gpu.supported ? '측정 미지원' : milliseconds(gpu?.total);
   const exposure = snapshot?.exposure;
   const evLabel = (ev: number | undefined) => ev === undefined ? '—' : `${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV`;
@@ -188,7 +178,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
-      `설정 — 프리셋 ${graphicsQuality(settings)}, 노출 ${settings.exposureMode}, 렌더링 품질 ${settings.atmosphere}, 은하 볼륨 ${settings.galaxyVolume}, 안티앨리어싱 ${settings.antialias}, 블룸 ${settings.bloom ? '켬' : '끔'}, 구름 세부 무늬 ${settings.cloudDetail ? '켬' : '끔'}`,
+      `설정 — 품질 ${graphicsQuality(settings.quality)} · 노출 ${settings.exposureMode}`,
       `카메라 거리 — ${snapshot?.cameraDistance?.toPrecision(4) ?? '—'} (장면 단위)`,
       `WebGL — ${snapshot?.renderer ?? '—'}`,
     ].join('\n');
