@@ -1,7 +1,7 @@
 import { AddEquation, BufferGeometry, Color, CustomBlending, FloatType,
   Mesh, NearestFilter, OneFactor, OrthographicCamera, Points, Scene, ShaderMaterial,
   Uint8BufferAttribute, Vector2, WebGLRenderTarget, type Texture, type WebGLRenderer } from 'three';
-import { width, height, bins, binWidth, darkBin, darkLimit, minLogLuminance, maxLogLuminance, highlightNeighbourRange } from './exposure-model';
+import { width, height, bins, binWidth, darkBin, darkLimit, minLogLuminance, maxLogLuminance, highlightNeighbourRange, highlightVoteFloor } from './exposure-model';
 
 // Scatter fractional luminance and highlight votes into two channels of
 // the same float target. Half-float accumulation can lose small votes.
@@ -64,12 +64,21 @@ export function createGpuExposureHistogram(renderer: WebGLRenderer, source: Text
       varying vec2 vote;
       ${grid}
       void main() {
-        int sampleIndex = gl_VertexID / 4;
+        const int votesPerHistogram = 2 * size.x * size.y;
+        bool highlight = gl_VertexID >= votesPerHistogram;
+        int sampleIndex = (gl_VertexID % votesPerHistogram) / 2;
         ivec2 p = ivec2(sampleIndex % size.x, sampleIndex / size.x);
         vec4 here = texelFetch(local, p, 0);
+        // Keep the two vertex workloads contiguous and skip splats that
+        // cannot affect the upper tail. Dark scenes can skip most of them.
+        gl_PointSize = 1.0;
+        if (highlight && (here.w <= 0.0 || here.z <= ${highlightVoteFloor})) {
+          vote = vec2(0.0);
+          gl_Position = vec4(2.0, 0.0, 0.0, 1.0);
+          return;
+        }
         vec2 delta = ((vec2(p) + 0.5) / vec2(size) - center) / 0.26;
         float spatial = 0.15 + 0.85 * exp(-0.5 * dot(delta, delta));
-        bool highlight = (gl_VertexID & 2) != 0;
         float logSignal = highlight ? here.z : here.x;
         float weight = here.w;
         if (!highlight) {
@@ -96,7 +105,6 @@ export function createGpuExposureHistogram(renderer: WebGLRenderer, source: Text
         float contribution = spatial * weight * (upper ? fraction : 1.0 - fraction);
         vote = highlight ? vec2(0.0, contribution) : vec2(contribution, 0.0);
         gl_Position = vec4(2.0 * (bin + 0.5) / ${bins}.0 - 1.0, 0.0, 0.0, 1.0);
-        gl_PointSize = 1.0;
       }
     `,
     fragmentShader: /* glsl */ `

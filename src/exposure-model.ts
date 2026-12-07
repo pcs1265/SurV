@@ -15,6 +15,9 @@ export const darkBin = Math.floor((darkLimit - minLogLuminance) / binWidth);
 const highlightSkip = .0075 * width * height;
 const highlightWindow = .015 * width * height;
 const highlightHeadroom = Math.log2(1.1);
+// One bin of margin covers the upper fractional vote. Samples below this
+// floor cannot enter the protected range even at maximum dark adaptation.
+export const highlightVoteFloor = highlightHeadroom - darkAdaptedEV - binWidth;
 export const highlightNeighbourRange = 1.5;
 export const clampEV = (value: number) => Math.max(minEV, Math.min(darkAdaptedEV, value));
 function smoothUnit(value: number) {
@@ -148,7 +151,9 @@ export function meterDominantLuminance(
     const weight = spatial * (.008 + .992 * visible)
       * (1 + 1.5 * smoothUnit((log + 1) / 6)) * (.003 + .997 * coherence ** 2);
     addHistogramVote(histogram, log, weight);
-    addHistogramVote(highlights, peaks[i], spatial * smoothUnit(peakSupport[i] / 2));
+    if (peaks[i] > highlightVoteFloor) {
+      addHistogramVote(highlights, peaks[i], spatial * smoothUnit(peakSupport[i] / 2));
+    }
     total += weight;
   }
 
