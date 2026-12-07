@@ -1,5 +1,6 @@
-const shoulder = .65;
+const shoulder = .5;
 const white = .99;
+const shoulderSpan = 8;
 
 export function srgbToLinear(value: number) {
   return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
@@ -7,7 +8,11 @@ export function srgbToLinear(value: number) {
 
 export function linearToDisplay(color: number[]) {
   const peak = Math.max(...color);
-  const mapped = peak > shoulder ? shoulder + (white - shoulder) * (1 - Math.exp(-(peak - shoulder) / (white - shoulder))) : peak;
+  const headroom = white - shoulder;
+  // A logarithmic shoulder approaches white slowly enough to retain
+  // gradations across many stops. The slope at the knee is one.
+  const compressed = peak > shoulder ? Math.log1p(shoulderSpan * (peak - shoulder) / headroom) : 0;
+  const mapped = peak > shoulder ? shoulder + headroom * compressed / (shoulderSpan + compressed) : peak;
   const scale = peak > 0 ? mapped / peak : 1;
   const highlight = Math.min(1, Math.max(0, (peak - 1) / 4));
   const desaturation = .28 * highlight ** 2 * (3 - 2 * highlight);
@@ -23,7 +28,9 @@ export const hdrToneMapping = /* glsl */ `
     const float shoulder = ${shoulder};
     const float headroom = ${white} - shoulder;
     if (peak <= shoulder) return max(radiance, vec3(0.0));
-    float mapped = shoulder + headroom * (1.0 - exp(-(peak - shoulder) / headroom));
+    const float span = ${shoulderSpan}.0;
+    float compressed = log(1.0 + span * (peak - shoulder) / headroom);
+    float mapped = shoulder + headroom * compressed / (span + compressed);
     return max(vec3(0.0), mix(radiance * (mapped / peak), vec3(mapped), 0.28 * smoothstep(1.0, 5.0, peak)));
   }
 `;

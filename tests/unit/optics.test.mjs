@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {advanceExposureEV,captureExposureEV,clampEV,visualTargetEV,meteredEV,meterDominantLuminance,exposureFromHistogram,width,height,bins} from '../../src/exposure-model.ts';
+import {advanceExposureEV,captureExposureEV,clampEV,visualTargetEV,meteredEV,meterDominantLuminance,exposureFromHistogram,width,height,bins,minLogLuminance,maxLogLuminance} from '../../src/exposure-model.ts';
 import {linearToDisplay,srgbToLinear} from '../../src/hdr-color.ts';
 import {atmosphereBoundaries,atmosphereLayerThickness} from '../../src/space-scene.ts';
 
@@ -39,6 +39,45 @@ test('meter responds to extended illumination and resists one isolated bright pi
   }
   assert.equal(exposureFromHistogram(new Float64Array(bins)).ev,16);
 });
+test('a narrow, coherent highlight is protected without sacrificing night vision', () => {
+  function capture(highlight, surfaceLog = -20) {
+    const pixels = new Uint8Array(width * height * 4);
+    function encode(log, offset) {
+      const code = Math.round(65535 * (log - minLogLuminance) / (maxLogLuminance - minLogLuminance));
+      pixels[offset] = code >> 8;
+      pixels[offset + 1] = code & 255;
+    }
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = 4 * (x + y * width);
+      const r = Math.hypot(x - 47.5, y - 26.5);
+      const surface = r < 19.5 ? surfaceLog : minLogLuminance;
+      encode(surface, i);
+      encode(highlight(x, y, r) ?? surface, i + 2);
+    }
+    return pixels;
+  }
+  const base = meteredEV(capture(() => undefined));
+  assert.equal(base, 16);
+  assert.equal(meteredEV(capture((x, y) => x === 48 && y === 27 ? 24 : undefined)), base);
+  assert.equal(meteredEV(capture((x, y) => Math.hypot(x - 48, y - 27) < 3 ? 24 : undefined)), base);
+  assert.equal(meteredEV(capture((x, y) => x % 4 === 0 && y % 4 === 0 ? 24 : undefined)), base);
+  const ring = (x, y, r) => Math.abs(r - 20) < .55 ? -5 : undefined;
+  const protectedEV = meteredEV(capture(ring));
+  assert.ok(base - protectedEV > .2 && base - protectedEV <= .25);
+  assert.ok(meteredEV(capture(ring), [.55, .52]) <= base - .2);
+  const dimSurface = meteredEV(capture(() => undefined, -9));
+  const brightRing = (x, y, r) => Math.abs(r - 20) < .55 ? -1 : undefined;
+  const dimWithRing = meteredEV(capture(brightRing, -9));
+  assert.ok(dimSurface - dimWithRing > 1 && dimSurface - dimWithRing <= 1.75);
+  assert.ok(meteredEV(capture((x, y, r) => Math.abs(r - 20) < .55 ? -17 : undefined)) > base - .01);
+  let applied = base;
+  for (let i = 0; i < 480; i++) {
+    const next = advanceExposureEV(applied, protectedEV, 1 / 60);
+    assert.ok(next <= applied && applied - next < .2);
+    applied = next;
+  }
+  assert.equal(applied, protectedEV);
+});
 test('display curve preserves neutral color and bounds highlights',()=>{
   assert.equal(srgbToLinear(0),0);
   assert.ok(Math.abs(srgbToLinear(1)-1)<1e-12);
@@ -53,6 +92,20 @@ test('display curve preserves neutral color and bounds highlights',()=>{
     assert.deepEqual(rgb,[rgb[0],rgb[0],rgb[0]]);previous=rgb[0];
   }
   const color=[10,0,-1];linearToDisplay(color);assert.ok(color.every(v=>Number.isFinite(v)&&v>=0&&v<=1));
+});
+test('the HDR shoulder preserves visible gradation across superwhite stops', () => {
+  const blue = peak => {
+    const rgb = [.12 * peak, .4 * peak, peak];
+    linearToDisplay(rgb);
+    return rgb;
+  };
+  const channels = [2, 8, 32, 128, 512, 2048].map(peak => blue(peak)[2]);
+  for (let i = 1; i < channels.length; i++) assert.ok(channels[i] - channels[i - 1] > 1 / 255);
+  assert.ok(channels.at(-1) - channels[0] > 10 / 255);
+  const belowShoulder = [.18, .4, .49];
+  const display = [...belowShoulder];
+  linearToDisplay(display);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(srgbToLinear(display[i]) - belowShoulder[i]) < 1e-12);
 });
 test('atmosphere boundaries are descending and include explicit and default shell thickness',()=>{
   assert.deepEqual(atmosphereBoundaries(undefined),[]);

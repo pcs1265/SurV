@@ -10,6 +10,12 @@ export const binWidth = (maxLogLuminance - minLogLuminance) / (bins - 1);
 const middleGrey = Math.log2(.18);
 export const darkLimit = middleGrey - darkAdaptedEV - .75;
 export const darkBin = Math.floor((darkLimit - minLogLuminance) / binWidth);
+// Measure a band of the upper tail in equivalent screen area. Using a
+// fixed screen-area budget keeps the threshold stable even in a black sky.
+const highlightSkip = .0075 * width * height;
+const highlightWindow = .015 * width * height;
+const highlightHeadroom = Math.log2(1.1);
+export const highlightNeighbourRange = 1.5;
 export const clampEV = (value: number) => Math.max(minEV, Math.min(darkAdaptedEV, value));
 function smoothUnit(value: number) {
   const t = Math.max(0, Math.min(1, value));
@@ -44,6 +50,19 @@ export function captureExposureEV(displayEV: number, previousEV: number | undefi
   return previousEV;
 }
 
+function logSample(pixels: Uint8Array, offset: number) {
+  const code = 256 * pixels[offset] + pixels[offset + 1];
+  return Math.max(darkLimit, minLogLuminance + (maxLogLuminance - minLogLuminance) * code / 65535);
+}
+
+function addHistogramVote(histogram: Float64Array, log: number, weight: number) {
+  const position = Math.max(darkBin, (log - minLogLuminance) / binWidth);
+  const lower = Math.min(bins - 1, Math.floor(position));
+  const fraction = position - lower;
+  histogram[lower] += weight * (1 - fraction);
+  histogram[Math.min(bins - 1, lower + 1)] += weight * fraction;
+}
+
 export interface ExposureReading {
   ev: number;
   logLuminance: number;
@@ -59,12 +78,15 @@ export function meterDominantLuminance(
   previousLog?: number, moving = false,
 ): ExposureReading {
   const histogram = new Float64Array(bins);
+  const highlights = new Float64Array(bins);
   const logs = new Float64Array(width * height);
+  const peaks = new Float64Array(logs.length);
+  const peakSupport = new Float64Array(logs.length);
   const cx = Math.max(0, Math.min(1, center[0]));
   const cy = 1 - Math.max(0, Math.min(1, center[1]));
   for (let i = 0; i < logs.length; i++) {
-    const code = 256 * pixels[4 * i] + pixels[4 * i + 1];
-    logs[i] = Math.max(darkLimit, minLogLuminance + (maxLogLuminance - minLogLuminance) * code / 65535);
+    logs[i] = logSample(pixels, 4 * i);
+    peaks[i] = logSample(pixels, 4 * i + 2);
   }
   // Each undirected edge has the same affinity in both directions.
   // Evaluate it once and reuse it in both coherence passes.
@@ -79,13 +101,21 @@ export function meterDominantLuminance(
     const d = ((y + .5) / height - cy) / .26;
     return Math.exp(-.5 * d * d);
   });
+  function connect(i: number, j: number, edge: number) {
+    edges[edge] = affinity(logs[i], logs[j]);
+    // A bright hit can be backed by a similarly bright or brighter neighbor.
+    // Two neighbors give full weight, including along a one-cell-wide limb.
+    const difference = (peaks[i] - peaks[j]) / highlightNeighbourRange;
+    peakSupport[i] += smoothUnit(1 - difference);
+    peakSupport[j] += smoothUnit(1 + difference);
+  }
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const i = x + y * width, k = i * 4, log = logs[i];
-    if (x + 1 < width) edges[k] = affinity(log, logs[i + 1]);
+    const i = x + y * width, k = i * 4;
+    if (x + 1 < width) connect(i, i + 1, k);
     if (y + 1 < height) {
-      edges[k + 1] = affinity(log, logs[i + width]);
-      if (x + 1 < width) edges[k + 2] = affinity(log, logs[i + width + 1]);
-      if (x > 0) edges[k + 3] = affinity(log, logs[i + width - 1]);
+      connect(i, i + width, k + 1);
+      if (x + 1 < width) connect(i, i + width + 1, k + 2);
+      if (x > 0) connect(i, i + width - 1, k + 3);
     }
   }
   // Keep the original summation order for both passes. A valid neighbour
@@ -117,20 +147,18 @@ export function meterDominantLuminance(
     const visible = smoothUnit((log - darkLimit) / 4);
     const weight = spatial * (.008 + .992 * visible)
       * (1 + 1.5 * smoothUnit((log + 1) / 6)) * (.003 + .997 * coherence ** 2);
-    const position = Math.max(darkBin, (log - minLogLuminance) / binWidth);
-    const lower = Math.min(bins - 1, Math.floor(position));
-    const fraction = position - lower;
-    histogram[lower] += weight * (1 - fraction);
-    histogram[Math.min(bins - 1, lower + 1)] += weight * fraction;
+    addHistogramVote(histogram, log, weight);
+    addHistogramVote(highlights, peaks[i], spatial * smoothUnit(peakSupport[i] / 2));
     total += weight;
   }
 
-  return exposureFromHistogram(histogram, previousLog, moving, total);
+  return exposureFromHistogram(histogram, previousLog, moving, total, highlights);
 }
 
 // GPU and CPU share the same nonlinear histogram voting and history policy.
 export function exposureFromHistogram(histogram: ArrayLike<number>, previousLog?: number,
-  moving = false, total = Array.from(histogram).reduce((sum, value) => sum + value, 0)): ExposureReading {
+  moving = false, total = Array.from(histogram).reduce((sum, value) => sum + value, 0),
+  highlights?: ArrayLike<number>): ExposureReading {
   // Integrate ALL luminance clusters, not just the largest local maximum.
   // Histogram density reinforces large coherent regions without creating
   // a winner-takes-all switch when two regions have similar areas.
@@ -157,9 +185,23 @@ export function exposureFromHistogram(histogram: ArrayLike<number>, previousLog?
   }
   const meanEV = mass > 0 ? weightedEV / mass : darkAdaptedEV;
   const highlightEV = mass > 0 ? -4 * Math.log2(brightnessMoment / mass) : darkAdaptedEV;
-  const ev = clampEV(.25 * meanEV + .75 * highlightEV);
-  // Retain the effective log luminance for the weak temporal preference.
-  return { ev, logLuminance: middleGrey - ev, support: mass / Math.max(total, 1e-12) };
+  const dominantEV = clampEV(.25 * meanEV + .75 * highlightEV);
+  let area = 0, reduction = 0;
+  if (highlights) for (let b = bins - 1; b >= darkBin && area < highlightSkip + highlightWindow; b--) {
+    const excess = minLogLuminance + b * binWidth + dominantEV - highlightHeadroom;
+    if (excess <= 0) break;
+    const before = smoothUnit((area - highlightSkip) / highlightWindow);
+    area += highlights[b];
+    const after = smoothUnit((area - highlightSkip) / highlightWindow);
+    reduction += (after - before) * excess * smoothUnit(excess);
+  }
+  // Limit the influence of the upper tail on dark detail. The display curve
+  // compresses the remaining contrast, independently of the exposure gain.
+  const darkAdaptation = smoothUnit((dominantEV - 8) / 6);
+  const limit = 1.75 - 1.5 * darkAdaptation;
+  const correction = limit * (1 - Math.exp(-reduction / limit));
+  const ev = clampEV(dominantEV - correction);
+  return { ev, logLuminance: middleGrey - dominantEV, support: mass / Math.max(total, 1e-12) };
 }
 
 export function meteredEV(pixels: Uint8Array, center: readonly [number, number] = [.5, .5]) {
