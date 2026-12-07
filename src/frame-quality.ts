@@ -1,5 +1,7 @@
 const detailLevels = [1, .82, .66, .52, .4];
 const frameBudget = 1000 / 30;
+const interactionGpuBudget = 7;
+const interactionScales = [1, .9, .8, .75, .67, .6, .5, .42];
 const initialLevel = 2;
 const idleGap = 250;
 
@@ -7,6 +9,8 @@ interface FrameQuery {
   scene: WebGLQuery;
   post?: WebGLQuery;
   level: number;
+  resolution: number;
+  adaptiveResolution: boolean;
   pendingFrames: number;
   frameTime: number;
 }
@@ -16,6 +20,8 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
   let query: FrameQuery | undefined;
   let completed: { level: number; total: number; scene?: number; post?: number; frameTime: number } | undefined;
   let pendingDuration = 0;
+  let resolutionDuration = 0;
+  let resolution = 0, underBudget = 0;
   let level = initialLevel + Number(conservativeStartup);
   let slow = 0, fast = 0;
   let previousTime: number | undefined;
@@ -41,6 +47,7 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
         post, frameTime: query.frameTime,
       };
       if (query.level === level) pendingDuration = completed.total;
+      if (query.adaptiveResolution && query.resolution === resolution) resolutionDuration = completed.total;
     }
     releaseQuery();
   }
@@ -50,11 +57,29 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       if (!gl.isContextLost()) pollQuery();
       return { supported: Boolean(timer), timing: completed };
     },
-    begin(time: number, requestedAt: number, slowPlayback: boolean, profile = false) {
+    begin(time: number, requestedAt: number, slowPlayback: boolean, profile = false, adaptiveResolution = false) {
       const interval = previousTime === undefined ? 0 : time - previousTime;
       pollQuery();
       const gpuTime = pendingDuration;
       pendingDuration = 0;
+      if (adaptiveResolution && resolutionDuration > 0) {
+        const scale = interactionScales[resolution];
+        if (resolutionDuration > interactionGpuBudget) {
+          // Pixel work scales with area. Round down to a stable allocation
+          // bracket and recover slowly so isolated fast frames do not thrash.
+          const proposed = scale * Math.sqrt(interactionGpuBudget / resolutionDuration);
+          const next = interactionScales.findIndex(value => value <= proposed);
+          resolution = next === -1 ? interactionScales.length - 1 : next;
+          underBudget = 0;
+        } else if (resolution > 0
+          && resolutionDuration * (interactionScales[resolution - 1] / scale) ** 2 < interactionGpuBudget * .85) {
+          if (++underBudget >= 90) {
+            resolution--;
+            underBudget = 0;
+          }
+        } else underBudget = 0;
+      }
+      resolutionDuration = 0;
       const work = Math.max(gpuTime, previousWork);
       const dispatchDelay = time - requestedAt;
       const consecutive = interval > 0 && interval < idleGap;
@@ -83,7 +108,7 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       }
       previousTime = time;
       const handle = timer && !query ? gl.createQuery() : null;
-      const activeQuery: FrameQuery | undefined = handle && timer ? { scene: handle, level, pendingFrames: 0, frameTime: time } : undefined;
+      const activeQuery: FrameQuery | undefined = handle && timer ? { scene: handle, level, resolution, adaptiveResolution, pendingFrames: 0, frameTime: time } : undefined;
       if (activeQuery && timer) {
         query = activeQuery;
         gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery.scene);
@@ -91,6 +116,7 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
       const started = performance.now();
       return {
         detail: detailLevels[level],
+        renderScale: adaptiveResolution ? interactionScales[resolution] : 1,
         beginPost() {
           if (!profile || !activeQuery || !timer || gl.isContextLost()) return;
           const post = gl.createQuery();
@@ -99,8 +125,11 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
           gl.endQuery(timer.TIME_ELAPSED_EXT);
           gl.beginQuery(timer.TIME_ELAPSED_EXT, post);
         },
-        end() {
-          if (activeQuery && timer && !gl.isContextLost()) gl.endQuery(timer.TIME_ELAPSED_EXT);
+        end(reusedCapture = false) {
+          if (activeQuery && timer && !gl.isContextLost()) {
+            if (reusedCapture) activeQuery.adaptiveResolution = false;
+            gl.endQuery(timer.TIME_ELAPSED_EXT);
+          }
           previousWork = performance.now() - started;
         },
       };
@@ -108,7 +137,9 @@ export function createFrameQuality(gl: WebGL2RenderingContext, conservativeStart
     reset(contextLost = false, reduceDetail = false) {
       if (!contextLost) releaseQuery();
       query = completed = undefined;
-      pendingDuration = 0;
+      pendingDuration = resolutionDuration = 0;
+      underBudget = 0;
+      if (reduceDetail) resolution = interactionScales.length - 1;
       previousTime = undefined;
       previousWork = 0;
       slow = fast = 0;

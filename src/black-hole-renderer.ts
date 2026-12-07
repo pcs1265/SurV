@@ -6,7 +6,7 @@ import { blackHoleOrbitLookup, createBlackHoleOrbitTable } from './black-hole-or
 import type { SceneBlackHole } from './space-scene';
 
 export function createBlackHoleRenderer(
-  renderer: WebGLRenderer, scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number },
+  renderer: WebGLRenderer, scene: Scene, sky: ReturnType<typeof createBlackHoleSky>, radianceScale: { value: number }, diskGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const uniforms = {
@@ -20,11 +20,14 @@ export function createBlackHoleRenderer(
     skyTraces: { value: null as Texture | null },
     useSkyTraces: { value: false },
     orbitTable: { value: null as Texture | null },
+    orbitExitTable: { value: null as Texture | null },
+    orbitInverseTable: { value: null as Texture | null },
     orbitTableReady: { value: false },
     orbitTableLinear: { value: false },
+    ...sky.starUniforms,
     skyMap: { value: sky.texture },
     viewToSky: { value: sky.viewToSky },
-    radianceScale,
+    radianceScale, diskGain,
   };
   let traces: ReturnType<typeof createBlackHoleTraces>;
   let orbits: ReturnType<typeof createBlackHoleOrbitTable>;
@@ -55,8 +58,9 @@ export function createBlackHoleRenderer(
       uniform bool useSkyTraces;
       uniform mat3 viewToSky;
       uniform float radianceScale;
+      uniform float diskGain;
       varying vec3 pixelInView;
-      const vec3 shadow = vec3(0.00004, 0.00006, 0.00012);
+      const vec3 shadow = vec3(0.0);
       const float criticalImpact = ${criticalImpact};
       const float innerRadius = ${diskInnerRadius.toFixed(1)};
 
@@ -75,7 +79,8 @@ export function createBlackHoleRenderer(
       vec4 diskColor(vec3 radial, float radius, vec3 ray) {
         float azimuth = atan(dot(radial, cross(diskNormal, diskAxis)), dot(radial, diskAxis));
         float logR = log(radius);
-        float swirl = azimuth - diskPhase * pow(4.0 / radius, 1.5) + 2.7 * logR;
+        float orbitalRate = 4.0 / radius;
+        float swirl = azimuth - diskPhase * orbitalRate * sqrt(orbitalRate) + 2.7 * logR;
         // Periodic azimuthal coordinates avoid a seam and stretch turbulence along the flow.
         vec2 circle = vec2(cos(swirl), sin(swirl));
         float flow = diskNoise(vec2(18.0 * logR, 0.0) + circle * 2.2);
@@ -86,9 +91,9 @@ export function createBlackHoleRenderer(
         float shift = sqrt((1.0 - 1.0 / radius) * (1.0 - speed * speed))
           / (1.0 + speed * dot(orbitDirection, ray));
         float heat = pow(innerRadius / radius, 1.35);
-        float glow = pow(shift, 3.0) * turbulence * (0.15 + 3.7 * heat);
+        float glow = shift * shift * shift * turbulence * (0.15 + 3.7 * heat);
         vec3 tint = mix(vec3(1.0, 0.15, 0.025), vec3(1.0, 0.86, 0.64), clamp(heat * shift, 0.0, 1.0));
-        return vec4(glow * tint, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
+        return vec4(glow * tint * diskGain, (1.0 - smoothstep(diskOuterRadius - 2.3, diskOuterRadius, radius))
           * smoothstep(innerRadius, innerRadius + 0.24, radius));
       }
 
@@ -120,8 +125,11 @@ export function createBlackHoleRenderer(
         if (weakFieldWeight > 0.0) {
           float inverseImpact = 1.0 / impact;
           float deflection = (1.0 - radialSpeed) * inverseImpact * (1.0 + 1.47262 * inverseImpact);
-          float weakExitAngle = atan(angularSpeed, radialSpeed) + deflection;
-          weakExit = radial * cos(weakExitAngle) + tangent * sin(weakExitAngle);
+          // sin/cos(atan(angularSpeed, radialSpeed)) are already the
+          // components of the normalized incoming ray. Rotate it directly.
+          float c = cos(deflection), s = sin(deflection);
+          weakExit = radial * (radialSpeed * c - angularSpeed * s)
+            + tangent * (angularSpeed * c + radialSpeed * s);
           if (weakFieldWeight >= 1.0) {
             gl_FragColor = vec4(skyLight(viewToSky * weakExit) * radianceScale, 0.0);
             return;
@@ -153,40 +161,60 @@ export function createBlackHoleRenderer(
         float stepSize = mix(0.024, 0.071, ringDistance);
         float outerU = 1.0 / diskOuterRadius;
         const float innerU = 1.0 / innerRadius;
-        if (canLookupOrbit(impact, criticalImpact, u, radialSpeed, diskOuterRadius)) {
-          float column = orbitColumn(impact, criticalImpact);
-          float observerAngle = orbitObserverAngle(impact, u);
-          float exitAngle = orbitSample(column, 0.0).z - observerAngle;
-          float maxAngle = min(328.0 * stepSize, (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle);
-          if (exitAngle >= 0.0 && exitAngle <= maxAngle) {
-            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
-            maxAngle = exitAngle;
+        bool useOrbit = false;
+        float column = 0.0, observerAngle = 0.0, tableExit = -1.0;
+        float orbitDirection = radialSpeed > 0.0 ? -1.0 : 1.0;
+        if (hasOrbitColumn(impact, criticalImpact)) {
+          column = orbitColumn(impact, criticalImpact);
+          tableExit = orbitExit(column);
+          if (radialSpeed < 0.0 && u <= outerU && impact * u <= 0.88) {
+            // Retain the cheap quadrature for distant incoming observers.
+            observerAngle = orbitObserverAngle(impact, u);
+            useOrbit = true;
+          } else if (abs(velocity) >= 0.005 && u < 0.85
+            && abs(impact - criticalImpact) >= 2.0 * orbitCriticalGap
+            && (impact < criticalImpact || u < 2.0 / 3.0)) {
+            // Supercritical inner trajectories are disconnected from infinity;
+            // keep them, the near-horizon and near-critical rays on direct RKN.
+            useOrbit = locateOrbitObserver(column, u, velocity, tableExit, observerAngle);
           }
+        }
+        if (useOrbit) {
+          float exitAngle = orbitDirection < 0.0 ? observerAngle : (tableExit < 0.0 ? -1.0 : tableExit - observerAngle);
+          float tableSpan = orbitDirection < 0.0 ? observerAngle : (orbitTableSize.y - 1.0) * orbitAngleStep - observerAngle;
+          float maxAngle = min(328.0 * stepSize, tableSpan);
+          bool escapes = exitAngle >= 0.0 && exitAngle <= maxAngle;
+          if (escapes) maxAngle = exitAngle;
           // Disk crossings are pi apart in the ray plane. Sample only these
           // locations instead of marching every intermediate angular step.
           for (int hitIndex = 0; hitIndex < 5; hitIndex++) {
             if (crossing >= maxAngle) break;
-            vec2 state = orbitSample(column, observerAngle + crossing).xy;
+            vec2 state = orbitSample(column, observerAngle + orbitDirection * crossing);
             float diskU = state.x;
             if (diskU > outerU && diskU < innerU) {
               float c = cos(crossing), s = sin(crossing);
               vec3 hit = radial * c + tangent * s;
               vec3 along = -radial * s + tangent * c;
-              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * state.y);
+              vec3 direction = normalize(along * diskU * sqrt(1.0 - diskU) - hit * (state.y * orbitDirection));
               vec4 disk = diskColor(hit, 1.0 / diskU, direction);
               emission += (1.0 - emission.a) * vec4(disk.rgb * disk.a, disk.a);
               if (emission.a >= 0.999) break;
             }
             crossing += pi;
           }
+          // At exactly opaque coverage the background term is zero. Defer
+          // the sky texture and star-cell queries until visibility is known.
+          if (escapes && emission.a < 1.0) {
+            background = escapedLight(radial, tangent, exitAngle, weakExit, weakFieldWeight);
+          }
           gl_FragColor = vec4((emission.rgb + (1.0 - emission.a) * background) * radianceScale, 0.0);
           return;
         }
-        // Preserve the original integrator near the photon ring, inside the
-        // emitting disk, on outward rays and near tangential observers.
+        // Preserve the original integrator for critical, disconnected,
+        // near-horizon and poorly resolved tangential trajectories.
+        float stepSquared = stepSize * stepSize;
         for (int step = 0; step < 328; step++) {
           // Fourth-order Runge–Kutta–Nyström keeps the turning point continuous.
-          float stepSquared = stepSize * stepSize;
           float startForce = radialAcceleration(u);
           float middleForce = radialAcceleration(u + 0.5 * stepSize * velocity + 0.125 * stepSquared * startForce);
           float endForce = radialAcceleration(u + stepSize * velocity + 0.5 * stepSquared * middleForce);
@@ -229,7 +257,31 @@ export function createBlackHoleRenderer(
   const offset = new Vector3();
   const corner = new Vector3();
 
+  function prepare() {
+    if (!triedOrbits) {
+      triedOrbits = true;
+      orbits = createBlackHoleOrbitTable(renderer);
+      if (orbits) {
+        uniforms.orbitTable.value = orbits.texture;
+        uniforms.orbitExitTable.value = orbits.exitTexture;
+        uniforms.orbitInverseTable.value = orbits.inverseTexture;
+        uniforms.orbitTableLinear.value = orbits.linear;
+        uniforms.orbitTableReady.value = true;
+        renderer.initTexture(orbits.texture);
+        renderer.initTexture(orbits.exitTexture);
+        renderer.initTexture(orbits.inverseTexture);
+      }
+    }
+  }
+
   return {
+    prepare,
+    prepareShaders(camera: PerspectiveCamera) {
+      const visible = disk.visible;
+      disk.visible = true;
+      try { return renderer.compileAsync(disk, camera, scene); }
+      finally { disk.visible = visible; }
+    },
     update(blackHole: SceneBlackHole | undefined, camera: OrthographicCamera | PerspectiveCamera, elapsedHours: number, quality = 1) {
       disk.visible = false;
       if (!blackHole) return false;
@@ -258,15 +310,7 @@ export function createBlackHoleRenderer(
       uniforms.perspective.value = camera instanceof PerspectiveCamera;
       uniforms.diskPhase.value = elapsedHours * 0.85;
       uniforms.useSkyTraces.value = false;
-      if (!triedOrbits) {
-        triedOrbits = true;
-        orbits = createBlackHoleOrbitTable(renderer);
-        if (orbits) {
-          uniforms.orbitTable.value = orbits.texture;
-          uniforms.orbitTableLinear.value = orbits.linear;
-          uniforms.orbitTableReady.value = true;
-        }
-      }
+      prepare();
       const observerRadius = distance / horizonRadius;
       const outerImpact = diskOuterRadius + 8;
       if (!orbits && quality < 1 && camera instanceof PerspectiveCamera && observerRadius > outerImpact) {

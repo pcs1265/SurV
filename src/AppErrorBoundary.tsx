@@ -33,7 +33,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { detai
   render() {
     if (this.state.detail === undefined) return this.props.children;
     return (
-      <ErrorScreen title="성간 항로에 오류가 발생했습니다"
+      <ErrorScreen title="SurV에 오류가 발생했습니다"
         message="다시 시도하면 현재 페이지를 새로 불러옵니다."
         detail={this.state.detail} onRetry={() => window.location.reload()} />
     );

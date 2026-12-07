@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Galaxy WebGL smoke</title></head>
+<body><pre id="result">PENDING</pre>
+<script type="module">
+import { BufferGeometry, Color, DataTexture, Float32BufferAttribute, LineBasicMaterial, LineLoop, Mesh, NearestFilter, OrthographicCamera, PerspectiveCamera, Points, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createGpuExposureHistogram } from '/src/gpu-exposure-histogram.ts';
+import { meterDominantLuminance, exposureFromHistogram, width, height, bins } from '/src/exposure-model.ts';
+import { createHdrPipeline } from '/src/hdr-pipeline.ts';
+import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
+import { createGalaxyLayer } from '/src/galaxy-layer.ts';
+import { createOrbitBatch, orbitSegmentOffsets } from '/src/orbit-batch.ts';
+import { orbitBasis, orbitPath } from '/src/stellar-system.ts';
+import { mapColors } from '/src/ui-colors.ts';
+import { createSolarTransmissionBaker } from '/src/solar-transmission.ts';
+import { createBrunetonBaker, brunetonLookup } from '/src/bruneton-atmosphere.ts';
+import { createBlackHoleOrbitTable, blackHoleOrbitLookup } from '/src/black-hole-orbits.ts';
+const result = document.getElementById('result');
+window.addEventListener('error', event => { result.textContent = 'FAIL: ' + event.message; });
+let renderer, layer, output, hdr;
+try {
+  renderer = new WebGLRenderer({ antialias: false });
+  renderer.setSize(33, 25);
+  renderer.debug.checkShaderErrors = true;
+  renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
+    throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vertex), gl.getShaderInfoLog(fragment)].join('\n'));
+  };
+  const gl = renderer.getContext();
+  layer = createGalaxyLayer(renderer, { value: 0.2 }, { value: 1 }, { value: 1 });
+  output = new WebGLRenderTarget(33, 25, { depthBuffer: false });
+  renderer.setRenderTarget(output);
+  const frame = { width: 33, height: 25, position: [0, 110000, 0], forward: [0, -1, 0],
+    up: [0, 0, -1], verticalFov: 48 };
+  function capture(budget, pose = frame) {
+    layer.draw(pose, 1, true, budget);
+    const pixels = new Uint8Array(33 * 25 * 4);
+    renderer.readRenderTargetPixels(output, 0, 0, 33, 25, pixels);
+    const error = gl.getError();
+    if (error !== gl.NO_ERROR) throw new Error('WebGL error: ' + error);
+    return pixels;
+  }
+  const baseline = capture(110001);
+  if (layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('baseline quality mismatch');
+  const directVolumeBytes=layer.volumeTargetBytes;
+  const checker = capture(110000);
+  const checkerVolumeBytes=layer.volumeTargetBytes;
+  if(checkerVolumeBytes!==directVolumeBytes+Math.ceil(33/2)*25*(directVolumeBytes/(33*25)))throw new Error('checker scratch size');
+  if (!layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('checkerboard not selected');
+  let peak = 0, error = 0, lit = 0;
+  for (let i = 0; i < baseline.length; i++) {
+    if (i % 4 === 3) continue;
+    peak = Math.max(peak, baseline[i]);
+    error = Math.max(error, Math.abs(baseline[i] - checker[i]));
+    if (baseline[i] > 0) lit++;
+  }
+  if (lit === 0 || peak < 2) throw new Error('no visible radiance');
+  // This smoke check catches broken sampling/binding, not fine image error.
+  if (error > Math.max(8, peak * 0.15)) throw new Error('large checkerboard difference: ' + error);
+  capture(1100000);
+  if (layer.volumeCheckerboard || layer.volumeSampleCount !== 96) throw new Error('high quality not restored');
+  if(layer.volumeTargetBytes!==directVolumeBytes)throw new Error('inactive checker scratch retained');
+  // Compare a small translated exterior camera against an independently
+  // integrated frame. Force a fresh history source by switching budgets.
+  const translated = { ...frame, position: [0,109340,0] };
+  const translatedBaseline = capture(110001, translated);
+  capture(1100000, frame);
+  capture(110001, frame);
+  const translatedHistory = capture(110001, translated);
+  if (!layer.volumeTranslatedReprojection) throw new Error('small exterior translation not selected');
+  if(layer.volumeTargetBytes!==2*directVolumeBytes)throw new Error('history scratch size');
+  let translationError = 0, translationPeak = 0;
+  for (let i=0;i<translatedBaseline.length;i++) {
+    if (i%4===3) continue;
+    translationError = Math.max(translationError, Math.abs(translatedBaseline[i]-translatedHistory[i]));
+    translationPeak = Math.max(translationPeak, translatedBaseline[i]);
+  }
+  if (translationError > Math.max(4, translationPeak*.03)) throw new Error('large translated history error: '+translationError);
+  capture(110001,{ ...frame, position: [0,108680,0] });
+  if (layer.volumeTranslatedReprojection) throw new Error('reprojected history was reused again');
+  capture(110001,{ ...frame, position: [0,1000,0] });
+  if (layer.volumeTranslatedReprojection) throw new Error('interior history was reused');
+  capture(1100000,translated);
+  if (layer.volumeTranslatedReprojection || layer.volumeSampleCount!==96) throw new Error('full mode not restored after translation');
+  if(layer.volumeTargetBytes!==directVolumeBytes)throw new Error('inactive history scratch retained');
+  const distant = { ...frame, position: [0,220000,0] };
+  capture(200,distant);
+  if (!layer.volumeSupportUpscale) throw new Error('reduced volume support reconstruction not selected');
+  const upscale = capture(200,distant);
+  if (!upscale.some((v,i)=>i%4!==3&&v>0)) throw new Error('empty reconstructed sky');
+  capture(1100000,distant);
+  if (layer.volumeSupportUpscale) throw new Error('native resolution unexpectedly reconstructed');
+  // A camera facing away from the galaxy should submit only the visible
+  // background clusters. Ensure the actual indexed POINTS draw executes.
+  capture(110001,{...frame,forward:[0,1,0]});
+  if (!(layer.submittedStars > 0 && layer.submittedStars < layer.totalStars*.5)) throw new Error('star culling not selected');
+  const submittedStars = layer.submittedStars, totalStars = layer.totalStars;
+  // Verify the atlas-addressing assumption on the real WebGL backend:
+  // gl_VertexID is the original indexed vertex, not its draw-order ordinal.
+  const idGeometry = new BufferGeometry();
+  idGeometry.setAttribute('position',new Float32BufferAttribute(new Float32Array(24),3));
+  idGeometry.setIndex([1,3,6]);
+  const idMaterial = new ShaderMaterial({
+    vertexShader:'varying float id; void main(){id=float(gl_VertexID+1);gl_Position=vec4(2.0*(float(gl_VertexID)+0.5)/8.0-1.0,0.0,0.0,1.0);gl_PointSize=1.0;}',
+    fragmentShader:'varying float id;void main(){gl_FragColor=vec4(id/255.0,0.0,0.0,1.0);}',
+    depthTest:false,depthWrite:false,toneMapped:false
+  });
+  const idScene = new Scene(), idPoints = new Points(idGeometry,idMaterial);
+  idPoints.frustumCulled=false;idScene.add(idPoints);
+  const idTarget = new WebGLRenderTarget(8,1,{depthBuffer:false});
+  const oldClear=renderer.getClearColor(new Color()),oldAlpha=renderer.getClearAlpha();
+  try {
+    renderer.setRenderTarget(idTarget);renderer.setClearColor(0,0);renderer.clear();
+    renderer.render(idScene,new OrthographicCamera());
+    const values=new Uint8Array(32);
+    renderer.readRenderTargetPixels(idTarget,0,0,8,1,values);
+    for(let i=0;i<8;i++)if(values[4*i]!==([1,3,6].includes(i)?i+1:0))throw new Error('indexed star atlas ID mismatch');
+  } finally {
+    renderer.setRenderTarget(output);renderer.setClearColor(oldClear,oldAlpha);
+    idGeometry.dispose();idMaterial.dispose();idTarget.dispose();
+  }
+  // Exercise real HDR capture, metering and composite shaders. Substitute
+  // synchronous readback only in this smoke test for deterministic completion
+  // with headless virtual time; production retains asynchronous readback.
+  renderer.setRenderTarget(null);
+  hdr = createHdrPipeline(renderer, { depthBuffer: false });
+  const settings = { ...defaultGraphicsSettings, exposureMode: 'auto' };
+  const asyncRead = renderer.readRenderTargetPixelsAsync;
+  let reads = 0;
+  renderer.readRenderTargetPixelsAsync = async (target, x, y, w, h, buffer) => {
+    reads++;
+    renderer.readRenderTargetPixels(target, x, y, w, h, buffer);
+    return buffer;
+  };
+  let histogramCheck = 'unsupported';
+  const data = new Uint8Array(width * height * 4);
+  const texture = new DataTexture(data, width, height);
+  texture.minFilter = texture.magFilter = NearestFilter;
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0], 3));
+  const gpu = createGpuExposureHistogram(renderer, texture, geometry,
+    'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }');
+  try {
+    if (gpu) {
+      let maximum = 0, supportError = 0;
+      for (let k = 0; k < 6; k++) {
+        for (let i = 0; i < width * height; i++) {
+          const x = i % width, y = Math.floor(i / width);
+          const fraction = k === 0 ? 0 : k === 1 ? 1 : k === 2 ? .45
+            : k === 3 ? (x < width / 2 ? .1 : .75)
+            : k === 4 ? .35 + .2 * Math.sin(x * .13) * Math.cos(y * .17)
+            : ((Math.imul(i, 2654435761) >>> 0) / 4294967296);
+          const code = Math.floor(65535 * fraction);
+          data[i*4] = code >> 8; data[i*4+1] = code & 255; data[i*4+3] = 255;
+        }
+        texture.needsUpdate = true;
+        const center = [.15 + k * .12, .73 - k * .07];
+        gpu.render(center);
+        const votes = new Float32Array(bins * 4);
+        renderer.readRenderTargetPixels(gpu.target, 0, 0, bins, 1, votes);
+        const histogram = Float64Array.from({ length: bins }, (_, i) => votes[4*i]);
+        const expected = meterDominantLuminance(data, center, -8, k % 2 === 0);
+        const actual = exposureFromHistogram(histogram, -8, k % 2 === 0);
+        if (!(histogram.reduce((a,b)=>a+b,0) > 0)) throw new Error('empty GPU histogram');
+        maximum = Math.max(maximum, Math.abs(expected.ev - actual.ev));
+        supportError = Math.max(supportError, Math.abs(expected.support - actual.support));
+      }
+      if (maximum > .003 || supportError > .001 || !Number.isFinite(maximum + supportError)) {
+        throw new Error('GPU histogram differs from CPU: ' + JSON.stringify({ maximum, supportError }));
+      }
+      histogramCheck = { maximum, supportError };
+    }
+  } finally { gpu?.dispose(); texture.dispose(); geometry.dispose(); }
+  // Test actual solar-table sharing and last-owner disposal. Different
+  // coefficient magnitudes must not alias even with the same density shape.
+  const baker = createSolarTransmissionBaker(renderer);
+  const optics = {
+    atmosphereRadius:{value:1.08},gasGiant:{value:false},
+    scaleHeights:{value:new Vector3(.008,.003,.012)},
+    molecularCoefficient:{value:new Vector3(2,4,8)},
+    aerosolExtinction:{value:new Vector3(1,1,1)},
+    absorptionCoefficient:{value:new Vector3(.1,.2,.1)}
+  };
+  let solarCacheCheck=false;
+  try {
+    const first=baker.acquire(optics);
+    const second=baker.acquire({...optics,scaleHeights:{value:optics.scaleHeights.value.clone()}});
+    const different=baker.acquire({...optics,molecularCoefficient:{value:new Vector3(3,4,8)}});
+    if(first.texture!==second.texture||first.texture===different.texture)throw new Error('solar profile cache identity');
+    const allocated=renderer.info.memory.textures;
+    first.release();first.release();
+    if(renderer.info.memory.textures!==allocated)throw new Error('shared solar table disposed early');
+    second.release();
+    if(renderer.info.memory.textures!==allocated)throw new Error('idle solar table not retained');
+    const reused=baker.acquire(optics);
+    if(reused.texture!==first.texture||renderer.info.memory.textures!==allocated)throw new Error('idle solar table not reused');
+    reused.release();
+    baker.trimIdle(0);
+    if(renderer.info.memory.textures!==allocated-1)throw new Error('idle solar target GPU texture not released');
+    different.release();
+    if(renderer.info.memory.textures!==allocated-2)throw new Error('last solar target GPU texture not released');
+    solarCacheCheck=true;
+  } finally { baker.dispose(); }
+
+  // Test the real four-dimensional bake, including higher orders and diffuse irradiance.
+  const solarForAtlas=createSolarTransmissionBaker(renderer),atlasBaker=createBrunetonBaker(renderer);
+  const solar=solarForAtlas.acquire(optics);
+  const profile={...optics,aerosolScattering:{value:new Vector3(.8,.8,.8)},
+    aerosolAsymmetry:{value:new Vector3(.5,.5,.5)},solarTransmissionTable:{value:solar.texture}};
+  const atlasGeometry=new BufferGeometry();
+  atlasGeometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+  const atlasTarget=new WebGLRenderTarget(2,1,{depthBuffer:false}),priorTarget=renderer.getRenderTarget();
+  let atlasMaterial,atlasCheck=false;
+  try{
+    const a=atlasBaker.acquire(profile,[1,1.08]),b=atlasBaker.acquire(profile,[1,1.04,1.08]);
+    if(a.texture!==b.texture||a.multiple!==b.multiple)throw new Error('static cache depends on dynamic boundaries');
+    atlasMaterial=new ShaderMaterial({uniforms:{scatteringAtlas:{value:a.texture},multipleScatteringAtlas:{value:a.multiple},
+      irradianceAtlas:{value:a.irradiance},scatteringGrid:{value:a.grid},multipleScatteringGrid:{value:a.multiGrid},
+      irradianceGrid:{value:new Vector2(a.irradianceSize,a.irradianceSize)},scatteringEncoded:{value:a.encoded},
+      scatteringShellCount:{value:1},atmosphereRadius:{value:1.08}},
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+      fragmentShader:'uniform float atmosphereRadius; const bool gasGiant=false; float minimumLookupRadius(){return 1.0;}\n'+brunetonLookup+
+        '\nvoid main(){float r=1.025;float mu=-.1,ms=.65,nu=.2;vec3 l=gl_FragCoord.x<1.0?lookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,r,mu,ms,nu,false):diffuseIrradiance(r,ms);gl_FragColor=vec4(l*4.0,1.0);}',
+      depthTest:false,depthWrite:false,toneMapped:false});
+    const atlasScene=new Scene(),atlasMesh=new Mesh(atlasGeometry,atlasMaterial);
+    atlasMesh.frustumCulled=false;atlasScene.add(atlasMesh);
+    renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
+    const p=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,p);
+    if(Math.max(...p.slice(0,3))===0||Math.max(...p.slice(4,7))===0||gl.getError()!==gl.NO_ERROR)
+      throw new Error('missing higher order scattering or diffuse irradiance: '+JSON.stringify([...p]));
+    a.release();b.release();
+    const reused=atlasBaker.acquire(profile,[1,1.08]);
+    if(reused.texture!==a.texture)throw new Error('idle cumulative profile not retained');
+    reused.release();atlasBaker.trimIdle(0);atlasCheck=true;
+  }finally{
+    renderer.setRenderTarget(priorTarget);atlasMaterial?.dispose();atlasGeometry.dispose();atlasTarget.dispose();
+    atlasBaker.dispose();solar.release();solarForAtlas.dispose();
+  }
+  // Execute the real inverse lookup and original bisection on the same
+  // interpolated orbit table in the GPU, including manual filtering.
+  const orbit=createBlackHoleOrbitTable(renderer);
+  let orbitChecks=0;
+  if(orbit){
+    const meshGeometry=new BufferGeometry();
+    meshGeometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+    const target=new WebGLRenderTarget(128,64,{depthBuffer:false});
+    const orbitMaterial=new ShaderMaterial({
+      uniforms:{orbitTable:{value:orbit.texture},orbitExitTable:{value:orbit.exitTexture},
+        orbitInverseTable:{value:orbit.inverseTexture},orbitTableReady:{value:true},orbitTableLinear:{value:orbit.linear}},
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+      fragmentShader:blackHoleOrbitLookup+`
+        void main(){
+          float x=gl_FragCoord.x-0.5;
+          float column=x<64.0 ? x*383.0/63.0 : 384.0+(x-64.0)*383.0/63.0;
+          float exitAngle=orbitExit(column);
+          float hi=exitAngle>=0.0?0.5*exitAngle:(orbitTableSize.y-1.0)*orbitAngleStep;
+          float upper=orbitSample(column,hi).x;
+          float u=min(.85,upper)*gl_FragCoord.y/64.0;
+          float lo=0.0,lower=0.0;
+          for(int i=0;i<10;i++){
+            float mid=.5*(lo+hi),m=orbitSample(column,mid).x;
+            if(m<u){lo=mid;lower=m;}else{hi=mid;upper=m;}
+          }
+          float expected=mix(lo,hi,clamp((u-lower)/max(1e-8,upper-lower),0.0,1.0));
+          vec2 state=orbitSample(column,expected);
+          float angle=0.0;
+          bool valid=locateOrbitObserver(column,u,state.y,exitAngle,angle);
+          bool baselineValid=abs(state.x-u)<=.0002 && abs(state.y-abs(state.y))<=max(.00025,abs(state.y)*.005);
+          bool mismatch=valid!=baselineValid || abs(angle-expected)>.00002;
+          gl_FragColor=vec4(mismatch?1.0:0.0,1.0,0.0,1.0);
+        }`,
+      depthTest:false,depthWrite:false,toneMapped:false
+    });
+    const scene=new Scene(),mesh=new Mesh(meshGeometry,orbitMaterial);
+    mesh.frustumCulled=false;scene.add(mesh);
+    try {
+      for(const linear of orbit.linear?[true,false]:[false]){
+        orbitMaterial.uniforms.orbitTableLinear.value=linear;
+        renderer.setRenderTarget(target);
+        renderer.render(scene,new OrthographicCamera());
+        const pixels=new Uint8Array(128*64*4);
+        renderer.readRenderTargetPixels(target,0,0,128,64,pixels);
+        let mismatch=0;
+        for(let i=0;i<pixels.length;i+=4){
+          if(pixels[i+1]!==255)throw new Error('orbit comparison did not execute');
+          if(pixels[i]!==0)mismatch++;
+        }
+        if(mismatch)throw new Error('inverse orbit GPU comparison failed: '+mismatch);
+        orbitChecks+=128*64;
+      }
+    } finally {renderer.setRenderTarget(null);target.dispose();orbitMaterial.dispose();meshGeometry.dispose();orbit.dispose();}
+  }
+  if(gl.getError()!==gl.NO_ERROR)throw new Error('solar/orbit WebGL error');
+  // Exercise instanced line rendering and compare the sampled ellipse
+  // with the previous per-body LineLoop implementation.
+  const orbitBatch=createOrbitBatch();
+  const orbitDefs=Array.from({length:5},(_,i)=>({
+    semiMajorAxisAu:.001*(i+1),eccentricity:.12*i,periapsisDegrees:25*i,
+    epochMeanAnomalyDegrees:60*i,inclinationDegrees:7*i,ascendingNodeDegrees:15*i
+  }));
+  const shifts=orbitDefs.map((_,i)=>[1000000+i*10,2000000+i*3,-3000000-i*7]);
+  const orbitHours=7.25;
+  const offsets=orbitSegmentOffsets();
+  let orbitBasisMaxError=0;
+  for(let i=0;i<orbitDefs.length;i++){
+    for(const hours of [-100000,0,orbitHours,100000]){
+      const expected=orbitPath(orbitDefs[i],hours,1),basis=orbitBasis(orbitDefs[i],hours,1);
+      if(offsets.length!==expected.length*6)throw new Error('orbit segmentation mismatch');
+      for(let j=0;j<expected.length;j++){
+        for(let k=0;k<3;k++){
+          const current=offsets[j*6]*basis[0][k]+offsets[j*6+1]*basis[1][k];
+          orbitBasisMaxError=Math.max(orbitBasisMaxError,Math.abs(current-expected[j][k]));
+        }
+      }
+    }
+  }
+  if(orbitBasisMaxError>0.00003)throw new Error('orbit basis error '+orbitBasisMaxError);
+  let basisCalls=0;
+  orbitBatch.setOrbits(orbitDefs.map((orbit,i)=>({
+    bodyId:String(i),positionAt:()=>shifts[i],
+    basisAt:hours=>{basisCalls++;return orbitBasis(orbit,hours,1);}
+  })));
+  orbitBatch.show('0',1);
+  const orbitTarget=new WebGLRenderTarget(128,96,{depthBuffer:false});
+  const orbitCamera=new OrthographicCamera(-180,180,135,-135,.01,1000);
+  orbitCamera.position.set(1000000,2000350,-3000000);
+  orbitCamera.up.set(0,0,1);
+  orbitCamera.lookAt(1000000,2000000,-3000000);
+  orbitCamera.updateMatrixWorld();
+  let batchedCalls=0,orbitPixels=0,orbitMaskMismatch=0;
+  try {
+    renderer.setRenderTarget(orbitTarget);
+    renderer.setClearColor(0,0);renderer.clear();
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    batchedCalls=renderer.info.render.calls;
+    if(batchedCalls!==2||orbitBatch.drawCalls!==2)throw new Error('instanced orbit draw count '+batchedCalls);
+    const image=new Uint8Array(128*96*4);
+    renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,image);
+    orbitPixels=Array.from({length:128*96},(_,i)=>i).filter(i=>image[i*4]+image[i*4+1]+image[i*4+2]>0).length;
+    if(orbitPixels<50)throw new Error('missing instanced orbits');
+    const referenceScene=new Scene();
+    const referenceMaterials=[new LineBasicMaterial({color:mapColors.orbit}),new LineBasicMaterial({color:mapColors.selectedOrbit})];
+    for(let i=0;i<orbitDefs.length;i++){
+      const g=new BufferGeometry();
+      g.setAttribute('position',new Float32BufferAttribute(orbitPath(orbitDefs[i],orbitHours,1).flat(),3));
+      const line=new LineLoop(g,referenceMaterials[i===0?1:0]);
+      line.position.set(...shifts[i]);referenceScene.add(line);
+    }
+    try{
+      renderer.clear();renderer.render(referenceScene,orbitCamera);
+      const reference=new Uint8Array(image.length);
+      renderer.readRenderTargetPixels(orbitTarget,0,0,128,96,reference);
+      const lit=(p,x,y)=>x>=0&&x<128&&y>=0&&y<96&&(p[4*(x+128*y)]+p[4*(x+128*y)+1]+p[4*(x+128*y)+2]>0);
+      let count=0;
+      for(let y=0;y<96;y++)for(let x=0;x<128;x++)for(const [a,b] of [[image,reference],[reference,image]]){
+        if(!lit(a,x,y))continue;count++;
+        let near=false;
+        for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++)near||=lit(b,x+i,y+j);
+        if(!near)orbitMaskMismatch++;
+      }
+      if(!count||orbitMaskMismatch>count*.01)throw new Error('instanced orbit mask differs from legacy lines');
+    }finally{
+      for(const line of referenceScene.children)line.geometry.dispose();
+      for(const m of referenceMaterials)m.dispose();
+    }
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(basisCalls!==5)throw new Error('static orbit basis recomputed');
+    orbitBatch.show(undefined,1);
+    orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(renderer.info.render.calls!==1||basisCalls!==5)throw new Error('orbit selection did not batch');
+    orbitBatch.releaseGraphics();
+    orbitBatch.show('0',1);orbitBatch.draw(renderer,orbitCamera,orbitHours);
+    if(renderer.info.render.calls!==2)throw new Error('orbit context resource recreation failed');
+    // Perspective and off-axis camera projection use the same view-space
+    // instance path. Large world translations must not erase local detail.
+    const perspective=new PerspectiveCamera(48,128/96,.01,1000);
+    perspective.position.copy(orbitCamera.position);
+    perspective.quaternion.copy(orbitCamera.quaternion);
+    perspective.setViewOffset(128,96,12,-7,128,96);perspective.updateMatrixWorld();
+    orbitBatch.draw(renderer,perspective,orbitHours);
+    if(renderer.info.render.calls!==2)throw new Error('perspective orbit submission');
+    if(gl.getError()!==gl.NO_ERROR)throw new Error('instanced orbit WebGL error');
+  }finally{renderer.setRenderTarget(null);orbitTarget.dispose();orbitBatch.dispose();}
+  const start = performance.now();
+  function captureExposure(time, brightness) {
+    hdr.configure(settings, time);
+    hdr.begin(33, 25, undefined, false);
+    // Opaque clear prevents the test renderer's default premultiplied alpha from zeroing RGB.
+    renderer.setClearColor(new Color().setRGB(brightness, brightness, brightness), 1);
+    renderer.clear();
+    hdr.present(true, time, () => {});
+  }
+  captureExposure(start, .02);
+  await Promise.resolve();
+  const first = hdr.exposureDiagnostics;
+  if (gpu && first.backend !== 'gpu-histogram') throw new Error('GPU metering unexpectedly fell back');
+  if (first.targetEV >= 15) throw new Error('bright test capture measured as dark: ' + JSON.stringify(first));
+  captureExposure(start + 130, .001);
+  await Promise.resolve();
+  const before = hdr.exposureDiagnostics;
+  hdr.configure(settings, start + 146);
+  const after = hdr.exposureDiagnostics;
+  if (before.buffer === 'RGBA16F') {
+    if (before.captureEV !== after.captureEV || Math.abs(after.postEV) < 1e-6) {
+      throw new Error('exposure adaptation did not retain capture: ' + JSON.stringify({before,after}));
+    }
+    const beforeReads = reads;
+    hdr.present(true, start + 146, () => {}, [.5,.5], true);
+    if (reads !== beforeReads) throw new Error('redundant measurement of reused capture');
+    const exposureError = gl.getError();
+    if (exposureError !== gl.NO_ERROR) throw new Error('HDR WebGL error: ' + exposureError);
+  }
+  renderer.readRenderTargetPixelsAsync = asyncRead;
+  // Compare the final image across glow cache reuse and a real release /
+  // recreation of both ping-pong buffers, without changing capture or EV.
+  const manual={...settings,exposureMode:'manual',exposureEV:0};
+  hdr.configure(manual,start+200);
+  hdr.begin(33,25,undefined,false);
+  renderer.setClearColor(new Color().setRGB(.2,.08,.01),1);
+  renderer.clear();
+  // A nonuniform bright region exercises both blur directions.
+  renderer.setScissorTest(true);
+  renderer.setScissor(10,8,7,5);
+  renderer.setClearColor(new Color().setRGB(1,.8,.3),1);
+  renderer.clear();
+  renderer.setScissorTest(false);
+  const readDisplay=()=>{
+    const pixels=new Uint8Array(33*25*4);
+    gl.readPixels(0,0,33,25,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    return pixels;
+  };
+  hdr.present(true,start+200,()=>{});
+  const withBloom=readDisplay(),bloomBytes=hdr.bloomTargetBytes,allocated=renderer.info.memory.textures;
+  if(bloomBytes!==2*Math.ceil(33/1.5)*Math.ceil(25/1.5)*(after.buffer==='RGBA16F'?8:4))throw new Error('bloom allocation size');
+  hdr.present(true,start+201,()=>{},[.5,.5],true);
+  const cached=readDisplay();
+  hdr.present(false,start+202,()=>{},[.5,.5],true);
+  if(hdr.bloomTargetBytes!==0||renderer.info.memory.textures!==allocated-2)throw new Error('disabled bloom targets retained');
+  const withoutBloom=readDisplay();
+  if(!withoutBloom.some((v,i)=>v!==withBloom[i]))throw new Error('bloom effect not exercised');
+  hdr.present(true,start+203,()=>{},[.5,.5],true);
+  const restored=readDisplay();
+  if(!restored.every((v,i)=>v===withBloom[i]&&v===cached[i]))throw new Error('bloom cache/recreation image mismatch');
+  if(gl.getError()!==gl.NO_ERROR)throw new Error('shared target WebGL error');
+  result.textContent = 'PASS: ' + JSON.stringify({ peak, error, lit, exposure: after, histogramCheck, translationError, translationPeak, submittedStars, totalStars, solarCacheCheck, atlasCheck, orbitChecks, directVolumeBytes, checkerVolumeBytes, bloomBytes, orbitBasisMaxError, batchedCalls, orbitPixels, orbitMaskMismatch, reads, renderer: gl.getParameter(gl.RENDERER) });
+} catch (error) {
+  result.textContent = 'FAIL: ' + (error.stack || error.message || String(error));
+} finally {
+  renderer?.setRenderTarget(null);
+  hdr?.dispose();
+  layer?.dispose();
+  output?.dispose();
+  renderer?.dispose();
+}
+</script></body></html>

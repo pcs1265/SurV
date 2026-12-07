@@ -1,0 +1,263 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
+<script type="module">
+import { Color, Euler, Group, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGFormat, DataTexture, LinearFilter, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { planetProxyVertexShader, planetViewRay, surfaceShader, atmosphereShader, gasDeckShader, vertexShader } from '/src/planet-shaders.ts';
+import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
+import { createStellarSurfaceMap } from '/src/emissive-star.ts';
+import { createAuroraIntegralTable } from '/src/aurora-integral.ts';
+import { createPlanetOpticalFrame } from '/src/planet-optical-frame.ts';
+import { sameSpaceCamera, snapshotSpaceCamera } from '/src/space-camera-cache.ts';
+const result=document.getElementById('result');
+let renderer,target,quad;
+try{
+  renderer=new WebGLRenderer({antialias:false});
+  renderer.setSize(160,112);
+  renderer.debug.checkShaderErrors=true;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
+  const gl=renderer.getContext(),w=160,h=112;
+  target=new WebGLRenderTarget(w,h,{depthBuffer:true});
+  quad=new PlaneGeometry(2,2);
+  const pixels=new Uint8Array(w*h*4);
+  const scene=new Scene();
+  const cameras=[new PerspectiveCamera(48,w/h,.1,500),new OrthographicCamera(-8,8,5.6,-5.6,.1,500)];
+  cameras[0].setViewOffset(w,h,19,-11,w,h);
+  let checked=0,ambiguous=0,errors=0,visible=0,depthBits=0;const mismatches=[];
+  for(const camera of cameras){
+    for(const translate of [false,true]){
+      camera.position.set(translate?1e6:0,translate?-3e6:0,translate?2e6:0);
+      camera.quaternion.identity();camera.updateMatrixWorld();camera.updateProjectionMatrix();
+      const bodies=[{center:new Vector3(-1.0,0,-20),r:2.3,color:0xff0000},{center:new Vector3(1.4,.5,-19),r:2.0,color:0x00ff00},
+        {center:new Vector3(-2.7,-.8,-24),r:1.7,color:0x0000ff}];
+      const materials=[];
+      for(const body of bodies){
+        const material=new ShaderMaterial({
+          defines:{PLANET_PROXY:1},
+          uniforms:{bodyRadius:{value:body.r},centerInView:{value:body.center},perspective:{value:camera.isPerspectiveCamera===true},
+            planetProjection:{value:camera.projectionMatrix},planetInverseProjection:{value:camera.projectionMatrixInverse},planetViewportSize:{value:new Vector2(w,h)},color:{value:new Color(body.color)}},
+          vertexShader:planetProxyVertexShader,
+          fragmentShader:planetViewRay+`
+            uniform vec3 color;
+            void main(){ViewRay ray=viewRay();if(ray.radialSquared>=1.0)discard;
+              writePlanetDepth(sphereFront(ray,1.0));gl_FragColor=vec4(color,1.0);}`,
+          toneMapped:false
+        });
+        materials.push(material);
+        const mesh=new Mesh(quad,material);mesh.position.copy(camera.position).add(body.center);mesh.scale.setScalar(body.r);
+        mesh.frustumCulled=false;scene.add(mesh);
+      }
+      renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
+      renderer.render(scene,camera);
+      depthBits=gl.getParameter(gl.DEPTH_BITS);
+      renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        const p=new Vector3(2*(x+.5)/w-1,2*(y+.5)/h-1,0).applyMatrix4(camera.projectionMatrixInverse);
+        const direction=camera.isPerspectiveCamera?p.clone().normalize():new Vector3(0,0,-1);
+        const origin=camera.isPerspectiveCamera?new Vector3():new Vector3(p.x,p.y,0);
+        let nearest=Infinity,best=-1,edge=false;const depths=[],tangents=[];
+        for(let i=0;i<bodies.length;i++){
+          const {center,r}=bodies[i],d=center.clone().sub(origin),t=d.dot(direction),b2=d.lengthSq()-t*t;
+          tangents.push(b2-r*r);
+          if(Math.abs(b2-r*r)<1e-4)edge=true;
+          if(b2<r*r){
+            const front=t-Math.sqrt(r*r-b2),point=origin.clone().addScaledVector(direction,front);
+            const depth=.5+.5*point.applyMatrix4(camera.projectionMatrix).z;
+            depths.push({i,depth});
+            if(front<nearest){nearest=front;best=i;}
+          }
+        }
+        // Depth ties within the actual framebuffer's quantization are not a
+        // meaningful occlusion disagreement; LEQUAL and draw order decide them.
+        depths.sort((a,b)=>a.depth-b.depth);
+        if(depths.length>1&&depths[1].depth-depths[0].depth<=2/(2**depthBits-1))edge=true;
+        if(edge){ambiguous++;continue;}
+        checked++;if(best>=0)visible++;
+        for(let k=0;k<3;k++)if(pixels[4*(y*w+x)+k] !== (best===k?255:0)){errors++;if(mismatches.length<10)mismatches.push({x,y,perspective:camera.isPerspectiveCamera===true,translate,best,actual:Array.from(pixels.subarray(4*(y*w+x),4*(y*w+x)+3)),depths,tangents});break;}
+      }
+      scene.clear();for(const m of materials)m.dispose();
+    }
+  }
+  if(errors||visible<1000)throw Error('analytic sphere mask/depth mismatch '+JSON.stringify({errors,visible,checked,ambiguous,depthBits,mismatches}));
+  // Compile and execute all three production proxy shader families, not
+  // only the test's diagnostic fragment. Null samplers receive the correct
+  // Three.js fallback texture for their declared sampler type.
+  const camera=cameras[0];camera.position.set(0,0,0);camera.updateMatrixWorld();
+  const center=new Vector3(0,0,-20);
+  const v3=()=>({value:new Vector3()}),v2=()=>({value:new Vector2()}),scalar=value=>({value}),tex=()=>({value:null});
+  const u={centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),planetInverseProjection:scalar(camera.projectionMatrixInverse),planetViewportSize:scalar(new Vector2(w,h)),perspective:scalar(true),
+    atmosphereRadius:scalar(1.1),gasGiant:scalar(false),scaleHeights:scalar(new Vector3(.02,.015,.03)),solarCount:scalar(0),
+    sunDirection:scalar([new Vector3(),new Vector3()]),bodySunDirection:scalar([new Vector3(),new Vector3()]),
+    sunlight:scalar([new Vector3(),new Vector3()]),solarAngularRadius:scalar([.005,.005]),radianceScale:scalar(1),planetGain:scalar(1),
+    molecularCoefficient:v3(),aerosolExtinction:v3(),absorptionCoefficient:v3(),aerosolScattering:v3(),aerosolAsymmetry:v3(),
+    emission:v3(),emissionLayer:scalar(new Vector2(0,1)),viewToBody:scalar(new Matrix3()),atmosphereMotion:v2(),
+    sampleQuality:scalar(1),terrain:tex(),solarTransmissionTable:tex(),viewColumnMap:tex(),surfaceTerrain:tex(),liquidMask:tex(),
+    scatteringAtlas:tex(),scatteringGrid:scalar(new Vector4()),multipleScatteringAtlas:tex(),multipleScatteringGrid:scalar(new Vector4()),irradianceAtlas:tex(),irradianceGrid:scalar(new Vector2()),scatteringEncoded:scalar(false),scatteringShellCount:scalar(0),scatteringRadii:scalar(Array(33).fill(1)),
+    hasLiquid:scalar(false),liquidOptics:scalar(new Vector2(.02,.1)),terrainHorizonA:tex(),terrainHorizonB:tex(),terrainHorizonReady:scalar(false)};
+  let productionShaders=0;
+  const sphere=new SphereGeometry(1,24,16);
+  for(const proxy of [false,true])for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
+    const material=new ShaderMaterial({uniforms:u,defines:{...(proxy?{PLANET_PROXY:1}:{}),ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
+      vertexShader:proxy?planetProxyVertexShader:vertexShader,fragmentShader:shader,toneMapped:false});
+    const mesh=new Mesh(proxy?quad:sphere,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
+    scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
+    if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
+    productionShaders++;
+  }
+  sphere.dispose();
+  // Compare the actual opaque deck masks, including occlusion against
+  // a foreground/background surface, with their unbatched proxy draws.
+  const batch=createGasDeckBatch();
+  let deckPixels=0,deckMaskError=0,deckDrawCalls=0;
+  const deckInstances=[{center:new Vector3(-1,0,-20),radius:2.3,scaleHeight:.02},
+    {center:new Vector3(1.4,.5,-19),radius:2,scaleHeight:.05},
+    {center:new Vector3(-2.7,-.8,-24),radius:1.7,scaleHeight:.035}];
+  const reference=new Scene(),batched=new Scene(),occluder=new Scene();
+  const markerMaterial=new ShaderMaterial({
+    uniforms:{depth:{value:0}},
+    vertexShader:'uniform float depth;void main(){gl_Position=vec4(position.xy,depth,1.0);}',
+    fragmentShader:'void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}',
+    toneMapped:false
+  });
+  const marker=new Mesh(quad,markerMaterial);marker.frustumCulled=false;occluder.add(marker);
+  batched.add(batch.mesh);
+  const savedClear=renderer.autoClear;renderer.autoClear=false;
+  try{
+    for(const camera of cameras){
+      camera.position.set(0,0,0);camera.updateMatrixWorld();
+      for(const instance of deckInstances){
+        const material=new ShaderMaterial({
+          defines:{PLANET_PROXY:1},
+          uniforms:{bodyRadius:{value:instance.radius},centerInView:{value:instance.center},perspective:{value:camera.isPerspectiveCamera===true},
+            planetProjection:{value:camera.projectionMatrix},planetInverseProjection:{value:camera.projectionMatrixInverse},
+            planetViewportSize:{value:new Vector2(w,h)},scaleHeights:{value:new Vector3(instance.scaleHeight,1,1)}},
+          vertexShader:planetProxyVertexShader,fragmentShader:gasDeckShader,toneMapped:false
+        });
+        const mesh=new Mesh(quad,material);mesh.frustumCulled=false;mesh.position.copy(instance.center);mesh.scale.setScalar(instance.radius);reference.add(mesh);
+      }
+      if(!batch.update(deckInstances,camera,new Vector2(w,h),camera.isPerspectiveCamera===true))throw Error('gas deck batch not selected');
+      const renderDecks=scene=>{
+        renderer.setRenderTarget(target);renderer.setClearColor(0xff0000,1);renderer.clear();
+        renderer.render(scene,camera);
+        const calls=renderer.info.render.calls;
+        markerMaterial.uniforms.depth.value=new Vector3(0,0,-19.1).applyMatrix4(camera.projectionMatrix).z;
+        renderer.render(occluder,camera);
+        const image=new Uint8Array(w*h*4);renderer.readRenderTargetPixels(target,0,0,w,h,image);return {image,calls};
+      };
+      const a=renderDecks(reference),b=renderDecks(batched);
+      if(a.calls!==3||b.calls!==1)throw Error('gas deck draw call count '+JSON.stringify({a:a.calls,b:b.calls}));
+      deckDrawCalls=b.calls;
+      for(let i=0;i<a.image.length;i++){
+        if(a.image[i]!==b.image[i])deckMaskError++;
+        if(i%4===0&&a.image[i]===0&&a.image[i+1]===0&&a.image[i+2]===0)deckPixels++;
+      }
+      for(const mesh of reference.children)mesh.material.dispose();
+      reference.clear();
+    }
+    if(deckMaskError!==0||deckPixels<100)throw Error('gas deck mask/depth mismatch '+JSON.stringify({deckMaskError,deckPixels}));
+    if(batch.update(deckInstances.slice(0,1),cameras[0],new Vector2(w,h),true)||batch.mesh.visible)throw Error('single deck did not fall back');
+    batch.releaseGraphics();
+    if(!batch.update(deckInstances,cameras[0],new Vector2(w,h),true))throw Error('gas deck recreation failed');
+    renderer.render(batched,cameras[0]);if(gl.getError()!==gl.NO_ERROR)throw Error('gas deck recreation WebGL error');
+  }finally{renderer.autoClear=savedClear;batch.dispose();markerMaterial.dispose();for(const mesh of reference.children)mesh.material.dispose();}
+  // Generate the SAME real stellar surface pattern in RG8 and the former
+  // RGBA8 cube formats. Compare both channels, across all cube faces and
+  // interpolated mip levels, after sampling through the GPU.
+  const compact=createStellarSurfaceMap(renderer,32),legacy=createStellarSurfaceMap(renderer,32,RGBAFormat);
+  const aurora=createAuroraIntegralTable();
+  const samplesScene=new Scene();
+  const sampleMaterial=new ShaderMaterial({
+    uniforms:{a:{value:null},b:{value:null},auroraA:{value:null},auroraB:{value:null},testAurora:{value:false}},
+    vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
+    fragmentShader:`
+      uniform samplerCube a,b;uniform sampler2D auroraA,auroraB;uniform bool testAurora;
+      void main(){
+        vec2 p=gl_FragCoord.xy/vec2(160.0,112.0);
+        vec2 x,y;
+        if(testAurora){x=texture2D(auroraA,p).rg;y=texture2D(auroraB,p).rg;}
+        else{
+          float phi=6.2831853*p.x,z=2.0*p.y-1.0,r=sqrt(max(0.0,1.0-z*z));
+          vec3 direction=vec3(r*cos(phi),z,r*sin(phi));
+          float lod=mod(floor(gl_FragCoord.x)+floor(gl_FragCoord.y),6.0);
+          x=textureLod(a,direction,lod).rg;y=textureLod(b,direction,lod).rg;
+        }
+        gl_FragColor=vec4(abs(x-y),max(x.x,x.y),1.0);
+      }`,depthTest:false,depthWrite:false,toneMapped:false});
+  const sampleMesh=new Mesh(quad,sampleMaterial);sampleMesh.frustumCulled=false;samplesScene.add(sampleMesh);
+  let stellarMapError=0,auroraMapError=0,stellarSignal=0,auroraReference;
+  try{
+    while(compact.bakeNextFace(false)){}
+    while(legacy.bakeNextFace(false)){}
+    if(!compact.ready.value||compact.map.value.format!==RGFormat)throw Error('packed stellar cube not ready');
+    sampleMaterial.uniforms.a.value=compact.map.value;sampleMaterial.uniforms.b.value=legacy.map.value;
+    renderer.setRenderTarget(target);renderer.clear();renderer.render(samplesScene,cameras[1]);renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+    for(let i=0;i<pixels.length;i+=4){stellarMapError=Math.max(stellarMapError,pixels[i],pixels[i+1]);stellarSignal=Math.max(stellarSignal,pixels[i+2]);}
+    aurora.prepare();
+    const packed=aurora.map.value.image.data;
+    if(packed.length!==256*256*2||aurora.map.value.format!==RGFormat)throw Error('aurora RG packing');
+    const rgba=new Uint8Array(packed.length*2);
+    for(let i=0;i<packed.length/2;i++){rgba[4*i]=packed[2*i];rgba[4*i+1]=packed[2*i+1];rgba[4*i+3]=255;}
+    auroraReference=new DataTexture(rgba,256,256);auroraReference.minFilter=auroraReference.magFilter=LinearFilter;auroraReference.needsUpdate=true;
+    sampleMaterial.uniforms.auroraA.value=aurora.map.value;sampleMaterial.uniforms.auroraB.value=auroraReference;sampleMaterial.uniforms.testAurora.value=true;
+    renderer.clear();renderer.render(samplesScene,cameras[1]);renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+    for(let i=0;i<pixels.length;i+=4)auroraMapError=Math.max(auroraMapError,pixels[i],pixels[i+1]);
+    if(stellarMapError>1||auroraMapError>1||stellarSignal===0||gl.getError()!==gl.NO_ERROR)throw Error('packed optical map mismatch '+JSON.stringify({stellarMapError,auroraMapError,stellarSignal}));
+  }finally{renderer.setRenderTarget(null);compact.releaseGraphics();legacy.releaseGraphics();aurora.releaseGraphics();auroraReference?.dispose();sampleMaterial.dispose();}
+  // Exercise the actual shared optical frame helper against the former
+  // full inverse world matrix and fresh physical lighting, including
+  // camera-only motion, body/light movement and changed light parameters.
+  const frame=createPlanetOpticalFrame(), group=new Group();
+  const testCamera=new PerspectiveCamera(48,1,.1,1e12);
+  const optical={solarCount:{value:0},sunDirection:{value:[new Vector3(),new Vector3()]},
+    sunlight:{value:[new Vector3(),new Vector3()]},solarAngularRadius:{value:[0,0]},viewToBody:{value:new Matrix3()}};
+  const lights=[{position:[10,20,30],color:[1,.7,.3],irradiance:100,radius:1},
+    {position:[-50,80,20],color:[.1,.3,1],irradiance:200,radius:2}];
+  let seed=827,rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
+  let transformError=0,lightError=0,opticalCases=0;
+  for(let i=0;i<1200;i++){
+    if(i%10===0){
+      group.position.set(...Array.from({length:3},()=>1e8*(rand()-.5)));
+      group.scale.setScalar(10**(-5+10*rand()));
+      group.quaternion.setFromEuler(new Euler(rand()*6,rand()*6,rand()*6));
+      for(const l of lights){l.position=group.position.toArray().map(v=>v+(rand()-.5)*1e4);l.color=[rand(),rand(),rand()];l.irradiance=10**(8*rand());l.radius=rand()*5;}
+    }
+    if(i%13===0)lights[0].radius+=.5;
+    if(i%17===0)lights[1].irradiance*=1.01;
+    if(i%23===0)frame.reset();
+    testCamera.position.set(...Array.from({length:3},()=>1e8*(rand()-.5)));
+    testCamera.quaternion.setFromEuler(new Euler(rand()*6,rand()*6,rand()*6));
+    testCamera.updateMatrixWorld();group.updateMatrixWorld(true);
+    frame.update(group,testCamera,new Matrix3().setFromMatrix4(testCamera.matrixWorld),lights,optical);
+    const old=new Matrix3().setFromMatrix4(group.matrixWorld.clone().invert().multiply(testCamera.matrixWorld)).multiplyScalar(group.scale.x);
+    for(let j=0;j<9;j++)transformError=Math.max(transformError,Math.abs(old.elements[j]-optical.viewToBody.value.elements[j]));
+    for(let j=0;j<2;j++){
+      const l=lights[j],d=new Vector3(...l.position).sub(group.position),distance=Math.max(d.length(),.0001);
+      const expected=new Vector3(...l.color).multiplyScalar(l.irradiance/(distance*distance));
+      lightError=Math.max(lightError,expected.distanceTo(optical.sunlight.value[j])/Math.max(1,expected.length()),
+        d.transformDirection(testCamera.matrixWorldInverse).distanceTo(optical.sunDirection.value[j]),
+        Math.abs(Math.max(.0001,Math.asin(Math.min(1,l.radius/distance)))-optical.solarAngularRadius.value[j]));
+    }
+    opticalCases++;
+  }
+  if(transformError>1e-12||lightError>1e-12)throw Error('optical cache mismatch '+JSON.stringify({transformError,lightError}));
+  // Snapshot mutation, default values, and every projection field.
+  const pose={projection:'perspective',position:[1,2,3],target:[0,0,0],near:.01,far:100,verticalFov:48};
+  const saved=snapshotSpaceCamera(pose);
+  if(!sameSpaceCamera(pose,saved))throw Error('identical camera mismatch');
+  for(const next of [{...pose,near:.02},{...pose,far:101},{...pose,verticalFov:49},{...pose,center:[.6,.5]},
+    {...pose,up:[1,0,0]},{...pose,target:[0,0,1]},{...pose,position:[1,2,4]}]){
+    if(sameSpaceCamera(saved,next))throw Error('changed camera not detected');
+  }
+  pose.position[0]=9;
+  if(sameSpaceCamera(saved,pose)||saved.position[0]!==1)throw Error('camera snapshot aliases input');
+  const ortho={projection:'orthographic',position:[1,2,3],target:[0,0,0],near:.01,far:100,bounds:{left:-1,right:1,top:1,bottom:-1}};
+  const orthoSaved=snapshotSpaceCamera(ortho);
+  if(!sameSpaceCamera(ortho,orthoSaved)||sameSpaceCamera(saved,orthoSaved))throw Error('orthographic snapshot');
+  for(const field of ['left','right','top','bottom']){
+    const next={...ortho,bounds:{...ortho.bounds,[field]:ortho.bounds[field]+.1}};
+    if(sameSpaceCamera(orthoSaved,next))throw Error('orthographic change missed');
+  }
+  ortho.bounds.left=-2;
+  if(sameSpaceCamera(ortho,orthoSaved))throw Error('orthographic snapshot aliases input');
+  result.textContent='PASS: '+JSON.stringify({opticalCases,transformError,lightError,checked,ambiguous,errors,visible,depthBits,productionShaders,deckPixels,deckMaskError,deckDrawCalls,stellarMapError,auroraMapError,stellarSignal});
+}catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
+finally{renderer?.setRenderTarget(null);quad?.dispose();target?.dispose();renderer?.dispose();}
+</script></body></html>

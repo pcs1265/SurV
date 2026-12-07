@@ -1,4 +1,4 @@
-import { Camera, CubeTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Quaternion, Scene, ShaderMaterial, Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderer } from 'three';
+import { Camera, CubeTexture, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Quaternion, RGFormat, Scene, ShaderMaterial, Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderer, type PixelFormat } from 'three';
 import type { SceneLight } from './space-scene';
 import { createSpinTransform } from './render-rotation';
 
@@ -60,7 +60,7 @@ const surfacePattern = /* glsl */ `
 
 // Both stellar disks use the same static pattern in body coordinates. Bake one
 // face per submitted frame, keeping procedural shading until the map is ready.
-export function createStellarSurfaceMap(renderer: WebGLRenderer) {
+export function createStellarSurfaceMap(renderer: WebGLRenderer, maxSize = 1024, format: PixelFormat = RGFormat) {
   const map = { value: null as CubeTexture | null };
   const ready = { value: false };
   let target: WebGLCubeRenderTarget | undefined;
@@ -121,9 +121,11 @@ export function createStellarSurfaceMap(renderer: WebGLRenderer) {
     bakeNextFace(constrained: boolean) {
       if (ready.value) return false;
       if (!target) {
-        const size = Math.min(constrained ? 512 : 1024, renderer.capabilities.maxCubemapSize);
+        const size = Math.min(constrained ? 512 : 1024, maxSize, renderer.capabilities.maxCubemapSize);
         target = new WebGLCubeRenderTarget(size, {
-          depthBuffer: false, stencilBuffer: false,
+          // Only the two packed contrast bytes are sampled. RG8 is core
+          // WebGL2 color-renderable and preserves the same UNORM precision.
+          format, depthBuffer: false, stencilBuffer: false,
           minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter,
           generateMipmaps: false,
         });
@@ -152,7 +154,7 @@ export function createStellarSurfaceMap(renderer: WebGLRenderer) {
 
 export function createEmissiveStar(
   world: Scene, sky: Scene, radianceScale: { value: number },
-  surfaceMap: ReturnType<typeof createStellarSurfaceMap>,
+  surfaceMap: ReturnType<typeof createStellarSurfaceMap>, stellarGain: { value: number },
 ) {
   const geometry = new PlaneGeometry(2, 2);
   const emission = new Vector3();
@@ -190,23 +192,34 @@ export function createEmissiveStar(
         float edge = max(fwidth(radius) * 0.72, 0.0001);
         float disk = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
         float cosine = sqrt(max(0.0, 1.0 - radius * radius));
-        vec3 body = diskToStar * vec3(point, cosine);
-        vec3 dx = dFdx(body), dy = dFdy(body);
-        float footprint = 32.0 * max(length(dx), length(dy));
-        float detail = 1.0 - smoothstep(0.36, 0.9, footprint);
         float textureContrast = 0.0;
-        if (radius < 1.0 && detail > 0.0 && surfaceContrast > 0.0) {
-          float contrast;
-          if (surfaceMapReady) {
-            vec2 encoded = textureGrad(surfaceMap, body, dx, dy).rg;
-            contrast = dot(encoded, vec2(65280.0, 255.0)) * (2.5 / 65535.0) - 1.25;
-          } else {
-            contrast = photospherePattern(body);
+        // The uniform branch keeps derivatives valid and avoids body-space
+        // transforms/derivatives for stars with no surface contrast.
+        if (surfaceContrast > 0.0) {
+          vec3 body = diskToStar * vec3(point, cosine);
+          vec3 dx = dFdx(body), dy = dFdy(body);
+          float footprint = 32.0 * max(length(dx), length(dy));
+          float detail = 1.0 - smoothstep(0.36, 0.9, footprint);
+          if (radius < 1.0 && detail > 0.0) {
+            float contrast;
+            if (surfaceMapReady) {
+              vec2 encoded = textureGrad(surfaceMap, body, dx, dy).rg;
+              contrast = dot(encoded, vec2(65280.0, 255.0)) * (2.5 / 65535.0) - 1.25;
+            } else {
+              contrast = photospherePattern(body);
+            }
+            textureContrast = contrast * surfaceContrast * detail;
           }
-          textureContrast = contrast * surfaceContrast * detail;
         }
+        // Fully transparent fragments have no effect on the HDR destination
+        // (normal blending, no depth writes). Keep the entire smooth limb.
+        if (disk <= 0.0) discard;
         float brightness = (1.0 - limbDarkening * (1.0 - cosine)) * (1.0 + textureContrast);
-        gl_FragColor = vec4(emission * brightness * radianceScale, disk);
+        vec3 captured = emission * brightness * radianceScale;
+        // A bright star entering a dark-adapted view can temporarily exceed
+        // RGBA16F range. Preserve its hue rather than writing infinity.
+        captured *= min(1.0, 16000.0 / max(1.0, max(captured.r, max(captured.g, captured.b))));
+        gl_FragColor = vec4(captured, disk);
       }
     `,
     transparent: true,
@@ -228,7 +241,7 @@ export function createEmissiveStar(
     emission,
     releaseGraphics,
     mesh: disk,
-    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number, exposure: number) {
+    update(light: SceneLight | undefined, camera: Camera, skyCamera: PerspectiveCamera, elapsedHours: number) {
       disk.visible = Boolean(light && light.radius > 0 && light.irradiance > 0);
       if (!light || !disk.visible) return;
       position.set(...light.position);
@@ -259,7 +272,7 @@ export function createEmissiveStar(
       }
 
       // Surface radiance stays constant with distance. Angular size controls total image energy.
-      const radiance = 0.24 * exposure * light.irradiance / (light.radius * light.radius);
+      const radiance = stellarGain.value * 0.24 * light.irradiance / (light.radius * light.radius);
       emission.set(...light.color).clampScalar(0, Infinity).multiplyScalar(radiance);
 
       const displayCamera = inWorld ? camera : skyCamera;

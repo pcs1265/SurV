@@ -1,5 +1,6 @@
 import { clamp } from './planets';
 import type { PlanetAppearance, Vec3 } from './space-scene';
+import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
 import { fractalNoise, hash, mix, noise, TAU } from './spherical-noise';
 
@@ -171,7 +172,7 @@ function hillsAndValleys(x: number, y: number, z: number, seed: number) {
 }
 
 function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z: number, elevation: number,
-  seed: number, palette: typeof palettes.ocean[number], grain: number, rangeHeight: number) {
+  seed: number, palette: typeof palettes.ocean[number], grain: number, rangeHeight: number, liquidMask?: Uint8Array) {
   const latitude = Math.abs(y);
   const climate = fractalNoise(x, y, z, seed + 227, 5.6);
   const coast = smoothstep(-.004, .004, elevation);
@@ -179,6 +180,17 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
   const shallow = .17 * smoothstep(-.19, -.02, elevation) + shelf * (.16 + .33 * climate);
   const cold = latitude + .33 * (climate - .5);
   const seaIce = smoothstep(.94, 1.02, cold);
+  if (liquidMask) {
+    const coverage = (1 - coast) * (1 - seaIce);
+    // Static wind/swell climatology, baked with the coastline in spherical
+    // coordinates: large weather patches, elongated fronts and fine ripples.
+    // Roughness changes the normalized reflection lobe, not the albedo.
+    const winds = coverage > 0 ? noise(x * 12, y * 27, z * 12, seed + 607) : .5;
+    const ripples = coverage > 0 ? noise(x * 65, y * 105, z * 65, seed + 619) : .5;
+    const roughness = clamp(1 + .80 * (climate - .5) + .90 * (winds - .5)
+      + .38 * (ripples - .5) + .24 * grain, .52, 1.65);
+    encodeLiquidMaterial(liquidMask, offset / 4, coverage, roughness);
+  }
 
   const inland = smoothstep(0, .11, elevation);
   const mountains = smoothstep(.01, .09, elevation) * rangeHeight;
@@ -203,8 +215,8 @@ function paintOcean(texture: Uint8Array, offset: number, x: number, y: number, z
   }
 }
 
-export function createTexture(planet: PlanetAppearance, width = textureWidth, height = textureHeight) {
-  return paintTerrain(planet, width, height);
+export function createTexture(planet: PlanetAppearance, width = textureWidth, height = textureHeight, liquidMask?: Uint8Array) {
+  return paintTerrain(planet, width, height, undefined, width, liquidMask);
 }
 
 export function createGlobeTexture(planet: PlanetAppearance, width = textureWidth) {
@@ -214,8 +226,9 @@ export function createGlobeTexture(planet: PlanetAppearance, width = textureWidt
   }
   // Match the angular resolution of the longitude map around the center of each face.
   const size = Math.round(width * 5 / 16);
-  const faces = Array.from({ length: 6 }, (_, face) => paintTerrain(planet, size, size, face, width));
-  return { faces, size };
+  const liquidFaces = planet.terrain === 'ocean' ? Array.from({ length: 6 }, () => new Uint8Array(size * size * liquidMaterialChannels)) : undefined;
+  const faces = Array.from({ length: 6 }, (_, face) => paintTerrain(planet, size, size, face, width, liquidFaces?.[face]));
+  return { faces, size, liquidFaces };
 }
 
 function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 {
@@ -230,7 +243,7 @@ function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 
   }
 }
 
-function paintTerrain(planet: PlanetAppearance, width: number, height: number, face?: number, detailWidth = width) {
+function paintTerrain(planet: PlanetAppearance, width: number, height: number, face?: number, detailWidth = width, liquidMask?: Uint8Array) {
   // Solid surfaces store linear relief height in the fourth channel.
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
@@ -275,7 +288,7 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
 
       switch (planet.terrain) {
         case 'ocean':
-          paintOcean(texture, offset, x, y, z, relief, seed, palettes.ocean[surfaceVariant], grain, mountainHeight(x, y, z, seed, rowRanges));
+          paintOcean(texture, offset, x, y, z, relief, seed, palettes.ocean[surfaceVariant], grain, mountainHeight(x, y, z, seed, rowRanges), liquidMask);
           break;
         case 'desert': {
           const palette = palettes.desert[surfaceVariant];

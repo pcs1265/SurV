@@ -1,7 +1,7 @@
 import type { StarSystem } from './galaxy';
 import type { Planet } from './planets';
 import type { Vec3 } from './space-scene';
-import { orbitalState, orbitPath } from './stellar-system';
+import { orbitalState, orbitPath, orbitBasis } from './stellar-system';
 
 interface BodyState {
   // Distances are in Earth radii and velocities are in Earth radii per hour.
@@ -56,6 +56,13 @@ export function createSystemSimulation(system: StarSystem) {
 
   return {
     stateAt,
+    planetOrbitBasis: (planet: Planet, hours: number) => orbitBasis(planet.orbit, hours, planetHostMass(system, planet)),
+    stellarOrbitBasis(id: string, hours: number): readonly [Vec3, Vec3] {
+      const fraction = stellarOrbits.get(id);
+      if (!binary || fraction === undefined) return [origin, origin];
+      const [c, s] = orbitBasis(binary.orbit, hours, totalMass);
+      return [scale(c, fraction), scale(s, fraction)];
+    },
     planetOrbit: (planet: Planet, hours: number) => orbitPath(planet.orbit, hours, planetHostMass(system, planet)),
     stellarOrbit(id: string, hours: number) {
       const fraction = stellarOrbits.get(id);

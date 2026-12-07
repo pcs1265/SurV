@@ -89,6 +89,17 @@ function orientOrbit(orbit: Orbit, x: number, z: number): Vec3 {
     acrossNode * Math.sin(tilt), -alongNode * Math.sin(node) - flat * Math.cos(node)];
 }
 
+// Body-centred ellipse basis at the current eccentric anomaly. For an
+// angular offset d the relative position is C*(cos(d)-1)+S*sin(d).
+// Compute only two vectors instead of hundreds of oriented positions.
+export function orbitBasis(orbit: Orbit, hours: number, massSolar: number): readonly [Vec3, Vec3] {
+  const anomaly = eccentricAnomaly(orbit, hours, massSolar);
+  const a = orbit.semiMajorAxisAu * auInSceneUnits;
+  const b = a * Math.sqrt(1 - orbit.eccentricity ** 2);
+  const c = Math.cos(anomaly), s = Math.sin(anomaly);
+  return [orientOrbit(orbit, a*c, b*s), orientOrbit(orbit, -a*s, b*c)];
+}
+
 export function orbitPath(orbit: Orbit, hours: number, massSolar: number): Vec3[] {
   const anomaly = eccentricAnomaly(orbit, hours, massSolar);
   const [x, y, z] = positionAtAnomaly(orbit, anomaly);

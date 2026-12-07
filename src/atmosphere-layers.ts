@@ -1,7 +1,7 @@
 import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
 import { hash, mix, TAU } from './spherical-noise';
-import { auroraBandOffsets, auroraBandStrengths, auroraLatitudeRange } from './aurora-profile';
+import { auroraMorphology, auroraLatitudeRange } from './aurora-profile';
 
 export const layerTextureWidth = 768;
 export const layerTextureHeight = 384;
@@ -23,6 +23,7 @@ export function createAtmosphereTexture(
   for (const [index, layer] of layers.entries()) {
     const layerSeed = seed + (index + 1) * 31337;
     const hydrogen = layer.kind === 'aurora' && layer.spectrum === 'hydrogen';
+    const profile = auroraMorphology(hydrogen);
     const arcs = layer.kind === 'aurora' ? initialAuroraState(layerSeed, hydrogen) : undefined;
     const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
     const tilt = .12 + .12 * hash(11, 0, 0, seed);
@@ -57,22 +58,31 @@ export function createAtmosphereTexture(
           const mz = st * y + ct * rotatedZ;
           const lon = Math.atan2(mx, mz);
           const lat = Math.asin(Math.min(1, Math.abs(my))) * 180 / Math.PI;
-          if (arcs && Math.abs(lat - layer.latitude) < 16) {
+          if (arcs && Math.abs(lat - layer.latitude) < profile.cutoff) {
+            let capActivity = 0;
             const u = ((lon / TAU + 1) % 1) * auroraWidth;
             const cell = Math.floor(u);
             const next = (cell + 1) % auroraWidth;
             for (let curtain = 0; curtain < auroraCurtainCount; curtain++) {
               const start = (curtain * 2 + Number(my >= 0)) * auroraWidth;
               const sample = (channel: number) => mix(arcs[(start + cell) * 4 + channel], arcs[(start + next) * 4 + channel], u - cell) / 255;
-              const offset = lat - layer.latitude - auroraBandOffsets[curtain] - (sample(0) * 2 - 1) * auroraLatitudeRange;
+              const offset = lat - layer.latitude - profile.offsets[curtain] - (sample(0) * 2 - 1) * auroraLatitudeRange;
               const activity = sample(2);
-              const width = (hydrogen ? .23 : .15) + .12 * activity;
-              const strength = auroraBandStrengths[curtain];
+              const width = profile.width + profile.widthActivity * activity;
+              const strength = profile.strengths[curtain];
               const sheet = previewSheet(offset, width, height);
-              density += strength * activity * sheet;
-              diffuse += strength * sample(1) * previewSheet(offset, width * 2.8, height);
-              nitrogen += strength * sample(3) ** 2 * activity * sheet;
+              const veil = previewSheet(offset, profile.diffuseWidth, height);
+              const persistent = strength * sample(1) * profile.diffuseStrength;
+              capActivity += strength * sample(1);
+              density += strength * activity * sheet + (hydrogen ? 1 : .45) * persistent * veil;
+              if (!hydrogen) {
+                diffuse += (persistent + .09 * strength * activity) * veil;
+                nitrogen += strength * sample(3) ** 2 * activity * sheet;
+              }
             }
+            const polarBlend = Math.max(0, Math.min(1, (mx * mx + mz * mz - .002) / .023));
+            const capEnergy = profile.capStrength * mix(.18, Math.min(1, capActivity), polarBlend * polarBlend * (3 - 2 * polarBlend));
+            density += capEnergy * previewSheet(lat - layer.latitude - profile.capOffset, profile.capWidth, height);
           }
         }
         mask[pixel] = Math.round(Math.min(1, Math.max(0, density)) * 255);

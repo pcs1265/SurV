@@ -1,4 +1,5 @@
-import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref, type RefObject } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type RefObject } from 'react';
+import { layoutMarkerLabels } from './marker-layout';
 import type { StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import type { SpaceRenderer } from './space-renderer';
@@ -36,6 +37,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const { star, blackHole, planets } = system;
   const central = blackHole ?? star;
   const input = useRef<HTMLDivElement>(null);
+  const markerLayer = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof mountViewport>>(null);
   const [zoomLimit, setZoomLimit] = useState<ZoomLimit>(null);
   const [mounted, setMounted] = useState(false);
@@ -108,13 +110,29 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
     });
   }, [blackHolePose, controlsEnabled, flying, onCameraStatus, orbitEnabled, playing, timeAccelerated, zoomLimit]);
 
+  useLayoutEffect(() => {
+    const layer = markerLayer.current;
+    if (!layer) return;
+    const { clientWidth: width, clientHeight: height } = layer;
+    const entries = markers.flatMap((marker, index) => {
+      const element = layer.children[index]?.querySelector<HTMLElement>('.marker-label');
+      if (!element) return [];
+      const star = element.classList.contains('marker-star');
+      const destination = element.parentElement?.classList.contains('marker-destination');
+      return [{ id: marker.id, x: marker.x * width, y: marker.y * height, element,
+        priority: destination ? 4 : marker.selected ? 3 : star ? 2 : 1,
+        preferLeft: element.parentElement?.classList.contains('marker-left') }];
+    });
+    layoutMarkerLabels(entries, width, height);
+  });
+
   return (
     <>
       <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
         aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? '행성 지형' : blackHole ? '강착원반' : '광구'}`}
         aria-describedby="explorer-help" hidden={!orbitEnabled} />
       {controlsEnabled && !travelling && (
-        <div className="sky-markers">
+        <div ref={markerLayer} className="sky-markers">
           {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
             const entry = planets.find(candidate => candidate.id === id);
             const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
@@ -126,7 +144,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
                   left: `${x * 100}%`, top: `${y * 100}%`, opacity,
                   '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
                 } as CSSProperties}>
-                <span className="marker-dot" aria-hidden="true" onClick={() => onSelectBody(id)} />
+                <button type="button" className="marker-dot" aria-label={`${name} 관측`} onClick={() => onSelectBody(id)} />
                 <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
                   aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
                   onClick={() => onSelectBody(id)}>{name}</button>

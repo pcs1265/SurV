@@ -5,17 +5,19 @@ import { PlanetViewport, type ViewportActions, type ViewportStatus } from './Pla
 import { FullscreenButton } from './FullscreenButton';
 import { describeError, ErrorScreen } from './ErrorScreen';
 import type { ObservationView } from './viewport-controls';
-import { planetPhysicalMetrics, type Planet } from './planets';
+import { planetPhysicalMetrics, surfaceGravity, type Planet } from './planets';
 import { distanceFromOrion, orionSystem, systems, type StarSystem } from './galaxy';
 import { GalaxyMap, spectralColor, type GalaxyCameraStatus, type GalaxyMapControls } from './GalaxyMap';
 import { PlanetPreview } from './PlanetPreview';
 import { BlackHolePreview } from './BlackHolePreview';
 import { centralHref, readRoute, systemHref, type Route } from './navigation';
-import { gases } from './atmosphere';
+import { gases, atmosphereOptics } from './atmosphere';
 import { condensateClouds } from './cloud-climate';
 import { luminosityOf, orbitalPeriodHours } from './stellar-system';
 import { planetHostMass } from './system-simulation';
 import type { SpaceDestination, SpaceRenderer } from './space-renderer';
+import type { StartupProgress } from './startup-assets';
+import { StartupScreen } from './StartupScreen';
 import { ExplorerHud, type TargetEntry, type TargetPanel } from './ExplorerHud';
 import { MapGestureHelp } from './MapGestureHelp';
 import { criticalImpact, diskInclinations, diskInnerRadius, eventHorizonKm } from './black-hole';
@@ -37,7 +39,8 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   const { gravityEarth, density, equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
   const { atmosphere, orbit, spin } = planet;
   const isGasGiant = planet.appearance.terrain === 'gas';
-  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain)
+  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain,
+    atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm))
     .sort((a, b) => a.altitude - b.altitude);
   const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';
   return (
@@ -281,6 +284,9 @@ export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
+  const [startup, setStartup] = useState<StartupProgress>({ label: '렌더링 엔진 초기화' });
+  const [bootComplete, setBootComplete] = useState(false);
+  const [startupDismissed, setStartupDismissed] = useState(false);
   const [graphicsSettings, setGraphicsSettings] = useState(readGraphicsSettings);
   const [presentedScene, setPresentedScene] = useState<SpaceDestination>(null);
   const [gpuIssue, setGpuIssue] = useState<{ kind: 'creation-failed' | 'recovering' | 'failed'; detail: string }>();
@@ -316,7 +322,9 @@ export function App() {
     : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
-  const busy = travelling || (inGalaxy && waitingForObservation);
+  const startupVisible = !gpuIssue && !startupDismissed;
+  const startupExiting = startupVisible && bootComplete && startup.ready === true && (!destination || available);
+  const busy = startupVisible || travelling || (inGalaxy && waitingForObservation);
   const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
     : (inGalaxy || viewing) && !available ? loadingMessage : '';
@@ -337,7 +345,9 @@ export function App() {
     void import('./space-renderer').then(({ createSpaceRenderer, WebGLUnavailableError }) => {
       if (signal.aborted) return;
       try {
+        const initialRoute = readRoute();
         renderer = createSpaceRenderer(target, {
+          onStartup: setStartup,
           onFlight: setTravelling,
           onFlightMarker: marker => {
             const element = flightMarker.current;
@@ -362,7 +372,7 @@ export function App() {
           },
           onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
           onError: handleRendererError,
-        });
+        }, initialRoute.page === 'observe' ? initialRoute.planet : undefined);
         setRenderer(renderer);
       } catch (error) {
         if (!(error instanceof WebGLUnavailableError)) throw error;
@@ -380,6 +390,22 @@ export function App() {
       renderer?.dispose();
     };
   }, [handleRendererError, rendererAttempt]);
+
+  useEffect(() => {
+    if (!gpuIssue && startup.ready && (!destination || available)) setBootComplete(true);
+  }, [gpuIssue, startup.ready, destination, available]);
+
+  const dismissStartup = useCallback(() => setStartupDismissed(true), []);
+  useEffect(() => {
+    if (!startupExiting) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      dismissStartup();
+      return;
+    }
+    // Safety net if the browser suppresses the animationend event.
+    const timeout = window.setTimeout(dismissStartup, 850);
+    return () => window.clearTimeout(timeout);
+  }, [startupExiting, dismissStartup]);
 
   useEffect(() => {
     renderer?.setGraphicsSettings(graphicsSettings);
@@ -436,7 +462,7 @@ export function App() {
         : '';
       const name = route.page === 'observe' ? route.planet.name + ' 관측'
         : route.page === 'observe-central' ? central.name + ' 관측' : heading.textContent;
-      document.title = `${name}${section} · 성간 항로`;
+      document.title = `${name}${section} · SurV`;
     }
     if (!focusPage.current) return;
     focusPage.current = false;
@@ -446,8 +472,9 @@ export function App() {
 
   return (
     <>
-      <header className="topbar" hidden={unavailable} inert={recovering}>
-        <a className="brand" href="#galaxy" aria-label="성간 항로"><span className="brand-mark" aria-hidden="true" /><strong>성간 항로</strong></a>
+      {startupVisible && <StartupScreen progress={startup} exiting={startupExiting} onExited={dismissStartup} />}
+      <header className="topbar" hidden={unavailable} inert={recovering || startupVisible}>
+        <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
           <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
           {!inGalaxy && (
@@ -490,7 +517,7 @@ export function App() {
         </div>
       </header>
 
-      <main ref={main} className="app-main" hidden={unavailable} inert={recovering}>
+      <main ref={main} className="app-main" hidden={unavailable} inert={recovering || startupVisible}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
           <span ref={flightMarker} className="scale-flight-marker" hidden />
@@ -608,6 +635,9 @@ export function App() {
           detail={gpuIssue.detail} recovering={recovering} onRetry={() => {
             setPresentedScene(null);
             setRenderer(undefined);
+            setStartup({ label: '렌더링 엔진 초기화' });
+            setBootComplete(false);
+            setStartupDismissed(false);
             setGpuIssue(undefined);
             setRendererAttempt(attempt => attempt + 1);
           }} />

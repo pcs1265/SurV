@@ -1,0 +1,282 @@
+name: Rendering regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rendering-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    name: Unit tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run unit tests with coverage gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run test:coverage 2>&1 | tee test-results/unit-coverage.log
+      - name: Unit summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f test-results/unit-coverage.log ]; then
+            {
+              echo '### Unit tests and targeted coverage'
+              echo 'Coverage gate: 85% lines, 85% functions, 75% branches across the selected core modules.'
+              echo -e '\x60\x60\x60text'
+              tail -n 35 test-results/unit-coverage.log
+              echo -e '\x60\x60\x60'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-coverage
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  numerical:
+    name: Numerical rendering regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run independent numerical tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run test:render 2>&1 | tee test-results/render-regression.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: numerical-regression
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  build:
+    name: Type check and production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: production-build
+          path: dist/
+          retention-days: 1
+  browser:
+    name: Browser / ${{ matrix.name }}
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: webgl
+            page: webgl-smoke
+            budget: 60000
+            timeout: 180
+            gpu: true
+          - name: galaxy-map
+            page: galaxy-map-smoke
+            budget: 10000
+            timeout: 60
+            gpu: false
+          - name: graphics-settings
+            page: graphics-settings-smoke
+            budget: 10000
+            timeout: 60
+            gpu: false
+          - name: planet-proxy
+            page: planet-proxy-smoke
+            budget: 20000
+            timeout: 90
+            gpu: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Execute browser regression
+        shell: bash
+        env:
+          PAGE: ${{ matrix.page }}
+          BUDGET: ${{ matrix.budget }}
+          TIMEOUT: ${{ matrix.timeout }}
+          GPU: ${{ matrix.gpu }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run dev -- --port 4173 --strictPort > test-results/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          url="http://127.0.0.1:4173/scripts/$PAGE.html"
+          for attempt in {1..30}; do
+            if curl -fsS "$url" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS "$url" > /dev/null
+          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          "$chrome" --version | tee test-results/chrome-version.log
+          flags=(--headless --no-sandbox --disable-dev-shm-usage)
+          if [ "$GPU" = true ]; then
+            flags+=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
+          fi
+          timeout "${TIMEOUT}s" "$chrome" "${flags[@]}" \
+            --virtual-time-budget="$BUDGET" --dump-dom "$url" \
+            > test-results/result.html 2> test-results/chrome.log
+          cat test-results/result.html
+          grep -F '<pre id="result">PASS:' test-results/result.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-${{ matrix.name }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+  application:
+    name: Production E2E / ${{ matrix.mode }}
+    if: github.event_name != 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [gpu, no-webgl]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-build
+          path: dist/
+      - name: Run production browser scenarios
+        shell: bash
+        env:
+          SURV_TEST_MODE: ${{ matrix.mode }}
+          SURV_TEST_RESULTS: test-results/application
+        run: |
+          set -euo pipefail
+          mkdir -p "$SURV_TEST_RESULTS"
+          export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          "$CHROME_BIN" --version > "$SURV_TEST_RESULTS/chrome-version.log"
+          npm run preview -- --port 4173 --strictPort > "$SURV_TEST_RESULTS/preview.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/ > /dev/null
+          npm run test:e2e 2>&1 | tee "$SURV_TEST_RESULTS/test.log"
+      - name: Compare PR base and candidate (diagnostic)
+        id: paired-comparison
+        continue-on-error: true
+        if: github.event_name == 'pull_request' && matrix.mode == 'gpu'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          mkdir -p test-results/baseline test-results/comparison
+          node tests/browser/build-size.mjs dist > test-results/application/build-size.json
+          baseline="$RUNNER_TEMP/surv-baseline"
+          git worktree add --detach "$baseline" "$BASE_SHA"
+          server=
+          cleanup() {
+            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+            git worktree remove --force "$baseline" || true
+          }
+          trap cleanup EXIT
+          git rev-parse HEAD > test-results/application/revision.txt
+          git -C "$baseline" rev-parse HEAD > test-results/baseline/revision.txt
+          (cd "$baseline" && npm ci && npm run build)
+          node tests/browser/build-size.mjs "$baseline/dist" > test-results/baseline/build-size.json
+          (cd "$baseline" && exec node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4174 --strictPort) > test-results/baseline/preview.log 2>&1 &
+          server=$!
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4174/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4174/ > /dev/null
+          SURV_TEST_MODE=gpu SURV_TEST_URL=http://127.0.0.1:4174/ SURV_TEST_RESULTS=test-results/baseline npm run test:e2e 2>&1 | tee test-results/baseline/test.log
+          node tests/browser/compare-runs.mjs test-results/baseline test-results/application test-results/comparison | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report comparison availability
+        if: always() && steps.paired-comparison.outcome == 'failure'
+        run: echo 'Paired comparison unavailable or incomplete; inspect the baseline and comparison logs. Candidate correctness checks remain independent.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Report scene diagnostics
+        if: always()
+        shell: bash
+        run: |
+          if [ -f test-results/application/report.json ]; then
+            node tests/browser/summarize.mjs test-results/application/report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: application-${{ matrix.mode }}
+          path: |
+            test-results/application/
+            test-results/baseline/
+            test-results/comparison/
+          if-no-files-found: ignore
+          retention-days: 14
+  # Preserve the old aggregate check name for existing branch protection.
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: always()
+    needs: [unit, numerical, build, browser, application]
+    steps:
+      - name: Require every test job to succeed
+        env:
+          UNIT: ${{ needs.unit.result }}
+          NUMERICAL: ${{ needs.numerical.result }}
+          BUILD: ${{ needs.build.result }}
+          BROWSER: ${{ needs.browser.result }}
+          APPLICATION: ${{ needs.application.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER; Application: $APPLICATION"
+          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success || exit 1
+          if [ "$EVENT" = push ]; then
+            test "$BROWSER" = skipped && test "$APPLICATION" = skipped
+          else
+            test "$BROWSER" = success && test "$APPLICATION" = success
+          fi

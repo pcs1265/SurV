@@ -68,7 +68,7 @@ const rocky: Planet = {
   appearance: { terrain: 'rock', seed: 0 },
   atmosphere: {
     ...planets[1].atmosphere, pressureBar: .016,
-    optics: { height: .024, molecularScaleHeight: .007,
+    optics: {
       aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 },
     },
   },

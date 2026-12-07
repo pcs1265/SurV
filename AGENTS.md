@@ -20,13 +20,23 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 
 - `npm ci` installs the locked dependencies.
 - `npm run dev` starts the Vite development server on `http://127.0.0.1:5173/`.
-- `npm run check` runs the TypeScript compiler without emitting files.
+- `npm run check` validates theme consistency and runs the TypeScript compiler without emitting files.
+- `npm run check:theme` checks the interface palette and app metadata.
 - `npm run build` checks types and builds the static site into `dist/`.
 - `npm run preview` serves the build on `http://127.0.0.1:4173/`.
+- `npm test` runs the native Node unit tests and all numerical rendering regressions.
+- `npm run test:unit` runs `tests/unit/*.test.mjs` against the production TypeScript modules.
+- `npm run test:coverage` additionally enforces targeted line/function/branch coverage.
+- `npm run test:render` runs the existing high-volume numerical regression scripts as independent named tests.
+- `npm run test:e2e` exercises the production app with a real Chromium instance and saves scene diagnostics. Set `CHROME_BIN` and serve the build first; see `tests/README.md`.
 
 ## Deployment
 
 After verifying each completed site change, deploy it to the existing Sites project declared in `.openai/hosting.json` and confirm that the deployment succeeds. Follow any explicit request for local-only work.
+
+GitHub `pcs1265/SurV` and the Sites project have separate `main` branches. For a GitHub-based deployment, pull GitHub `main`, then use the Sites skill to obtain a temporary credential for the project's source repository. Pass credentials through stdin. Fetch the Sites branch and preserve its history when syncing the GitHub tree. If the branches have diverged, make a merge commit for Sites with both branch tips as parents and verify that its tree matches GitHub `main`.
+
+Build and package that source, push it to the Sites source branch, and verify the remote HEAD. Save a Sites version using that verified commit SHA and its matching archive, then deploy the saved version and wait for success. A GitHub push alone does not update the Sites source branch.
 
 ## Coding Style and Naming
 
@@ -36,9 +46,22 @@ The renderer takes a scene and an independent camera. The observation screen use
 
 The HDR capture stores linear radiance in RGB and visible stellar coverage in alpha. Opaque non-emissive surfaces write zero coverage, atmospheric extinction attenuates it, and distant background stars leave it unchanged. Atmosphere blending adds scattered light to RGB separately from extinction. Bloom combines the visible stellar coverage and bright radiance before the display tone curve. When changing render layers, verify the composited frame with the star visible, occulted, and outside the frame.
 
+## Interface Color System
+
+- SurV uses amber `#e9b86a` as the primary brand and action color, slate `#8b9caf` as secondary UI, deep navy `#090d16` as background, and `#141b25` for panels. The CSS tokens in `style.css` are the interface palette; use semantic variables rather than hardcoded interaction colors.
+- Primary is for focus, selection, navigation targets and principal actions. Secondary is for non-selected annotations and supporting information. Reserve the gameplay tokens for energy (teal), life support/normal (lime), science (ice blue), warning (yellow), danger (red) and anomalies (violet); pair status colors with labels or icons, not color alone.
+- WebGL map annotations use `src/ui-colors.ts` and are checked against the CSS palette. Never recolor stellar spectra, planetary surfaces, atmospheric optics, accretion disks or radiance using UI tokens.
+- Keep PWA metadata and the 192/512 px app icons aligned with the palette. Run `npm run check:theme` to validate token parity, icon dimensions and palette, and baseline text contrast.
+
+## Rendering Optimization Principles
+
+Optimize the shared rendering model, not only selected planets, static camera poses, or convenient atmospheric regions. Replace an inefficient algorithm with one consistent method across its physical domain; do not retain the legacy integrator as a normal alternate path for clouds, auroras, gas giants, terminators, or device tiers. Use physical parameters, zero-contribution culling, and sampling requirements to represent different media within the same method, rather than switching between old and new algorithms. Choose WebGL2-core data representations where practical so extensions do not split the rendering algorithm. Preserve the modeled optical effects and validate numerical accuracy, visual output, and actual GPU cost; do not equate reduced source code or theoretical operation counts with measured performance.
+
 ## Testing
 
-There is currently no automated test runner. For a manual smoke check, use the galaxy map and search to open Orion and a generated system, check the correct star and planets appear, and confirm that a generated system’s direct links work after refresh. Choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. Rotate both maps with a single-pointer drag, pan with two fingers or Shift, and confirm pointer-centered zoom. Check that the 3D orbits and planet markers move together, that reset restores the initial map view, and that choosing a marker opens its planet. On a narrow viewport, confirm all four cards fit the catalog grid. Open a planet detail page and use browser Back to confirm the observation camera is preserved. WebGL 2 is required. With WebGL disabled, confirm that galaxy, system, and detail routes all show the same error screen. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
+Use the Node test runner for deterministic unit tests, including boundary conditions, invalid input, cache invalidation and resource lifetimes. Import production modules rather than copying implementation code. The targeted coverage gate (85% lines and functions, 75% branches across the modules explicitly included by `test:coverage`) is a starting floor, not full-project coverage. Expand the include list as new subsystems gain tests. Keep existing numerical regressions and browser WebGL smoke tests; do not weaken physical, numerical, or functional correctness thresholds merely to pass a change. Do not run dedicated performance benchmarks in CI. Cross-revision pixel similarity and incidental E2E telemetry are reporting metrics, not merge gates. Run performance experiments separately from CI when needed. Intentional visual changes and algorithm changes do not require baseline updates or exception flags. Keep screenshots, differences, and diagnostics for review, and report incompatible baselines explicitly. The CI jobs run independently and retain logs and browser DOM reports even on failure. SwiftShader checks execution and correctness, not physical GPU speed. See `tests/README.md` for the test layout and how to extend it.
+
+For a manual smoke check, use the galaxy map and search to open Orion and a generated system, check the correct star and planets appear, and confirm that a generated system’s direct links work after refresh. Choose each planet and check that its globe, name, and information update together. Orbit the planet and check that its apparent illumination and atmosphere change with the viewpoint. Test arrow keys, wheel, two-finger zoom, and reset. Confirm the camera holds its position after the controls are released. Rotate both maps with a single-pointer drag, pan with two fingers or Shift, and confirm pointer-centered zoom. Check that the 3D orbits and planet markers move together, that reset restores the initial map view, and that choosing a marker opens its planet. On a narrow viewport, confirm all four cards fit the catalog grid. Open a planet detail page and use browser Back to confirm the observation camera is preserved. WebGL 2 is required. With WebGL disabled, confirm that galaxy, system, and detail routes all show the same error screen. For renderer changes, check off-center and overlapping planets in both camera projections. Check the production build before deployment.
 
 ## Commits and Pull Requests
 

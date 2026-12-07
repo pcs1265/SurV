@@ -1,18 +1,62 @@
-// Relative heights within each planet's auroral layer. Selene uses emission
-// heights from Whiter et al. (2023) and the vertical ordering in ISS imagery.
-// https://doi.org/10.5194/angeo-41-1-2023 · https://svs.gsfc.nasa.gov/31281/
+// Visible-light emission bands, normalized to the configured auroral shell.
+// Earth: O I 557.7/630.0 nm and lower N2/N2+ bands. Giant planets:
+// visible atomic hydrogen, not a false-color UV or H3+ infrared image.
+// https://science.nasa.gov/sun/auroras/
+// https://www.spaceweather.gov/content/aurora-tutorial
+// https://science.nasa.gov/photojournal/time-series-of-jupiters-aurora/
+// https://doi.org/10.1029/2010JA016148
+// The morphology and relative intensities are illustrative, not calibrated
+// plasma precipitation or photometry for these fictional worlds.
 export const auroraBands = {
-  oxygenGreen: [.075, .045, .19],
-  oxygenRed: [.57, .23, .26],
-  nitrogen: [.055, .034, .075],
-  hydrogen: [.37, .24, .38],
+  oxygenGreen: [.13, .072, .30],
+  oxygenRed: [.59, .30, .30],
+  nitrogen: [.065, .043, .085],
+  hydrogen: [.36, .22, .40],
 } as const;
 
-export const nitrogenColor = [.45, .06, 1] as const;
-export const auroraBandScales = { oxygenGreen: 12, oxygenRed: 2.4, nitrogen: 2.28, hydrogen: 5 } as const;
+export const nitrogenColor = [.38, .045, .85] as const;
+export const auroraBandScales = { oxygenGreen: 9.0, oxygenRed: 1.05, nitrogen: 1.1, hydrogen: 4.5 } as const;
 export const auroraLatitudeRange = 7;
-export const auroraBandOffsets = [0, 2.7, -3.4] as const;
-export const auroraBandStrengths = [1, .51, .29] as const;
+
+export interface AuroraMorphology {
+  offsets: readonly [number, number, number];
+  strengths: readonly [number, number, number];
+  width: number;
+  widthActivity: number;
+  diffuseWidth: number;
+  diffuseStrength: number;
+  capOffset: number;
+  capWidth: number;
+  capStrength: number;
+  meander: number;
+  folds: number;
+  baseline: number;
+  threshold: number;
+  persistence: number;
+  nightFloor: number;
+  cutoff: number;
+}
+
+export const auroraMorphologies = {
+  terrestrial: {
+    offsets: [0, 2.5, -3.8], strengths: [1, .48, .34],
+    width: .20, widthActivity: .22, diffuseWidth: 1.45, diffuseStrength: .28,
+    capOffset: 5.5, capWidth: 4.6, capStrength: .035,
+    meander: 4.3, folds: 2.1, baseline: .012, threshold: .20, persistence: .075,
+    nightFloor: .12, cutoff: 19,
+  },
+  giant: {
+    offsets: [0, 3.3, -5.2], strengths: [1, .42, .32],
+    width: .58, widthActivity: .45, diffuseWidth: 2.5, diffuseStrength: .36,
+    capOffset: 7.0, capWidth: 7.5, capStrength: .15,
+    meander: 3.8, folds: .85, baseline: .14, threshold: .10, persistence: .045,
+    nightFloor: 1, cutoff: 26,
+  },
+} as const satisfies Record<string, AuroraMorphology>;
+
+export function auroraMorphology(hydrogen: boolean): AuroraMorphology {
+  return hydrogen ? auroraMorphologies.giant : auroraMorphologies.terrestrial;
+}
 
 export function auroraBand(height: number, [peak, below, above]: readonly [number, number, number]) {
   const position = (height - peak) / (height < peak ? below : above);
