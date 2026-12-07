@@ -14,7 +14,7 @@ export function GraphicsPanel({ settings, onChange }: {
       </div>
       <p className="graphics-quality-hint graphics-intro">현재 관측 장면과 모든 천체에 적용됩니다.</p>
       <label className="graphics-option">
-        <span>해상도<small>{settings.atmosphere === 'auto' ? '자동 품질에서 최대 해상도' : '네이티브 너비와 높이 기준'}</small></span>
+        <span>해상도<small>네이티브 너비와 높이 기준</small></span>
         <select value={settings.renderScale}
           onChange={event => onChange({ ...settings, renderScale: Number(event.currentTarget.value) as GraphicsSettings['renderScale'] })}>
           {renderScales.map(scale => <option key={scale} value={scale}>

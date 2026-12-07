@@ -154,7 +154,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const galaxySettleDelay = 160;
   let galaxyMotionAt = -Infinity;
   let galaxySettleTimer: ReturnType<typeof setTimeout> | undefined;
-  let local: { camera: SpaceCamera; hours: number } | undefined;
+  let local: { camera: SpaceCamera; hours: number; observingPlanet: boolean } | undefined;
   let progress: number | undefined;
   let previousTime: number | undefined;
   let flying = false;
@@ -455,11 +455,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
     const cameraMoving = exposureCameraMoving(overview, sample?.view ?? local?.camera);
-    const adaptiveResolution = !enteringGalaxy && !flying && startupFrameComplete && settings.atmosphere === 'auto';
+    const adaptiveResolution = !enteringGalaxy && !flying && startupFrameComplete
+      && settings.atmosphere === 'auto' && !local?.observingPlanet;
     const timing = quality.begin(time, frameRequestedAt, slowPlayback, profile, adaptiveResolution);
     const selectedDetail = settings.atmosphere === 'auto'
       ? Math.min(timing.detail, Math.max(.55, timing.renderScale)) : atmosphereDetails[settings.atmosphere];
     const detail = flying ? Math.min(selectedDetail, .48) : selectedDetail;
+    const atmosphereDetail = settings.atmosphere === 'auto'
+      ? atmosphereDetails.high : atmosphereDetails[settings.atmosphere];
     const { info } = renderer;
     if (profile) {
       info.autoReset = false;
@@ -474,7 +477,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       hdr.configure(settings, time, cameraMoving);
       const movingGalaxy = progress === 0 && (flying || performance.now() - galaxyMotionAt < galaxySettleDelay);
       const volumeBudget = galaxyPixelBudget(movingGalaxy, timing.detail);
-      reusedCapture = drawScene(detail, overview, sample, volumeBudget, timing.renderScale);
+      reusedCapture = drawScene(detail, atmosphereDetail, overview, sample, volumeBudget, timing.renderScale);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       if (profile) timing.beginPost();
@@ -511,7 +514,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           nativeHeight: Math.max(1, Math.floor(height * nativeDensity)),
           renderScale: settings.renderScale,
           appliedScale: Math.round(density / nativeDensity * 100),
-          atmosphereDetail: progress === 0 ? undefined : sceneSystem?.blackHole ? detail : Math.max(.55, detail),
+          atmosphereDetail: progress === 0 ? undefined : sceneSystem?.blackHole ? detail : atmosphereDetail,
           bloomTargetBytes: hdr.bloomTargetBytes,
           galaxyVolumeTargetBytes: progress === 0 ? galaxyLayer.volumeTargetBytes : undefined,
           galaxyVolumeSize: progress === 0 ? galaxyLayer.volumeSize : undefined,
@@ -583,7 +586,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(detail: number, overview: GalaxyFrame | undefined,
+  function drawScene(detail: number, atmosphereDetail: number, overview: GalaxyFrame | undefined,
     flight: ReturnType<typeof sampleScaleFlight> | undefined, volumeBudget: number,
     renderScale: number): boolean {
     if (progress === 0 && overview) {
@@ -642,8 +645,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         systemLayer.draw(sample.view, hours, system.position, emission => {
           begin(emission, multisample);
           if (!system.blackHole) drawSky();
-        }, detail, settings.cloudDetail, !multisample || constrained,
-        settings.atmosphere === 'auto' ? atmosphereDetails.low : atmosphereDetails[settings.atmosphere]);
+        }, detail, settings.cloudDetail, !multisample || constrained, atmosphereDetail);
       } else {
         begin(undefined, false);
         drawSky();
@@ -813,16 +815,16 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     cancelSystemUpdate(update: FrameRequestCallback) {
       if (updateSystem?.draw === update) updateSystem = undefined;
     },
-    setCamera(camera: SpaceCamera, hours: number) {
+    setCamera(camera: SpaceCamera, hours: number, observingPlanet: boolean) {
       resizeViewport();
-      if (local && local.hours === hours && sameSpaceCamera(local.camera, camera)) {
+      if (local && local.hours === hours && local.observingPlanet === observingPlanet && sameSpaceCamera(local.camera, camera)) {
         systemLayer.prepareCamera(local.camera);
         return;
       }
       const snapshot = snapshotSpaceCamera(camera);
       systemLayer.prepareCamera(snapshot);
       localSceneRevision++;
-      local = { camera: snapshot, hours };
+      local = { camera: snapshot, hours, observingPlanet };
     },
     dispose() {
       disposed = true;
