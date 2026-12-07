@@ -282,7 +282,6 @@ export function App() {
   const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
   const [observation, setObservation] = useState(() => requestedView(requestedRoute));
   const canvas = useRef<HTMLCanvasElement>(null);
-  const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [startup, setStartup] = useState<StartupProgress>({ label: '렌더링 엔진 초기화' });
   const [bootComplete, setBootComplete] = useState(false);
@@ -349,15 +348,7 @@ export function App() {
         renderer = createSpaceRenderer(target, {
           onStartup: setStartup,
           onFlight: setTravelling,
-          onFlightMarker: marker => {
-            const element = flightMarker.current;
-            if (!element) return;
-            element.hidden = !marker;
-            if (!marker) return;
-            element.style.transform = `translate(${marker.x}px, ${marker.y}px) translate(-50%, -50%)`;
-            element.style.opacity = String(marker.opacity);
-            element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
-          },
+          onGalaxyFlight: frame => galaxyControls.current?.showFlightFrame(frame),
           onFrame: setPresentedScene,
           onContextLost: ({ status, destination, buffer, textures, geometries, compatibilityMode }) => {
             setPresentedScene(null);
@@ -520,7 +511,6 @@ export function App() {
       <main ref={main} className="app-main" hidden={unavailable} inert={recovering || startupVisible}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
-          <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
         <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
           subtitle={inGalaxy ? `${systems.length}개 관측 대상` : system.name}
@@ -530,6 +520,9 @@ export function App() {
             const selected = systems.find(entry => entry.id === id);
             if (selected) galaxyControls.current?.selectSystem(selected);
           }}
+          map={<GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
+            selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
+            renderer={renderer} travelling={travelling} />}
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
           onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
@@ -567,9 +560,6 @@ export function App() {
             </div>
           )}>
           <div className="flight-status" role="status">{viewportStatus}</div>
-          <GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
-            selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
-            renderer={renderer} travelling={travelling} />
           {observation && (
             <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
               data-pending={waitingForObservation} inert={waitingForObservation || travelling}>

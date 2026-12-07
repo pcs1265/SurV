@@ -62,15 +62,6 @@ body { margin: 0; }
 .space-background { position: absolute; inset: 0; overflow: hidden; pointer-events: none; background: var(--color-background); }
 #space-canvas { display: block; width: 100%; height: 100%; }
 #space-canvas[data-ready="false"] { visibility: hidden; }
-.scale-flight-marker {
-  position: absolute; inset: 0 auto auto 0; width: 26px; height: 26px;
-  color: var(--accent);
-}
-.scale-flight-marker::before, .scale-flight-marker::after {
-  content: ''; position: absolute; border-radius: 50%;
-}
-.scale-flight-marker::before { inset: 11px; background: currentColor; box-shadow: 0 0 5px currentColor; }
-.scale-flight-marker::after { inset: 0; border: 1px solid currentColor; opacity: var(--ring-opacity); }
 
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -392,6 +383,7 @@ h1, h2, h3, p { margin: 0; }
 .search-icon::after {
   content: ''; position: absolute; width: 6px; border-top: 1.5px solid; right: 0; bottom: 2px; rotate: 45deg;
 }
+.galaxy-screen { z-index: 1; }
 .galaxy-field {
   position: absolute; inset: 0; overflow: hidden;
   cursor: grab; touch-action: none; outline-offset: -3px;
@@ -401,6 +393,7 @@ h1, h2, h3, p { margin: 0; }
 .galaxy-marker {
   position: absolute; inset: 0 auto auto 0; width: 26px; height: 26px; padding: 0;
   border: 0; border-radius: 50%; background: transparent; pointer-events: auto; color: var(--star-color);
+  opacity: var(--galaxy-marker-opacity, 1);
 }
 .galaxy-marker::before {
   content: ''; position: absolute; inset: 12px; border-radius: 50%;
@@ -425,6 +418,10 @@ h1, h2, h3, p { margin: 0; }
   .galaxy-marker:hover::after { opacity: 1; }
   .galaxy-marker:hover::before { opacity: 1; }
 }
+.galaxy-marker[data-flight-destination] { color: var(--accent); opacity: 1; }
+.galaxy-marker[data-flight-destination]::before { opacity: var(--flight-dot-opacity); }
+.galaxy-marker[data-flight-destination]::after { opacity: var(--flight-ring-opacity); }
+.galaxy-marker[data-flight-destination] span { opacity: var(--galaxy-marker-opacity); }
 .galaxy-marker span {
   position: absolute; inset: 50% auto auto 23px; transform: translateY(-50%);
   padding: 2px 6px; border: 1px solid var(--hud-line); border-radius: 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;

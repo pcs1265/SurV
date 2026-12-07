@@ -38,7 +38,7 @@ const menus = [
 type ExplorerMenu = typeof menus[number]['id'];
 
 export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, onSelect,
-  camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, children }: {
+  camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, map, children }: {
   active: boolean;
   pending: boolean;
   busy: boolean;
@@ -58,6 +58,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   extra?: ReactNode;
   settingsPanel: ReactNode;
   overlay?: ReactNode;
+  map: ReactNode;
   children: ReactNode;
 }) {
   const [menu, setMenu] = useState<ExplorerMenu | 'graphics' | null>('target');
@@ -155,6 +156,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         if (menu === 'graphics') setMenu('settings');
         else closeMenu(menu);
       }}>
+      {map}
       <div className="scene-heading">
         <h1 key={title} id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p key={subtitle}>{subtitle}</p>

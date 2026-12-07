@@ -93,10 +93,17 @@ interface FlightMarker {
   ringOpacity: number;
 }
 
+export interface GalaxyFlightFrame {
+  sky: GalaxyFrame;
+  system: StarSystem;
+  progress: number;
+  marker?: FlightMarker;
+}
+
 export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onStartup: (progress: StartupProgress) => void;
   onFlight: (flying: boolean) => void;
-  onFlightMarker: (marker?: FlightMarker) => void;
+  onGalaxyFlight: (frame: GalaxyFlightFrame) => void;
   onFrame: (scene: NonNullable<SpaceDestination>) => void;
   onContextLost: (diagnostics: ContextLossDiagnostics) => void;
   onContextRestored: () => void;
@@ -210,7 +217,6 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function setFlying(next: boolean) {
     if (flying === next) return;
     flying = next;
-    if (!next) events.onFlightMarker();
     events.onFlight(next);
   }
 
@@ -600,18 +606,20 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       const { camera, hours } = local;
       const system = sceneSystem;
       const sample = flight ?? { view: camera, drawSystem: true };
-      if (flying) {
-        const marker = sample.marker;
-        if (marker && sample.focal) {
-          const arrival = smoothStep(Math.max(0, ((progress ?? 1) - .75) / .25));
-          const apparentRadius = stellarRadius * sample.focal / marker.depth;
+      const sky = systemGalaxyFrame(sample.view, system.position, width, height, flying);
+      if (flying && progress !== undefined) {
+        const { marker, focal } = sample;
+        let destinationMarker: FlightMarker | undefined;
+        if (marker && focal) {
+          const arrival = smoothStep(Math.max(0, (progress - .75) / .25));
+          const apparentRadius = stellarRadius * focal / marker.depth;
           const diskBlend = smoothStep(clamp((apparentRadius - 1.25) / 2, 0, 1));
-          const opacity = 1 - (system.blackHole ? arrival : diskBlend);
-          events.onFlightMarker({ x: marker.x, y: marker.y, opacity, ringOpacity: .65 * (1 - arrival) });
-        } else events.onFlightMarker();
+          const opacity = (1 - arrival) * (system.blackHole ? 1 : 1 - diskBlend);
+          destinationMarker = { x: marker.x, y: marker.y, opacity, ringOpacity: .65 * (1 - arrival) };
+        }
+        events.onGalaxyFlight({ sky, system, progress, marker: destinationMarker });
       }
       const drawSky = () => {
-        const sky = systemGalaxyFrame(sample.view, system.position, width, height, flying);
         galaxyLayer.draw(sky, density, false,
           galaxyVolumeBudgets[quality.galaxyVolume].local,
           !startupFrameComplete && !flying, !flying);
