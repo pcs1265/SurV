@@ -439,9 +439,9 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
+      elapsedHours: number, quality: number, screenRadius: number, displayRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
-      cameraToWorld: Matrix3, viewport: Vector2, steadyView: boolean,
+      cameraToWorld: Matrix3, viewport: Vector2,
     ) {
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -454,7 +454,7 @@ function createPlanetMesh(
         optics.planetInverseProjection.value.copy(camera.projectionMatrixInverse);
         optics.planetViewportSize.value.copy(viewport);
       }
-      optics.sampleQuality.value = Math.max(.55, quality);
+      optics.sampleQuality.value = Math.min(1, Math.max(.55, quality));
       optics.cloudDetail.value = cloudDetail;
       const terrain = optics.surfaceTerrain.value;
       // Small preview textures and constrained devices retain direct tracing.
@@ -495,14 +495,14 @@ function createPlanetMesh(
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
       if (optics.scatteringShellCount.value > 0) {
-        // Cloud detail follows the apparent CSS size even when the HDR
-        // render buffer is scaled down. Refine once movement has settled.
-        const displayRadius = screenRadius / Math.max(1e-6, renderer.getPixelRatio());
-        const radialDensity = steadyView ? 2.2 : .64;
-        const maximum = steadyView ? 768 : 256;
+        // Clouds and auroras share one display-space ray density. The
+        // selected quality and apparent size determine both grids.
+        const fidelity = (optics.sampleQuality.value - .55) / .45;
+        const radialDensity = .76 + 1.44 * fidelity;
+        const maximum = 8 * Math.round((288 + 480 * fidelity) / 8);
         const angular = Math.max(8, Math.min(maximum, 8 * Math.ceil(displayRadius * radialDensity / 8)));
         const disk = Math.max(4, angular / 4);
-        const limb = Math.max(4, Math.min(steadyView ? 36 : 16, angular / 8));
+        const limb = Math.max(4, Math.min(Math.round(24 + 12 * fidelity), angular / 8));
         atlas ??= new WebGLRenderTarget(1, 1, {
           count: 2, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
@@ -939,7 +939,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true, allowPlanetProxy = false, steadyView = true,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality,
     ) {
       const camera = prepareCamera(view);
       cameraToWorld.setFromMatrix4(camera.matrixWorld);
@@ -978,7 +978,8 @@ export function createSystemLayer(
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
-        const focalPixels = camera.projectionMatrix.elements[5] * height * renderer.getPixelRatio() / 2;
+        const focalLength = camera.projectionMatrix.elements[5] * height / 2;
+        const pixelRatio = renderer.getPixelRatio();
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
@@ -987,7 +988,8 @@ export function createSystemLayer(
           body.setDeckBatched(false);
           if (visible) {
             const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
-            const screenRadius = focalPixels * radius / (perspective ? Math.max(depth, radius) : 1);
+            const displayRadius = focalLength * radius / (perspective ? Math.max(depth, radius) : 1);
+            const screenRadius = displayRadius * pixelRatio;
             // Shared mesh tiers for every planet and atmosphere. The new
             // tiers keep nominal sphere silhouette sagitta below .35px
             // at their upper radius; the original close-up mesh remains.
@@ -997,7 +999,8 @@ export function createSystemLayer(
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport, steadyView);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
+              screenRadius, displayRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }

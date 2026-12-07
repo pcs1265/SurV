@@ -42,7 +42,7 @@ export function GraphicsPanel({ settings, onChange }: {
         <summary>그래픽 품질 상세 설정</summary>
         <p className="graphics-quality-hint">세부 품질을 변경하면 프리셋이 사용자 지정으로 표시됩니다.</p>
       <label className="graphics-option">
-        <span>렌더링 품질<small>대기·블랙홀 광선 샘플</small></span>
+        <span>렌더링 품질<small>대기 디테일·블랙홀 광선 샘플</small></span>
         <select value={settings.atmosphere}
           onChange={event => onChange({ ...settings, atmosphere: event.currentTarget.value as GraphicsSettings['atmosphere'] })}>
           <option value="auto">자동</option>
