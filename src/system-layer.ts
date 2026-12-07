@@ -441,7 +441,7 @@ function createPlanetMesh(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
       elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
-      cameraToWorld: Matrix3, viewport: Vector2,
+      cameraToWorld: Matrix3, viewport: Vector2, steadyView: boolean,
     ) {
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -495,11 +495,14 @@ function createPlanetMesh(
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
       if (optics.scatteringShellCount.value > 0) {
-        // Quantized angular sample counts keep the render targets stable
-        // during zoom and retain a separate grid for the thin limb.
-        const angular = Math.max(8, Math.min(192, 8 * Math.ceil(screenRadius * .5 / 8)));
+        // Cloud detail follows the apparent CSS size even when the HDR
+        // render buffer is scaled down. Refine once movement has settled.
+        const displayRadius = screenRadius / Math.max(1e-6, renderer.getPixelRatio());
+        const radialDensity = steadyView ? 2.2 : .64;
+        const maximum = steadyView ? 768 : 256;
+        const angular = Math.max(8, Math.min(maximum, 8 * Math.ceil(displayRadius * radialDensity / 8)));
         const disk = Math.max(4, angular / 4);
-        const limb = Math.max(4, Math.min(16, angular / 8));
+        const limb = Math.max(4, Math.min(steadyView ? 36 : 16, angular / 8));
         atlas ??= new WebGLRenderTarget(1, 1, {
           count: 2, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
@@ -936,7 +939,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
-      quality = 1, cloudDetail = true, allowPlanetProxy = false,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false, steadyView = true,
     ) {
       const camera = prepareCamera(view);
       cameraToWorld.setFromMatrix4(camera.matrixWorld);
@@ -994,7 +997,7 @@ export function createSystemLayer(
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
+            body.prepareView(camera, frameLights, perspective, elapsedHours, quality, screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport, steadyView);
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
