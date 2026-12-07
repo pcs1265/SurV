@@ -428,8 +428,7 @@ export function mountViewport(
       center[1] + screenOffset.y * layout.stageHeight / layout.height,
     ] as const;
     renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
-    const observingPlanet = currentView.view.kind === 'planet' || nextView?.view.kind === 'planet';
-    renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center: screenCenter, ...pose }, elapsedHours, observingPlanet);
+    renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center: screenCenter, ...pose }, elapsedHours);
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));

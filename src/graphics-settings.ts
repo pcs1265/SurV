@@ -1,63 +1,69 @@
-export const renderScales = [100, 90, 80, 75, 67, 60, 50] as const;
+export type GraphicsQuality = 'low' | 'medium' | 'high';
 
-export const atmosphereDetails = { low: .55, medium: .82, high: 1 } as const;
+export const renderScales = [50, 60, 67, 75, 80, 90, 100] as const;
 
-export interface GraphicsSettings {
+export interface GraphicsQualityOptions {
   renderScale: typeof renderScales[number];
-  atmosphere: 'auto' | keyof typeof atmosphereDetails;
-  galaxyVolume: 'auto' | 'full' | 'fast';
-  antialias: 'auto' | 'on' | 'off';
-  exposureMode: 'hdr' | 'auto' | 'manual';
-  exposureEV: number;
+  atmosphere: GraphicsQuality;
+  galaxyVolume: GraphicsQuality;
+  multisample: boolean;
   bloom: boolean;
   cloudDetail: boolean;
+}
+
+export const graphicsPresets = {
+  low: { renderScale: 50, atmosphere: 'low', galaxyVolume: 'low', multisample: false, bloom: false, cloudDetail: false },
+  medium: { renderScale: 75, atmosphere: 'medium', galaxyVolume: 'medium', multisample: false, bloom: true, cloudDetail: false },
+  high: { renderScale: 100, atmosphere: 'high', galaxyVolume: 'high', multisample: true, bloom: true, cloudDetail: true },
+} as const satisfies Record<GraphicsQuality, GraphicsQualityOptions>;
+
+export function graphicsQuality(options: GraphicsQualityOptions): GraphicsQuality | 'custom' {
+  const levels = Object.keys(graphicsPresets) as GraphicsQuality[];
+  const keys = Object.keys(graphicsPresets.medium) as (keyof GraphicsQualityOptions)[];
+  return levels.find(level => keys.every(key => options[key] === graphicsPresets[level][key])) ?? 'custom';
+}
+
+export interface GraphicsSettings {
+  quality: GraphicsQualityOptions;
+  exposureMode: 'hdr' | 'auto' | 'manual';
+  exposureEV: number;
   performanceOverlay: boolean;
 }
 
 export const defaultGraphicsSettings: GraphicsSettings = {
-  renderScale: 100, atmosphere: 'auto', galaxyVolume: 'auto', antialias: 'auto', exposureMode: 'auto', exposureEV: 0, bloom: true, cloudDetail: true, performanceOverlay: false,
+  quality: graphicsPresets.medium, exposureMode: 'auto', exposureEV: 0, performanceOverlay: false,
 };
 
-// Resolution, exposure and diagnostic overlays are independent of quality.
-// Derive the selected preset from actual values, so old stored preferences
-// and custom edits never get silently overwritten by a stale preset name.
-type QualityOptions = Pick<GraphicsSettings, 'atmosphere' | 'galaxyVolume' | 'antialias' | 'bloom' | 'cloudDetail'>;
-export const graphicsQualityPresets = {
-  low: { atmosphere: 'low', galaxyVolume: 'fast', antialias: 'off', bloom: false, cloudDetail: false },
-  medium: { atmosphere: 'medium', galaxyVolume: 'auto', antialias: 'auto', bloom: true, cloudDetail: false },
-  high: { atmosphere: 'high', galaxyVolume: 'full', antialias: 'on', bloom: true, cloudDetail: true },
-  auto: { atmosphere: 'auto', galaxyVolume: 'auto', antialias: 'auto', bloom: true, cloudDetail: true },
-} as const satisfies Record<string, QualityOptions>;
-
-export type GraphicsQualityPreset = keyof typeof graphicsQualityPresets;
-export function graphicsQuality(settings: GraphicsSettings): GraphicsQualityPreset | 'custom' {
-  for (const name of Object.keys(graphicsQualityPresets) as GraphicsQualityPreset[]) {
-    const preset = graphicsQualityPresets[name];
-    if ((Object.keys(preset) as (keyof QualityOptions)[]).every(key => settings[key] === preset[key])) return name;
-  }
-  return 'custom';
-}
-
-export function applyGraphicsQuality(settings: GraphicsSettings, preset: GraphicsQualityPreset): GraphicsSettings {
-  return { ...settings, ...graphicsQualityPresets[preset] };
-}
-
 const storageKey = 'space-graphics-settings';
+
+function isGraphicsQuality(value: unknown): value is GraphicsQuality {
+  return value === 'low' || value === 'medium' || value === 'high';
+}
+
+function readQuality(value: unknown): GraphicsQualityOptions {
+  if (isGraphicsQuality(value)) return graphicsPresets[value];
+  const fallback = graphicsPresets.medium;
+  if (!value || typeof value !== 'object') return fallback;
+  const { renderScale, atmosphere, galaxyVolume, multisample, bloom, cloudDetail } = value as Partial<GraphicsQualityOptions>;
+  return {
+    renderScale: renderScales.find(scale => scale === renderScale) ?? fallback.renderScale,
+    atmosphere: isGraphicsQuality(atmosphere) ? atmosphere : fallback.atmosphere,
+    galaxyVolume: isGraphicsQuality(galaxyVolume) ? galaxyVolume : fallback.galaxyVolume,
+    multisample: typeof multisample === 'boolean' ? multisample : fallback.multisample,
+    bloom: typeof bloom === 'boolean' ? bloom : fallback.bloom,
+    cloudDetail: typeof cloudDetail === 'boolean' ? cloudDetail : fallback.cloudDetail,
+  };
+}
 
 export function readGraphicsSettings(): GraphicsSettings {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
     if (saved && typeof saved === 'object') {
-      const { renderScale, atmosphere, galaxyVolume, antialias, exposureMode, exposureEV, bloom, cloudDetail, performanceOverlay } = saved;
+      const { quality, exposureMode, exposureEV, performanceOverlay } = saved;
       return {
-        renderScale: renderScales.find(scale => scale === renderScale) ?? defaultGraphicsSettings.renderScale,
-        atmosphere: atmosphere === 'low' || atmosphere === 'medium' || atmosphere === 'high' ? atmosphere : 'auto',
-        galaxyVolume: galaxyVolume === 'full' || galaxyVolume === 'fast' ? galaxyVolume : 'auto',
-        antialias: antialias === 'on' || antialias === 'off' ? antialias : 'auto',
+        quality: readQuality(quality),
         exposureMode: exposureMode === 'hdr' || exposureMode === 'manual' ? exposureMode : 'auto',
         exposureEV: typeof exposureEV === 'number' && Number.isFinite(exposureEV) ? Math.max(-24, Math.min(24, exposureEV)) : 0,
-        bloom: typeof bloom === 'boolean' ? bloom : defaultGraphicsSettings.bloom,
-        cloudDetail: typeof cloudDetail === 'boolean' ? cloudDetail : defaultGraphicsSettings.cloudDetail,
         performanceOverlay: performanceOverlay === true,
       };
     }

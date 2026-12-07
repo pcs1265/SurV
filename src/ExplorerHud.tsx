@@ -60,14 +60,17 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   overlay?: ReactNode;
   children: ReactNode;
 }) {
-  const [menu, setMenu] = useState<ExplorerMenu | null>('target');
+  const [menu, setMenu] = useState<ExplorerMenu | 'graphics' | null>('target');
   const [query, setQuery] = useState('');
   const [retainResults, setRetainResults] = useState(false);
   const buttons = useRef<Partial<Record<ExplorerMenu, HTMLButtonElement | null>>>({});
   const input = useRef<HTMLInputElement>(null);
   const resultList = useRef<HTMLUListElement>(null);
   const targetHeading = useRef<HTMLHeadingElement>(null);
-  const open = (id: ExplorerMenu) => active && menu === id;
+  const graphicsEntry = useRef<HTMLButtonElement>(null);
+  const graphicsBack = useRef<HTMLButtonElement>(null);
+  const open = (id: ExplorerMenu | 'graphics') => active && menu === id;
+  const graphicsOpen = open('graphics');
   const filtered = useMemo(() => searchTargets(entries, query), [entries, query]);
   const directoryOpen = open('directory');
 
@@ -92,6 +95,12 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       input.current?.focus({ preventScroll: true });
     }
   }, [active, busy, menu]);
+
+  useEffect(() => {
+    if (!active) return;
+    if (menu === 'settings') graphicsEntry.current?.focus({ preventScroll: true });
+    if (menu === 'graphics') graphicsBack.current?.focus({ preventScroll: true });
+  }, [active, menu]);
 
   useEffect(() => {
     setQuery('');
@@ -143,7 +152,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       onKeyDown={event => {
         if (event.key !== 'Escape' || !menu) return;
         event.preventDefault();
-        closeMenu(menu);
+        if (menu === 'graphics') setMenu('settings');
+        else closeMenu(menu);
       }}>
       <div className="scene-heading">
         <h1 key={title} id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
@@ -165,11 +175,12 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         <nav className="explorer-bar" aria-label="탐색 메뉴">
           {menus.map(({ id, label, icon }) => (
             <button key={id} type="button" ref={element => { buttons.current[id] = element; }}
-              disabled={id === 'directory' && busy} aria-controls={`explorer-${id}`} aria-expanded={open(id)}
+              disabled={id === 'directory' && busy} aria-controls={id === 'settings' && graphicsOpen ? 'explorer-graphics' : `explorer-${id}`}
+              aria-expanded={open(id) || (id === 'settings' && graphicsOpen)}
               title={id === 'directory' ? '관측 대상 검색 (/)' : label}
               onClick={() => {
                 if (id === 'directory' && menu !== id) setQuery('');
-                setMenu(menu === id ? null : id);
+                setMenu(menu === id || (id === 'settings' && graphicsOpen) ? null : id);
               }}>
               <span className={icon} aria-hidden="true" />{label}
             </button>
@@ -209,12 +220,13 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         {extra}
       </section>
       <section className="explorer-menu-panel explorer-settings hud-panel" id="explorer-settings"
-        aria-labelledby="graphics-settings-title" hidden={!open('settings')} inert={!open('settings')}>
+        aria-labelledby="explorer-menu-title" hidden={!open('settings')} inert={!open('settings')}>
         <div className="hud-section-heading">
-          <span className="hud-section-kicker">환경 설정</span>
-          <button className="hud-close" type="button" aria-label="환경 설정 닫기" onClick={() => closeMenu('settings')}>×</button>
+          <h2 id="explorer-menu-title">메뉴</h2>
+          <button className="hud-close" type="button" aria-label="메뉴 닫기" onClick={() => closeMenu('settings')}>×</button>
         </div>
-        {settingsPanel}
+        <button className="hud-submenu-entry" type="button" ref={graphicsEntry} aria-controls="explorer-graphics"
+          onClick={() => setMenu('graphics')}>그래픽 설정</button>
         <details className="build-details" aria-label="실행 버전 정보">
           <summary>실행 버전</summary>
           <span>{buildLabel}</span>
@@ -222,6 +234,17 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           <span>{buildInfo.mode === 'dev' ? '개발 서버 시작' : '빌드 생성'}: {buildTime}</span>
           <span>{buildInfo.dirty === null ? '작업 트리 상태 확인 불가' : buildInfo.dirty ? '* 커밋되지 않은 변경 포함' : '커밋된 소스'}</span>
         </details>
+      </section>
+      <section className="explorer-menu-panel explorer-settings hud-panel" id="explorer-graphics"
+        aria-labelledby="graphics-settings-title" hidden={!graphicsOpen} inert={!graphicsOpen}>
+        <div className="hud-section-heading">
+          <button className="hud-close hud-submenu-back" type="button" ref={graphicsBack}
+            aria-controls="explorer-settings" aria-label="메뉴로 돌아가기" title="메뉴로 돌아가기"
+            onClick={() => setMenu('settings')} />
+          <h2 id="graphics-settings-title">그래픽 설정</h2>
+          <button className="hud-close" type="button" aria-label="그래픽 설정 닫기" onClick={() => closeMenu('settings')}>×</button>
+        </div>
+        {settingsPanel}
       </section>
       <section className="explorer-menu-panel explorer-directory hud-panel" id="explorer-directory" aria-label="관측 대상 목록"
         hidden={!directoryOpen} inert={!directoryOpen || busy}>
