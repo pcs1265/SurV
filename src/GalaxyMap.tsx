@@ -8,7 +8,7 @@ import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, z
 import { createGalaxyFrame, fitGalaxyFrame, galaxyOrbitDistance, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls, type GalaxyFrame } from './galaxy-camera';
 import type { GalaxyFlightFrame, SpaceRenderer } from './space-renderer';
 
-const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
+const initialCamera: GalaxyControls = { longitude: .24, latitude: .98, zoom: .92, pivot: [0, 0, 0] };
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 export function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';

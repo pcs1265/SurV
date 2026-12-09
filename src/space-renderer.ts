@@ -461,7 +461,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       resizeBuffer(quality.renderScale);
       // One camera and one radiance policy across all spatial scales.
       policy.setMode(settings.exposureMode);
-      hdr.configure(settings, time, cameraMoving);
+      const galaxyView = 1 - smoothStep(Math.min(1, progress * 2));
+      hdr.configure(settings, time, cameraMoving, galaxyView);
       reusedCapture = drawScene(quality, overview, sample);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
