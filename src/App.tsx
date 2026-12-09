@@ -245,7 +245,7 @@ function Catalog({ system }: { system: StarSystem }) {
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="details-link" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
+        <a className="details-link primary-action" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
@@ -269,8 +269,9 @@ function Catalog({ system }: { system: StarSystem }) {
         </ul>
       </section>
       <a className="star-link" href={systemHref(system, 'star/observe')}>
-        <span className="star-icon" aria-hidden="true" />
+        <SystemIcon system={system} />
         <span><strong>{star.name}</strong><small>중심 항성 · {star.type}</small></span>
+        <span className="star-link-action">항성 관측</span>
       </a>
     </div>
   );
@@ -494,7 +495,9 @@ export function App() {
         </nav>
         <div className="header-tools">
           <details className="sky-credit">
-            <summary className="data-credit" aria-label="은하 모델과 관측 데이터 출처">은하 정보</summary>
+            <summary className="data-credit" aria-label="은하 모델과 관측 데이터 출처" title="은하 모델과 관측 데이터 출처">
+              <span className="info-icon" aria-hidden="true">i</span><span className="data-credit-label">은하 정보</span>
+            </summary>
             <div className="sky-credit-panel">
               <p>Hipparcos 별과 별 형성 영역은 관측 시차로 3D 위치를 계산했습니다. 은하 전체의 별빛과 먼지는 공간 밀도와 시선 방향의 흡수로 계산합니다.</p>
               <p>
@@ -584,6 +587,10 @@ export function App() {
                         <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
                         <p className="type-label">{route.planet.type}</p>
                         <p className="summary">{route.planet.description}</p>
+                        <div className="dossier-actions">
+                          <a className="details-link primary-action" href={systemHref(system, `planet/${route.planet.id}`)}>행성 관측</a>
+                          <a className="details-link" href={systemHref(system)}>행성 목록</a>
+                        </div>
                       </div>
                       <PlanetPreview className="dossier-planet" planet={route.planet} />
                     </div>
@@ -599,12 +606,16 @@ export function App() {
                         {system.blackHole && (
                           <>
                             <p className="summary">태양 질량의 {number.format(system.blackHole.massSolar)}배인 가상의 블랙홀입니다. 관측 화면은 비회전 블랙홀과 얇은 강착원반을 모델링합니다.</p>
-                            <a className="details-link" href={centralHref(system, true)}>블랙홀 관측</a>
                           </>
                         )}
+                        <div className="dossier-actions">
+                          <a className="details-link primary-action" href={centralHref(system, true, centralId)}>
+                            {system.blackHole ? '블랙홀 관측' : '항성 관측'}
+                          </a>
+                        </div>
                       </div>
                       {system.blackHole ? <BlackHolePreview className="black-hole-cover" alt="휘어진 별빛과 강착원반 사이에 보이는 블랙홀 그림자" />
-                        : <a className="details-link" href={centralHref(system, true, centralId)}>항성 관측</a>}
+                        : <SystemIcon system={system} />}
                     </div>
                     <CentralDetails system={system} bodyId={centralId} />
                   </>
