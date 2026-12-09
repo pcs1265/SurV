@@ -232,7 +232,7 @@ h1, h2, h3, p { margin: 0; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); z-index: 2; }
 .marker-label:focus-visible { outline-offset: 2px; }
 .marker-label {
-  color: inherit;
+  z-index: 1; color: inherit;
 }
 
 .controls { display: flex; justify-content: center; align-items: center; gap: 4px; flex: none; }
@@ -419,10 +419,10 @@ h1, h2, h3, p { margin: 0; }
   content: ''; position: absolute; inset: 0; border: 1px solid currentColor;
   border-radius: 50%; opacity: 0; pointer-events: none;
 }
+.galaxy-marker:has(.marker-callout) { z-index: 1; }
 .galaxy-marker[aria-pressed="true"] { z-index: 2; color: var(--accent); }
 .galaxy-marker[aria-pressed="true"]::after { opacity: .65; }
 @media (hover: hover) {
-  .galaxy-marker:hover { z-index: 2; }
   .galaxy-marker:hover::after { opacity: 1; }
   .galaxy-marker:hover::before { opacity: 1; }
 }
