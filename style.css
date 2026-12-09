@@ -545,7 +545,7 @@ h1, h2, h3, p { margin: 0; }
   .performance-overlay dl { gap: 2px; }
 }
 .explorer-target { min-width: 0; padding: 8px 10px; display: grid; gap: 7px; }
-.explorer-target[hidden] { display: none; }
+.explorer-menu-panel[hidden] { display: none; }
 .explorer-target-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .explorer-target-heading > div { min-width: 0; flex: 1; }
 .explorer-target-heading .planet-code { font-size: .75rem; line-height: 1.25; }
@@ -949,24 +949,4 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .planet-preview > :is(img, .generated-preview) { transition: opacity 180ms ease-out; }
   .flight-status { transition: opacity 160ms ease-out, visibility 160ms; }
-}
-/* Discrete display transitions retain the outgoing panel only until its fade
-   ends. Unsupported browsers retain the earlier entrance-only animation. */
-@supports (transition-behavior: allow-discrete) {
-  @media (prefers-reduced-motion: no-preference) {
-    .explorer-menu-panel, .explorer-quick-controls {
-      opacity: 1; transform: translateY(0);
-      transition: opacity 160ms ease-out, transform 180ms var(--ease-out),
-        display 180ms allow-discrete;
-    }
-    .explorer-menu-panel:not([hidden]) { animation: none; }
-    .explorer-menu-panel[hidden], .explorer-quick-controls[hidden] {
-      opacity: 0; transform: translateY(6px); pointer-events: none;
-    }
-    @starting-style {
-      .explorer-menu-panel:not([hidden]), .explorer-quick-controls:not([hidden]) {
-        opacity: 0; transform: translateY(6px);
-      }
-    }
-  }
 }

@@ -63,7 +63,6 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
 }) {
   const [menu, setMenu] = useState<ExplorerMenu | 'graphics' | null>('target');
   const [query, setQuery] = useState('');
-  const [retainResults, setRetainResults] = useState(false);
   const buttons = useRef<Partial<Record<ExplorerMenu, HTMLButtonElement | null>>>({});
   const input = useRef<HTMLInputElement>(null);
   const focusSearchOnOpen = useRef(false);
@@ -76,22 +75,6 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   const filtered = useMemo(() => searchTargets(entries, query), [entries, query]);
   const directoryOpen = open('directory');
 
-  // Preserve outgoing results briefly for the exit animation, but disable
-  // all interaction immediately. Cancel cleanup if the menu reopens.
-  useEffect(() => {
-    if (directoryOpen) {
-      setRetainResults(true);
-      return;
-    }
-    if (!active || busy || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setRetainResults(false);
-      return;
-    }
-    const timeout = window.setTimeout(() => setRetainResults(false), 200);
-    return () => window.clearTimeout(timeout);
-  }, [active, busy, directoryOpen]);
-  const showResults = directoryOpen || (active && retainResults);
-
   useEffect(() => {
     if (directoryOpen && !busy && (focusSearchOnOpen.current || window.matchMedia('(pointer: fine)').matches)) {
       input.current?.focus({ preventScroll: true });
@@ -100,10 +83,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   }, [busy, directoryOpen]);
 
   useEffect(() => {
-    if (!active) return;
-    if (menu === 'settings') graphicsEntry.current?.focus({ preventScroll: true });
-    if (menu === 'graphics') graphicsBack.current?.focus({ preventScroll: true });
-  }, [active, menu]);
+    if (graphicsOpen) graphicsBack.current?.focus({ preventScroll: true });
+  }, [graphicsOpen]);
 
   useEffect(() => {
     setQuery('');
@@ -125,7 +106,6 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       if (menu === 'directory') input.current?.focus({ preventScroll: true });
       else {
         focusSearchOnOpen.current = true;
-        setQuery('');
         setMenu('directory');
       }
     }
@@ -136,6 +116,11 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   function closeMenu(id: ExplorerMenu) {
     setMenu(null);
     buttons.current[id]?.focus({ preventScroll: true });
+  }
+
+  function backToSettings() {
+    setMenu('settings');
+    requestAnimationFrame(() => graphicsEntry.current?.focus({ preventScroll: true }));
   }
 
   function focusResult(index: number) {
@@ -163,7 +148,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       onKeyDown={event => {
         if (event.key !== 'Escape' || !menu) return;
         event.preventDefault();
-        if (menu === 'graphics') setMenu('settings');
+        if (menu === 'graphics') backToSettings();
         else closeMenu(menu);
       }}>
       {map}
@@ -192,10 +177,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
               aria-keyshortcuts={id === 'directory' ? '/' : undefined}
               title={id === 'directory' ? '관측 대상 검색 (/)' : label}
               onClick={event => {
-                if (id === 'directory' && menu !== id) {
-                  focusSearchOnOpen.current = event.detail === 0;
-                  setQuery('');
-                }
+                if (directoryOpen) event.currentTarget.focus({ preventScroll: true });
+                if (id === 'directory' && !directoryOpen) focusSearchOnOpen.current = event.detail === 0;
                 setMenu(menu === id || (id === 'settings' && graphicsOpen) ? null : id);
               }}>
               <span className={icon} aria-hidden="true" />
@@ -259,7 +242,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         <div className="hud-section-heading">
           <button className="hud-close hud-submenu-back" type="button" ref={graphicsBack}
             aria-controls="explorer-settings" aria-label="설정으로 돌아가기" title="설정으로 돌아가기"
-            onClick={() => setMenu('settings')} />
+            onClick={backToSettings} />
           <h2 id="graphics-settings-title">그래픽 설정</h2>
           <button className="hud-close" type="button" aria-label="그래픽 설정 닫기" onClick={() => closeMenu('settings')}>×</button>
         </div>
@@ -288,10 +271,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           {query && <button className="hud-close search-clear" type="button" aria-label="검색어 지우기"
             onClick={() => { setQuery(''); input.current?.focus({ preventScroll: true }); }}>×</button>}
         </div>
-        {showResults && <p className="explorer-result-count" role="status">
+        {directoryOpen && <p className="explorer-result-count" role="status">
           {query.trim() ? '검색 결과' : '관측 대상'} {filtered.length.toLocaleString('ko-KR')}개
         </p>}
-        {showResults && <ul ref={resultList} className="explorer-results" onKeyDown={event => {
+        {directoryOpen && <ul ref={resultList} className="explorer-results" onKeyDown={event => {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
           const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('a, button'));
           const index = items.indexOf(document.activeElement as HTMLElement);
@@ -318,7 +301,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
             </li>;
           })}
         </ul>}
-        {showResults && filtered.length === 0 && <p className="explorer-empty">일치하는 대상이 없습니다. 이름이나 코드를 다시 확인하세요.</p>}
+        {directoryOpen && filtered.length === 0 && <p className="explorer-empty">일치하는 대상이 없습니다. 이름이나 코드를 다시 확인하세요.</p>}
       </section>
     </section>
   );
