@@ -231,7 +231,6 @@ h1, h2, h3, p { margin: 0; }
 }
 .sky-marker:has(.marker-star) { color: #ffe0a5; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); z-index: 2; }
-.sky-marker:is(.marker-selected, .marker-destination) .marker-label { border-color: currentColor; }
 .marker-label:focus-visible { outline-offset: 2px; }
 .marker-label {
   position: absolute; inset: 0 auto auto 0; display: block; pointer-events: auto;
@@ -433,7 +432,6 @@ h1, h2, h3, p { margin: 0; }
 }
 .galaxy-marker[aria-pressed="true"] { z-index: 2; color: var(--accent); }
 .galaxy-marker[aria-pressed="true"]::after { opacity: .65; }
-.galaxy-marker[aria-pressed="true"] span { border-color: currentColor; color: var(--accent); }
 @media (hover: hover) {
   .galaxy-marker:hover { z-index: 2; }
   .galaxy-marker:hover::after { opacity: 1; }
@@ -449,6 +447,16 @@ h1, h2, h3, p { margin: 0; }
   background: var(--marker-surface); pointer-events: none;
 }
 .galaxy-marker[data-label-left="true"] span { inset-inline: auto 23px; }
+.sky-marker .marker-callout, .galaxy-marker span.marker-callout {
+  overflow: visible; border: 0; border-bottom: 1px solid currentColor; border-radius: 0;
+  background: transparent; color: var(--accent); font-size: .875rem; font-weight: 700;
+  text-shadow: 0 1px 4px var(--color-background), 0 0 3px var(--color-background);
+}
+.marker-callout::before {
+  content: ''; position: absolute; top: 100%; left: var(--callout-origin, 0%);
+  width: var(--callout-length, 0px); height: 1px; background: currentColor;
+  transform: rotate(var(--callout-angle, 0rad)); transform-origin: left center; pointer-events: none;
+}
 .explorer-footer {
   grid-area: 3 / 1; z-index: 4; display: grid; justify-items: center;
   padding: 6px var(--hud-inset) max(6px, env(safe-area-inset-bottom));

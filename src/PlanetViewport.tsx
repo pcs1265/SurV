@@ -121,6 +121,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
       const destination = element.parentElement?.classList.contains('marker-destination');
       return [{ id: marker.id, x: marker.x * width, y: marker.y * height, element,
         priority: destination ? 4 : marker.selected ? 3 : star ? 2 : 1,
+        callout: marker.selected || destination,
         preferLeft: element.parentElement?.classList.contains('marker-left') }];
     });
     layoutMarkerLabels(entries, width, height);
@@ -145,7 +146,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
                   '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
                 } as CSSProperties}>
                 <button type="button" className="marker-dot" aria-label={`${name} 관측`} onClick={() => onSelectBody(id)} />
-                <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
+                <button type="button" className={`marker-label${entry ? '' : ' marker-star'}${selected || destination ? ' marker-callout' : ''}`}
                   aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
                   onClick={() => onSelectBody(id)}>{name}</button>
               </div>
