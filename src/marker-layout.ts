@@ -52,9 +52,8 @@ class RectIndex<T extends Rect> {
   }
 }
 
-// Keep selection and central objects readable. Try the preferred side first,
-// then the opposite side and small vertical offsets; suppress low-priority
-// labels if no valid rectangle fits. Their original marker stays clickable.
+// Place persistent labels before temporary labels. Try both sides and small
+// vertical offsets; hide labels with no available space and keep their markers clickable.
 export function placeMarkerLabels(candidates: readonly LabelCandidate[], width: number, height: number) {
   const placed = new Map<string, Rect>();
   const ordered = [...candidates].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));

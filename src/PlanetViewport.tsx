@@ -125,7 +125,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
       const star = element.classList.contains('marker-star');
       const destination = element.parentElement?.classList.contains('marker-destination');
       return [{ id: marker.id, x: marker.x * width, y: marker.y * height, element,
-        priority: destination ? 4 : element.parentElement?.classList.contains('marker-selected') ? 3 : star ? 2 : 1,
+        priority: destination ? 3 : star ? 2 : 1,
         preferLeft: element.parentElement?.classList.contains('marker-left') }];
     });
     layoutMarkerLabels(entries, width, height);

@@ -183,11 +183,13 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       const element = button.querySelector<HTMLElement>('span');
       if (element && opacity > 0) labels.push({ id: system.id, x: point.x, y: point.y, element,
         anchorOffset: 13, preferLeft: point.x > width - 110,
-        priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
+        // Keep persistent labels in place when selecting a system adds a temporary label.
+        priority: system.blackHole ? 3 : system.id === 'orion' ? 2 : 1 });
     }
     layoutMarkerLabels(labels, width, height);
-  }, [selected]);
+  }, []);
 
+  // Selection can add a label at the current camera pose.
   useLayoutEffect(() => {
     function renderCamera(camera: GalaxyControls, settled: boolean) {
       if (!active || width <= 1 || height <= 1) return;
@@ -225,7 +227,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     updateFrame.current = renderCamera;
     renderCamera(currentCamera.current, true);
     return () => { updateFrame.current = () => {}; };
-  }, [active, height, renderer, renderMarkers, travelling, viewportCanvas, width, onCameraStatus]);
+  }, [active, height, renderer, renderMarkers, selected, travelling, viewportCanvas, width, onCameraStatus]);
 
   function rotate(longitude: number, latitude: number) {
     moveCamera(previous => ({
