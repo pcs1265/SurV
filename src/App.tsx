@@ -195,24 +195,28 @@ function systemTargets(system: StarSystem): TargetEntry[] {
   ];
 }
 
-function targetPanel(route: Route, system: StarSystem): TargetPanel {
-  const bodyId = 'bodyId' in route ? route.bodyId : undefined;
+function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
+  const bodyId = selectedBodyId ?? ('bodyId' in route ? route.bodyId : undefined);
   const central = system.binary && bodyId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
   const directory = { href: systemHref(system), label: '행성 목록' };
   const galaxy = { href: '#galaxy', label: '은하 지도' };
   const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
-  if (route.page === 'observe') {
-    const { planet } = route;
+  const planet = selectedBodyId ? system.planets.find(planet => planet.id === selectedBodyId)
+    : route.page === 'observe' ? route.planet : undefined;
+  if (planet) {
     return {
       name: planet.name, code: planet.code, metadata: planet.type, icon: <PlanetPreview planet={planet} />,
-      primary: map, secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
+      primary: selectedBodyId ? { href: systemHref(system, `planet/${planet.id}`), label: '행성 관측' } : map,
+      secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
     };
   }
-  if (route.page === 'observe-central') {
+  if (selectedBodyId || route.page === 'observe-central') {
     return {
       name: central.name, code: system.code, metadata: central.type, icon: <SystemIcon system={system} />,
-      primary: system.blackHole ? galaxy : map, secondary: centralDetails,
+      primary: selectedBodyId ? { href: centralHref(system, true, bodyId), label: system.blackHole ? '블랙홀 관측' : '항성 관측' }
+        : system.blackHole ? galaxy : map,
+      secondary: centralDetails,
     };
   }
   const distance = distanceFromOrion(system);
@@ -228,11 +232,6 @@ function targetPanel(route: Route, system: StarSystem): TargetPanel {
       : galaxy,
     secondary: system.blackHole ? centralDetails : directory,
   };
-}
-
-function openSystemTarget(system: StarSystem, id: string) {
-  window.location.hash = id === (system.blackHole ?? system.star).id || id === system.binary?.companion.id
-    ? centralHref(system, true, id) : systemHref(system, `planet/${id}`);
 }
 
 function Catalog({ system }: { system: StarSystem }) {
@@ -281,6 +280,7 @@ export function App() {
   const [requestedRoute, setRequestedRoute] = useState(readRoute);
   const [displayedRoute, setDisplayedRoute] = useState(requestedRoute);
   const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
+  const [markerSelection, setMarkerSelection] = useState<{ route: Route; id: string }>();
   const [observation, setObservation] = useState(() => requestedView(requestedRoute));
   const canvas = useRef<HTMLCanvasElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
@@ -318,8 +318,14 @@ export function App() {
   const central = system.binary && centralId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
   const scrollPanel = useRef<HTMLDivElement>(null);
   const localEntries = useMemo(() => systemTargets(system), [system]);
+  const activeSelection = markerSelection?.route === route ? markerSelection : undefined;
+  const selectedBodyId = inGalaxy ? undefined : activeSelection?.id;
   const selectedTarget = inGalaxy ? selectedSystem.id
-    : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
+    : selectedBodyId ?? (route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined);
+  const selectGalaxyMarker = useCallback((target: StarSystem) => {
+    setSelectedSystem(target);
+    setMarkerSelection({ route, id: target.id });
+  }, [route]);
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const startupVisible = !gpuIssue && !startupDismissed;
@@ -517,14 +523,14 @@ export function App() {
         </div>
         <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
           subtitle={inGalaxy ? `${systems.length}개 관측 대상` : system.name}
-          scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system)}
+          scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system, selectedBodyId)} markerSelection={activeSelection}
           entries={inGalaxy ? systemEntries : localEntries} selectedId={selectedTarget}
           onSelect={id => {
             const selected = systems.find(entry => entry.id === id);
             if (selected) galaxyControls.current?.selectSystem(selected);
           }}
           map={<GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
-            selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
+            selected={selectedSystem} onSelect={selectGalaxyMarker} onCameraStatus={setGalaxyCamera}
             renderer={renderer} travelling={travelling} />}
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
@@ -570,7 +576,7 @@ export function App() {
                 canvas={canvas} active={Boolean(nextObservation)} onCameraStatus={setLocalCamera}
                 renderer={renderer} frameReady={presentedScene === observation.system}
                 travelling={travelling} onError={handleRendererError}
-                onSelectBody={id => openSystemTarget(observation.system, id)} />
+                selectedBodyId={selectedBodyId} onSelectBody={id => setMarkerSelection({ route, id })} />
             </div>
           )}
         </ExplorerHud>

@@ -37,7 +37,7 @@ const menus = [
 
 type ExplorerMenu = typeof menus[number]['id'];
 
-export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, onSelect,
+export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, markerSelection, onSelect,
   camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, map, children }: {
   active: boolean;
   pending: boolean;
@@ -48,6 +48,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   target: TargetPanel;
   entries: readonly TargetEntry[];
   selectedId?: string;
+  markerSelection?: { id: string };
   onSelect: (id: string) => void;
   camera: CameraStatus;
   onZoom: (direction: -1 | 1) => void;
@@ -94,6 +95,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   useEffect(() => {
     setMenu(current => current ?? 'target');
   }, [selectedId]);
+
+  useEffect(() => {
+    if (markerSelection) setMenu('target');
+  }, [markerSelection]);
 
   useEffect(() => {
     if (!active || busy) return;

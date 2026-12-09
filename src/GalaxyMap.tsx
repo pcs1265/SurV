@@ -150,7 +150,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       title={system.name} onClick={() => onSelect(system)}
       style={{ '--star-color': spectralColor(system) } as CSSProperties}>
       {(system === selected || system.id === 'orion' || system.blackHole) && (
-        <span className={system === selected ? 'marker-callout' : undefined} aria-hidden="true">{system.name}</span>
+        <span className="marker-callout" aria-hidden="true">{system.name}</span>
       )}
     </button>
   )), [onSelect, selected]);
@@ -182,7 +182,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       if (button.style.transform !== transform) button.style.transform = transform;
       const element = button.querySelector<HTMLElement>('span');
       if (element && opacity > 0) labels.push({ id: system.id, x: point.x, y: point.y, element,
-        anchorOffset: 13, preferLeft: point.x > width - 110, callout: system === selected,
+        anchorOffset: 13, preferLeft: point.x > width - 110,
         priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
     }
     layoutMarkerLabels(labels, width, height);

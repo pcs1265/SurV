@@ -39,7 +39,6 @@
   --control-hover: #253140;
   --hud-line: #8b9caf45;
   --hud-surface: #141b25ee;
-  --marker-surface: #141b25ed;
   --shadow: #02050e;
   --boot-glow: #252f3e;
   --boot-mid: #111925;
@@ -233,17 +232,8 @@ h1, h2, h3, p { margin: 0; }
 .sky-marker.marker-selected, .sky-marker.marker-destination { color: var(--accent); z-index: 2; }
 .marker-label:focus-visible { outline-offset: 2px; }
 .marker-label {
-  position: absolute; inset: 0 auto auto 0; display: block; pointer-events: auto;
-  width: max-content; max-width: calc(100cqw - 12px); overflow: hidden; text-overflow: ellipsis;
-  transform: translate(
-    clamp(calc(6px - var(--marker-x)), var(--marker-offset, 13px), calc(100cqw - var(--marker-x) - 100% - 6px)),
-    -50%
-  );
-  color: inherit; background: var(--marker-surface); border: 1px solid var(--hud-line); border-radius: 6px;
-  min-height: 24px; padding: 2px 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;
+  color: inherit;
 }
-.marker-label:hover, .marker-dot:hover + .marker-label { border-color: currentColor; }
-.marker-left .marker-label { --marker-offset: calc(-100% - 13px); }
 
 .controls { display: flex; justify-content: center; align-items: center; gap: 4px; flex: none; }
 .camera-controls {
@@ -425,7 +415,6 @@ h1, h2, h3, p { margin: 0; }
 .galaxy-marker[data-black-hole="true"]::before {
   inset: 9px; border: 1px solid #ffb36e; background: var(--color-background); color: #ffb36e; opacity: .9;
 }
-.galaxy-marker[data-black-hole="true"] span { color: #ffbf8d; }
 .galaxy-marker::after {
   content: ''; position: absolute; inset: 0; border: 1px solid currentColor;
   border-radius: 50%; opacity: 0; pointer-events: none;
@@ -441,16 +430,17 @@ h1, h2, h3, p { margin: 0; }
 .galaxy-marker[data-flight-destination]::before { opacity: var(--flight-dot-opacity); }
 .galaxy-marker[data-flight-destination]::after { opacity: var(--flight-ring-opacity); }
 .galaxy-marker[data-flight-destination] span { opacity: var(--galaxy-marker-opacity); }
-.galaxy-marker span {
-  position: absolute; inset: 50% auto auto 23px; transform: translateY(-50%);
-  padding: 2px 6px; border: 1px solid var(--hud-line); border-radius: 6px; font-size: .75rem; line-height: 18px; white-space: nowrap;
-  background: var(--marker-surface); pointer-events: none;
-}
-.galaxy-marker[data-label-left="true"] span { inset-inline: auto 23px; }
-.sky-marker .marker-callout, .galaxy-marker span.marker-callout {
-  overflow: visible; border: 0; border-bottom: 1px solid currentColor; border-radius: 0;
-  background: transparent; color: var(--accent); font-size: .875rem; font-weight: 700;
+.galaxy-marker .marker-callout { color: var(--color-secondary-strong); }
+.galaxy-marker:is([aria-pressed="true"], [data-flight-destination]) .marker-callout { color: var(--accent); }
+.marker-callout {
+  position: absolute; inset: 0 auto auto 0; display: block; width: max-content;
+  min-height: 24px; padding: 2px 6px; border: 0; border-bottom: 1px solid currentColor;
+  background: transparent; font-size: .875rem; font-weight: 700; line-height: 18px; white-space: nowrap;
   text-shadow: 0 1px 4px var(--color-background), 0 0 3px var(--color-background);
+  pointer-events: auto; cursor: pointer;
+}
+@media (hover: hover) {
+  .galaxy-marker:hover .marker-callout, .marker-label:hover, .marker-dot:hover + .marker-label { color: var(--accent); }
 }
 .marker-callout::before {
   content: ''; position: absolute; top: 100%; left: var(--callout-origin, 0%);

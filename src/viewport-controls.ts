@@ -138,6 +138,7 @@ export function mountViewport(
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   let currentView: RequestedView | undefined;
   let lastPlanet: Planet | undefined;
+  let selectedBodyId: string | undefined;
   let nextView: RequestedView | undefined;
   let flight: {
     sample: ReturnType<typeof createCameraTransfer>;
@@ -427,7 +428,7 @@ export function mountViewport(
       center[0] + screenOffset.x * layout.stageWidth / layout.width,
       center[1] + screenOffset.y * layout.stageHeight / layout.height,
     ] as const;
-    renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
+    renderer.showOrbits(selectedBodyId ?? (lastPlanet ?? planets[0])?.id, mapOpacity);
     renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center: screenCenter, ...pose }, elapsedHours);
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
@@ -740,6 +741,11 @@ export function mountViewport(
         suspend();
         finishFlight();
       }
+    },
+    setSelectedBody(id: string | undefined) {
+      if (selectedBodyId === id) return;
+      selectedBodyId = id;
+      if (isMap()) invalidate();
     },
     setTravelling(next: boolean) {
       travelling = next;
