@@ -478,14 +478,14 @@ export function App() {
           {!inGalaxy && (
             <span className="flight-path-detail">
               <span aria-hidden="true">/</span>
-              <a href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
+              <a className="path-system" href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
                 aria-current={route.page === 'map' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
                 {system.name}
               </a>
               {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
+                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
                     : route.page === 'observe-central' ? centralHref(system, true, centralId)
                     : route.page === 'central' ? centralHref(system, false, centralId) : systemHref(system)}
                     aria-current={route.page === 'details' ? undefined : 'page'}>
@@ -589,7 +589,7 @@ export function App() {
                   <>
                     <div className="dossier-header">
                       <div>
-                        <p className="eyebrow">행성 정보 · {route.planet.code}</p>
+                        <p className="planet-code">{route.planet.code}</p>
                         <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
                         <p className="type-label">{route.planet.type}</p>
                         <p className="summary">{route.planet.description}</p>

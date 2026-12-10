@@ -156,22 +156,9 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         if (menu === 'graphics') backToSettings();
         else closeMenu(menu);
       }}>
-      {map}
       <div className="scene-heading">
         <h1 key={title} id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p key={subtitle}>{subtitle}</p>
-      </div>
-      <div className="stage explorer-stage">
-        {children}
-      </div>
-      {active && overlay}
-      <div className="explorer-quick-controls" hidden={!active || open('camera')} inert={!active || open('camera')}>
-        {scale && <div className="galaxy-scale" aria-label={scale.label}>
-          <span style={{ width: scale.width }} />{scale.label}
-        </div>}
-        {timeControl}
-        <CameraControls label="빠른 시점 조작" disabled={busy || !camera.enabled} atMin={camera.atMin} atMax={camera.atMax}
-          onZoom={onZoom} onReset={onReset} />
       </div>
       <div className="explorer-footer">
         <nav className="explorer-bar" aria-label="탐색 메뉴">
@@ -192,6 +179,15 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
             </button>
           ))}
         </nav>
+      </div>
+      {active && overlay}
+      <div className="explorer-quick-controls" hidden={!active || open('camera')} inert={!active || open('camera')}>
+        {scale && <div className="galaxy-scale" aria-label={scale.label}>
+          <span style={{ width: scale.width }} />{scale.label}
+        </div>}
+        {timeControl}
+        <CameraControls label="빠른 시점 조작" disabled={busy || !camera.enabled} atMin={camera.atMin} atMax={camera.atMax}
+          onZoom={onZoom} onReset={onReset} />
       </div>
       <section className="explorer-menu-panel explorer-target hud-panel" id="explorer-target" aria-labelledby="explorer-target-title"
         hidden={!open('target')} inert={!open('target')}>
@@ -308,6 +304,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         </ul>}
         {directoryOpen && filtered.length === 0 && <p className="explorer-empty">일치하는 대상이 없습니다. 이름이나 코드를 다시 확인하세요.</p>}
       </section>
+      {map}
+      <div className="stage explorer-stage">
+        {children}
+      </div>
     </section>
   );
 }

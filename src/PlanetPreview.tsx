@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
+import eira from '../assets/eira.png';
+import nereid from '../assets/nereid.png';
+import selene from '../assets/selene.png';
+import vesper from '../assets/vesper.png';
 import { loadPlanetPreview, planetPreviewSize } from './planet-preview-source';
 import { planetAppearance, type Planet } from './planets';
+
+const referencePreviews: Readonly<Partial<Record<string, string>>> = { eira, nereid, selene, vesper };
 
 export function PlanetPreview({ planet, className, alt = '', size = planetPreviewSize }: {
   planet: Planet; className?: string; alt?: string; size?: number;
 }) {
+  const reference = referencePreviews[planet.id];
   const [preview, setPreview] = useState<{ planet: Planet; size: number; image: string }>();
   const source = preview?.planet === planet && preview.size === size ? preview.image : undefined;
 
@@ -21,8 +28,10 @@ export function PlanetPreview({ planet, className, alt = '', size = planetPrevie
   return <span className={`planet-preview${className ? ` ${className}` : ''}`}
     role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true}
     data-resolved={ready}>
-    <span className={`generated-preview generated-preview--${planet.appearance.terrain}`} aria-hidden="true" />
-    {source && <img key={source} src={source} alt="" width="124" height="124" decoding="async"
+    {reference
+      ? <img className="preview-fallback" src={reference} alt="" width="86" height="86" />
+      : <span className={`generated-preview generated-preview--${planet.appearance.terrain}`} aria-hidden="true" />}
+    {source && <img key={source} src={source} alt="" width={size} height={size} decoding="async"
       onLoad={() => setDecoded(source)} />}
   </span>;
 }
