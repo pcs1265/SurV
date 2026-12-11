@@ -27,7 +27,6 @@ export function StartupScreen({ progress, exiting, onExited }: {
         if (exiting && event.target === event.currentTarget && event.animationName === 'startup-reveal') onExited();
       }}>
       <div className="startup-content">
-        <p className="startup-kicker">INTERSTELLAR ATLAS</p>
         <h1>SurV</h1>
         <div className="startup-console">
           <div className="startup-meta">

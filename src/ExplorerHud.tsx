@@ -24,9 +24,8 @@ export interface TargetPanel {
   name: string;
   code: string;
   metadata: string;
-  icon: ReactNode;
   primary: { href: string; label: string };
-  secondary: { href: string; label: string; icon?: 'list' };
+  secondary: { href: string; label: string };
 }
 
 const menus = [
@@ -194,10 +193,9 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <section className="explorer-menu-panel explorer-target hud-panel" id="explorer-target" aria-labelledby="explorer-target-title"
         hidden={!open('target')} inert={!open('target')}>
         <div className="explorer-target-heading" key={scope + ':' + target.code + ':' + target.name}>
-          {target.icon}
           <div>
-            <p className="planet-code">{target.code}</p>
             <h2 id="explorer-target-title" ref={targetHeading} tabIndex={-1}>{target.name}</h2>
+            <span className="planet-code">{target.code}</span>
             <p className="target-meta" title={target.metadata}>{target.metadata}</p>
           </div>
           <button className="hud-close" type="button" aria-label="대상 정보 닫기" onClick={() => closeMenu('target')}>×</button>
@@ -213,8 +211,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           </nav>
         )}
         <div className="explorer-actions" inert={busy}>
-          <a className="explorer-primary" href={target.primary.href}><ExplorerIcon name="orbit" />{target.primary.label}</a>
-          <a className="details-link" href={target.secondary.href}><ExplorerIcon name={target.secondary.icon ?? 'info'} />{target.secondary.label}</a>
+          <a className="explorer-primary" href={target.primary.href}>{target.primary.label}</a>
+          <a className="details-link" href={target.secondary.href}>{target.secondary.label}</a>
         </div>
       </section>
       <section className="explorer-menu-panel explorer-tools hud-panel" id="explorer-camera" aria-label="시점 조작"

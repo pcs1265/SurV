@@ -200,7 +200,7 @@ function systemTargets(system: StarSystem) {
 function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
   const bodyId = selectedBodyId ?? ('bodyId' in route ? route.bodyId : undefined);
   const central = system.binary && bodyId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
-  const directory = { href: systemHref(system), label: '행성 목록', icon: 'list' as const };
+  const directory = { href: systemHref(system), label: '행성 목록' };
   const galaxy = { href: '#galaxy', label: '은하 지도' };
   const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
@@ -208,14 +208,14 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
     : route.page === 'observe' ? route.planet : undefined;
   if (planet) {
     return {
-      name: planet.name, code: planet.code, metadata: planet.type, icon: <PlanetPreview planet={planet} />,
+      name: planet.name, code: planet.code, metadata: planet.type,
       primary: selectedBodyId ? { href: systemHref(system, `planet/${planet.id}`), label: '행성 관측' } : map,
       secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
     };
   }
   if (selectedBodyId || route.page === 'observe-central') {
     return {
-      name: central.name, code: system.code, metadata: central.type, icon: <SystemIcon system={system} />,
+      name: central.name, code: system.code, metadata: central.type,
       primary: selectedBodyId ? { href: centralHref(system, true, bodyId), label: system.blackHole ? '블랙홀 관측' : '항성 관측' }
         : system.blackHole ? galaxy : map,
       secondary: centralDetails,
@@ -223,7 +223,7 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
   }
   const distance = distanceFromOrion(system);
   return {
-    name: system.name, code: system.code, icon: <SystemIcon system={system} />,
+    name: system.name, code: system.code,
     metadata: [
       system.binary ? '쌍성계' : central.type,
       system.blackHole ? null : `행성 ${system.planets.length}개`,
@@ -247,25 +247,28 @@ function Catalog({ system }: { system: StarSystem }) {
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="details-link primary-action" href={systemHref(system, 'orbits')}><ExplorerIcon name="orbit" />궤도 지도 열기</a>
+        <a className="details-link primary-action" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
           <h2 id="catalog-title">행성 목록</h2>
-          <span>행성을 선택해 관측하세요</span>
+          <span>반지름</span><span>평균 기온</span><span>궤도 긴반지름</span>
         </div>
         <ul className="planet-list">
           {planets.map(entry => (
             <li key={entry.id}>
-              <a className={`planet-card planet-card--${entry.appearance.terrain}`} href={systemHref(system, `planet/${entry.id}`)}>
+              <a className="planet-card" href={systemHref(system, `planet/${entry.id}`)}>
                 <div className="card-visual">
-                  <span className="planet-code">{entry.code}</span>
                   <PlanetPreview planet={entry} />
                 </div>
                 <div className="card-label">
+                  <span className="planet-code">{entry.code}</span>
                   <strong>{entry.name}</strong>
                   <small>{entry.type}</small>
                 </div>
+                <span className="catalog-measure"><span>반지름 </span>{number.format(entry.radiusKm)} km</span>
+                <span className="catalog-measure"><span>평균 기온 </span>{number.format(entry.temperatureC)} °C</span>
+                <span className="catalog-measure"><span>궤도 긴반지름 </span>{entry.orbit.semiMajorAxisAu} AU</span>
               </a>
             </li>
           ))}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
 import { layoutMarkerLabels, type MarkerLabelElement } from './marker-layout';
-import { systems, type StarSystem } from './galaxy';
+import { galaxyRadius, systems, type StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
 import { approachMap, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
@@ -8,7 +8,16 @@ import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, z
 import { createGalaxyFrame, fitGalaxyFrame, galaxyOrbitDistance, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls, type GalaxyFrame } from './galaxy-camera';
 import type { GalaxyFlightFrame, SpaceRenderer } from './space-renderer';
 
-const initialCamera: GalaxyControls = { longitude: .24, latitude: .98, zoom: .92, pivot: [0, 0, 0] };
+const initialCamera: GalaxyControls = { longitude: .24, latitude: .98, zoom: 1.04, pivot: [0, 0, 0] };
+// Stable landmarks around the outer disk, independent of the camera pose.
+const landmarks = new Map<number, StarSystem>();
+for (const system of systems) {
+  const [x, , z] = system.position;
+  if (system.blackHole || Math.hypot(x, z) < galaxyRadius * .6) continue;
+  const quadrant = (x < 0 ? 1 : 0) + (z < 0 ? 2 : 0);
+  if (system.luminosity > (landmarks.get(quadrant)?.luminosity ?? 0)) landmarks.set(quadrant, system);
+}
+const outerStars = new Set(landmarks.values());
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 export function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
@@ -144,16 +153,17 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     };
   }, [active, moveCamera]);
 
+  const wideMap = width >= 900 && height >= 560;
   const markerButtons = useMemo(() => systems.map(system => (
     <button key={system.id} type="button" className="galaxy-marker" hidden data-black-hole={Boolean(system.blackHole)}
       aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
       title={system.name} onClick={() => onSelect(system)}
       style={{ '--star-color': spectralColor(system) } as CSSProperties}>
-      {(system === selected || system.id === 'orion' || system.blackHole) && (
+      {(system === selected || system.id === 'orion' || system.blackHole || (wideMap && outerStars.has(system))) && (
         <span className="marker-callout" aria-hidden="true">{system.name}</span>
       )}
     </button>
-  )), [onSelect, selected]);
+  )), [onSelect, selected, wideMap]);
 
   const renderMarkers = useCallback((frame: GalaxyFrame, flight?: GalaxyFlightFrame) => {
     const layer = markerLayer.current;
@@ -184,10 +194,10 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       if (element && opacity > 0) labels.push({ id: system.id, x: point.x, y: point.y, element,
         anchorOffset: 13, preferLeft: point.x > width - 110,
         // Keep persistent labels in place when selecting a system adds a temporary label.
-        priority: system.blackHole ? 3 : system.id === 'orion' ? 2 : 1 });
+        priority: system.blackHole ? 4 : system.id === 'orion' ? 3 : wideMap && outerStars.has(system) ? 2 : 1 });
     }
     layoutMarkerLabels(labels, width, height);
-  }, []);
+  }, [wideMap]);
 
   // Selection can add a label at the current camera pose.
   useLayoutEffect(() => {
