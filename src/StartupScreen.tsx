@@ -27,11 +27,11 @@ export function StartupScreen({ progress, exiting, onExited }: {
         if (exiting && event.target === event.currentTarget && event.animationName === 'startup-reveal') onExited();
       }}>
       <div className="startup-content">
-        <p className="startup-kicker">SPACE ADVENTURE</p>
+        <p className="startup-kicker">INTERSTELLAR ATLAS</p>
         <h1>SurV</h1>
         <div className="startup-console">
           <div className="startup-meta">
-            <span>FLIGHT SYSTEM / BOOT</span>
+            <span>관측 준비</span>
             <span aria-label={`전체 5단계 중 ${step}단계`}>{String(step).padStart(2, '0')} / 05</span>
           </div>
           <div className="startup-stages" aria-hidden="true">

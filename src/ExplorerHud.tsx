@@ -1,3 +1,4 @@
+import { ExplorerIcon } from './ExplorerIcon';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CameraControls } from './CameraControls';
 import { buildInfo, buildLabel, buildTime } from './build-info';
@@ -25,19 +26,19 @@ export interface TargetPanel {
   metadata: string;
   icon: ReactNode;
   primary: { href: string; label: string };
-  secondary: { href: string; label: string };
+  secondary: { href: string; label: string; icon?: 'list' };
 }
 
 const menus = [
-  { id: 'target', label: '대상', icon: 'target-icon' },
-  { id: 'directory', label: '검색', icon: 'search-icon' },
-  { id: 'camera', label: '시점', icon: 'reset-icon' },
-  { id: 'settings', label: '설정', icon: 'settings-icon' },
+  { id: 'target', label: '대상' },
+  { id: 'directory', label: '검색' },
+  { id: 'camera', label: '시점' },
+  { id: 'settings', label: '설정' },
 ] as const;
 
 type ExplorerMenu = typeof menus[number]['id'];
 
-export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, markerSelection, onSelect,
+export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, planets, entries, selectedId, markerSelection, onSelect,
   camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, map, children }: {
   active: boolean;
   pending: boolean;
@@ -46,6 +47,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   subtitle: string;
   scope: string;
   target: TargetPanel;
+  planets: readonly TargetEntry[];
   entries: readonly TargetEntry[];
   selectedId?: string;
   markerSelection?: { id: string };
@@ -162,7 +164,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       </div>
       <div className="explorer-footer">
         <nav className="explorer-bar" aria-label="탐색 메뉴">
-          {menus.map(({ id, label, icon }) => (
+          {menus.map(({ id, label }) => (
             <button key={id} type="button" ref={element => { buttons.current[id] = element; }}
               disabled={id === 'directory' && busy} aria-controls={id === 'settings' && graphicsOpen ? 'explorer-graphics' : `explorer-${id}`}
               aria-expanded={open(id) || (id === 'settings' && graphicsOpen)}
@@ -173,7 +175,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
                 if (id === 'directory' && !directoryOpen) focusSearchOnOpen.current = event.detail === 0;
                 setMenu(menu === id || (id === 'settings' && graphicsOpen) ? null : id);
               }}>
-              <span className={icon} aria-hidden="true" />
+              <ExplorerIcon name={id} />
               <span>{label}</span>
               {id === 'directory' && <kbd aria-hidden="true">/</kbd>}
             </button>
@@ -200,9 +202,19 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           </div>
           <button className="hud-close" type="button" aria-label="대상 정보 닫기" onClick={() => closeMenu('target')}>×</button>
         </div>
+        {open('target') && planets.length > 0 && (
+          <nav className="planet-strip" aria-label="행성 바로 관측" inert={busy}>
+            {planets.map(planet => (
+              <a key={planet.id} href={planet.href} title={planet.name} aria-label={planet.name + ' 관측'}
+                aria-current={planet.href === window.location.hash ? 'page' : undefined}>
+                {planet.icon}<span>{planet.name}</span>
+              </a>
+            ))}
+          </nav>
+        )}
         <div className="explorer-actions" inert={busy}>
-          <a className="explorer-primary" href={target.primary.href}>{target.primary.label}</a>
-          <a className="details-link" href={target.secondary.href}>{target.secondary.label}</a>
+          <a className="explorer-primary" href={target.primary.href}><ExplorerIcon name="orbit" />{target.primary.label}</a>
+          <a className="details-link" href={target.secondary.href}><ExplorerIcon name={target.secondary.icon ?? 'info'} />{target.secondary.label}</a>
         </div>
       </section>
       <section className="explorer-menu-panel explorer-tools hud-panel" id="explorer-camera" aria-label="시점 조작"

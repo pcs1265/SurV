@@ -1,3 +1,4 @@
+import { ExplorerIcon } from './ExplorerIcon';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { GraphicsPanel, PerformanceOverlay } from './GraphicsPanel';
 import { readGraphicsSettings, saveGraphicsSettings } from './graphics-settings';
@@ -181,24 +182,25 @@ function SystemIcon({ system }: { system: StarSystem }) {
     style={{ '--star-color': spectralColor(system) } as CSSProperties} aria-hidden="true" />;
 }
 
-function systemTargets(system: StarSystem): TargetEntry[] {
+function systemTargets(system: StarSystem) {
   const central = system.blackHole ?? system.star;
   const companion = system.binary?.companion;
-  return [
+  const stars: TargetEntry[] = [
     { id: central.id, name: central.name, description: central.type, href: centralHref(system, true), icon: <SystemIcon system={system} /> },
     ...(companion ? [{ id: companion.id, name: companion.name, description: companion.type,
       href: centralHref(system, true, companion.id), icon: <SystemIcon system={system} /> }] : []),
-    ...system.planets.map(planet => ({
-      id: planet.id, name: planet.name, description: planet.type, code: planet.code,
-      href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
-    })),
   ];
+  const planets = system.planets.map(planet => ({
+    id: planet.id, name: planet.name, description: planet.type, code: planet.code,
+    href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
+  }));
+  return { planets, all: [...stars, ...planets] };
 }
 
 function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
   const bodyId = selectedBodyId ?? ('bodyId' in route ? route.bodyId : undefined);
   const central = system.binary && bodyId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
-  const directory = { href: systemHref(system), label: '행성 목록' };
+  const directory = { href: systemHref(system), label: '행성 목록', icon: 'list' as const };
   const galaxy = { href: '#galaxy', label: '은하 지도' };
   const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
@@ -241,14 +243,16 @@ function Catalog({ system }: { system: StarSystem }) {
     <div className="content catalog">
       <div className="catalog-header">
         <div>
+          <p className="planet-code">{system.code}</p>
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="details-link primary-action" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
+        <a className="details-link primary-action" href={systemHref(system, 'orbits')}><ExplorerIcon name="orbit" />궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
           <h2 id="catalog-title">행성 목록</h2>
+          <span>행성을 선택해 관측하세요</span>
         </div>
         <ul className="planet-list">
           {planets.map(entry => (
@@ -472,9 +476,9 @@ export function App() {
     <>
       {startupVisible && <StartupScreen progress={startup} exiting={startupExiting} onExited={dismissStartup} />}
       <header className="topbar" hidden={unavailable} inert={recovering || startupVisible}>
-        <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
+        <a className="brand" href="#galaxy" aria-label="SurV"><ExplorerIcon name="orbit" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
-          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
+          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하 지도</a>
           {!inGalaxy && (
             <span className="flight-path-detail">
               <span aria-hidden="true">/</span>
@@ -524,7 +528,8 @@ export function App() {
         <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
           subtitle={inGalaxy ? `${systems.length}개 관측 대상` : system.name}
           scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system, selectedBodyId)} markerSelection={activeSelection}
-          entries={inGalaxy ? systemEntries : localEntries} selectedId={selectedTarget}
+          planets={localEntries.planets}
+          entries={inGalaxy ? systemEntries : localEntries.all} selectedId={selectedTarget}
           onSelect={id => {
             const selected = systems.find(entry => entry.id === id);
             if (selected) galaxyControls.current?.selectSystem(selected);

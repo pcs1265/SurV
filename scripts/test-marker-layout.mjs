@@ -1,4 +1,4 @@
-// Compare spatial indexing with the original exhaustive collision checks.
+// Compare spatial indexing with the exhaustive collision checks.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -6,18 +6,19 @@ const source = readFileSync(new URL('../src/marker-layout.ts', import.meta.url),
 const { placeMarkerLabels } = new Function(stripTypeScriptTypes(source).replace(/^export /gm, '') +
   '\nreturn { placeMarkerLabels };')();
 const overlaps=(a,b)=>a.left<b.right+3&&a.right+3>b.left&&a.top<b.bottom+3&&a.bottom+3>b.top;
-function original(candidates,width,height){
+function exhaustive(candidates,width,height){
   const placed=new Map(),ordered=[...candidates].sort((a,b)=>b.priority-a.priority||a.id.localeCompare(b.id));
   for(const candidate of ordered){
     const {x,y,width:w,height:h}=candidate;
     if(w<=0||h<=0||w+12>width||h+12>height)continue;
-    const sides=candidate.preferLeft?[-1,1]:[1,-1], offsets=[0,-h-5,h+5,-2*(h+5),2*(h+5)];
+    const sides=candidate.preferLeft?[-1,1]:[1,-1], offsets=[-h/2-16,-h/2-8,h/2+8,0];
     let found=false;
     for(const dy of offsets){
       for(const side of sides){
-        const left=Math.max(6,Math.min(width-w-6,x+(side<0?-w-13:13)));
+        const left=Math.max(6,Math.min(width-w-6,x+(side<0?-w-24:24)));
         const top=Math.max(6,Math.min(height-h-6,y+dy-h/2));
         const box={left,top,right:left+w,bottom:top+h};
+        if(side<0?box.right>x-8:box.left<x+8)continue;
         if([...placed.values()].some(other=>overlaps(box,other)))continue;
         if(ordered.some(other=>other.id!==candidate.id&&other.priority>=candidate.priority&&
           overlaps(box,{left:other.x-4,top:other.y-4,right:other.x+4,bottom:other.y+4})))continue;
@@ -38,7 +39,12 @@ for(const count of [0,3,23,24,64,128,256]){
       id:'label-'+j,x:(random()*1.1-.05)*width,y:(random()*1.1-.05)*height,
       width:4+random()*200,height:10+random()*40,priority:Math.floor(random()*4),preferLeft:random()>.5
     }));
-    assert.deepEqual([...placeMarkerLabels(list,width,height)],[...original(list,width,height)]);
+    const result=placeMarkerLabels(list,width,height);
+    assert.deepEqual([...result],[...exhaustive(list,width,height)]);
+    for(const {id,x} of list){
+      const rect=result.get(id);
+      if(rect)assert.ok(rect.right<=x-8||rect.left>=x+8,'callout leaves room for its marker');
+    }
     cases++;candidates+=count;
   }
 }
