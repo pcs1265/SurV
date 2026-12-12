@@ -5,6 +5,7 @@ import { planetAppearance, planets } from '../../src/planets.ts';
 import { star, auInSceneUnits } from '../../src/stellar-system.ts';
 import { systems } from '../../src/galaxy.ts';
 import { createSystemSimulation } from '../../src/system-simulation.ts';
+import { initialAuroraState, auroraWidth } from '../../src/aurora-field.ts';
 import { createAtmosphereTexture } from '../../src/atmosphere-layers.ts';
 import { createAtmosphereSimulation } from '../../src/atmosphere-simulation.ts';
 
@@ -66,10 +67,10 @@ test('background varies continuously through the curtain threshold and fades wit
   assert.equal(auroralState(dipole, { ...distant, pressure: 1e9 }).strength, 0);
 });
 
-test('quiet oval appears in both hemispheres without drawing an equatorial band or driving the worker', () => {
+test('quiet precipitation uses the evolving curtain field in both hemispheres', () => {
   const appearance = planetAppearance(planets[0]);
   const layer = appearance.atmosphere.layers.find(layer => layer.kind === 'aurora');
-  assert.equal(layer.quietFraction, 1);
+  assert.ok(layer.intensity < .005 * layer.peakIntensity);
   assert.ok(layer.intensity > 0);
   const mask = createAtmosphereTexture([layer], appearance, 256, 128);
   const row = 256 * 3;
@@ -78,7 +79,27 @@ test('quiet oval appears in both hemispheres without drawing an equatorial band 
   assert.ok(mask.subarray(row * 88).some(Boolean));
   assert.ok(!createAtmosphereTexture([{ ...layer, intensity: 0 }], appearance, 64, 32).some(Boolean));
   const simulation = createAtmosphereSimulation([layer], appearance);
-  assert.equal(simulation.advance(0, layer.quietFraction < 1), false);
+  // A uniform ring would have nearly constant peak brightness around the pole.
+  for (const start of [0, 88]) {
+    const peaks = Array.from({ length: 256 }, (_, x) => {
+      let peak = 0;
+      for (let y = start; y < start + 40; y++) peak = Math.max(peak, mask[y * row + x * 3]);
+      return peak;
+    });
+    assert.ok(Math.max(...peaks) > 4 * Math.min(...peaks));
+  }
+  assert.ok(simulation.advance(0));
+  const initial = initialAuroraState(appearance.seed + 31337, false);
+  assert.deepEqual(simulation.data, initial);
+  assert.equal(simulation.advance(0), false);
+  assert.ok(simulation.advance(19));
+  assert.notDeepEqual(simulation.data, initial);
+  assert.ok(simulation.advance(0));
+  assert.deepEqual(simulation.data, initial);
+  for (const pole of [0, 1]) {
+    const centers = Array.from({ length: auroraWidth }, (_, x) => initial[(pole * auroraWidth + x) * 4]);
+    assert.ok(Math.max(...centers) - Math.min(...centers) > 20);
+  }
 });
 
 test('composition selects emitting bands and an absent atmosphere emits nothing', () => {
@@ -115,7 +136,6 @@ test('catalog epochs agree with moving stars including binaries and do not force
         const state = auroralState(magnetosphere(planet), flux);
         assert.equal(oval.intensity, oval.peakIntensity * state.strength);
         assert.equal(oval.latitude, state.latitude);
-        assert.equal(oval.quietFraction, state.quietFraction);
         assert.ok(!atmosphere.weather.diffuseEmission);
       }
       if (!modes.has(planet.type)) modes.set(planet.type, new Set());

@@ -16,8 +16,6 @@ export const auroraBands = {
 
 export const nitrogenColor = [.38, .045, .85] as const;
 export const auroraBandScales = { oxygenGreen: 9.0, oxygenRed: 1.05, nitrogen: 1.1, hydrogen: 4.5 } as const;
-// Broad precipitation has less prompt nitrogen emission than bright arcs.
-export const quietOval = { width: 1.65, red: .55, nitrogen: .12 } as const;
 export const auroraLatitudeRange = 7;
 
 export interface AuroraMorphology {

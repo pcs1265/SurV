@@ -2,7 +2,7 @@ import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth 
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
 import { magneticAxis } from './space-weather';
 import { mix, TAU } from './spherical-noise';
-import { auroraMorphology, auroraLatitudeRange, quietOval } from './aurora-profile';
+import { auroraMorphology, auroraLatitudeRange } from './aurora-profile';
 
 export const layerTextureWidth = 768;
 export const layerTextureHeight = 384;
@@ -25,9 +25,8 @@ export function createAtmosphereTexture(
     const layerSeed = seed + (index + 1) * 31337;
     const hydrogen = layer.kind === 'aurora' && layer.spectrum === 'hydrogen';
     const profile = auroraMorphology(hydrogen);
-    const quiet = layer.kind === 'aurora' ? layer.quietFraction ?? 0 : 0;
-    const arcs = layer.kind === 'aurora' && layer.intensity > 0 && quiet < 1 ? initialAuroraState(layerSeed, hydrogen) : undefined;
-    if (layer.kind === 'aurora' && layer.intensity <= 0) continue;
+    const arcs = layer.kind === 'aurora' && layer.intensity > 0 ? initialAuroraState(layerSeed, hydrogen) : undefined;
+    if (layer.kind === 'aurora' && !arcs) continue;
     const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
     const { tilt, azimuth } = magneticAxis(seed);
     const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
@@ -85,12 +84,6 @@ export function createAtmosphereTexture(
             const polarBlend = Math.max(0, Math.min(1, (mx * mx + mz * mz - .002) / .023));
             const capEnergy = profile.capStrength * mix(.18, Math.min(1, capActivity), polarBlend * polarBlend * (3 - 2 * polarBlend));
             density += capEnergy * previewSheet(lat - layer.latitude - profile.capOffset, profile.capWidth, height);
-          }
-          if (quiet > 0) {
-            const oval = previewSheet(lat - layer.latitude, quietOval.width, height) * (.75 + .25 * mx);
-            density = mix(density, oval, quiet);
-            diffuse = mix(diffuse, oval * quietOval.red, quiet);
-            nitrogen = mix(nitrogen, oval * quietOval.nitrogen, quiet);
           }
         }
         mask[pixel] = Math.round(Math.min(1, Math.max(0, density)) * 255);

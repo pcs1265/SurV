@@ -111,7 +111,6 @@ function opticalUniforms() {
     absorptionCoefficient: { value: new Vector3() },
     emission: { value: new Vector3() },
     diffuseAurora: { value: new Vector3() },
-    quietFraction: { value: [] as number[] },
     nitrogenYield: { value: [] as number[] },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
@@ -231,7 +230,7 @@ function createPlanetMesh(
   let weatherOffset = 0;
   let hasCloudLayers = false;
   let hasAuroraLayers = false;
-  let curtainsActive = false;
+  let auroraActive = false;
   let lastWeatherHours = NaN;
   let magnetic: AtmosphereOptics['weather'];
   let emissionLayers: readonly AtmosphereLayer[] = [];
@@ -355,7 +354,7 @@ function createPlanetMesh(
       emissionLayers = layers;
       magnetic = planet.appearance.atmosphere?.weather;
       lastWeatherHours = NaN;
-      curtainsActive = hasAuroraLayers;
+      auroraActive = hasAuroraLayers;
       optics.diffuseAurora.value.setScalar(0);
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
@@ -396,7 +395,6 @@ function createPlanetMesh(
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
       optics.hydrogenAuroras.value = layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen');
-      optics.quietFraction.value = layers.map(layer => layer.kind === 'aurora' ? layer.quietFraction ?? 0 : 0);
       optics.nitrogenYield.value = layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0);
       const { tilt, azimuth } = magneticAxis(seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
@@ -513,20 +511,19 @@ function createPlanetMesh(
         if (magnetic.diffuseEmission) {
           optics.diffuseAurora.value.set(...magnetic.diffuseEmission).multiplyScalar(state.diffuse);
         }
-        curtainsActive = false;
+        auroraActive = false;
         for (let i = 0; i < emissionLayers.length; i++) {
           const layer = emissionLayers[i];
           if (layer.kind !== 'aurora') continue;
           const parameters = optics.layerParameters.value[i];
           if (layer.peakIntensity !== undefined) {
-            optics.quietFraction.value[i] = state.quietFraction;
             parameters.y = state.latitude;
             parameters.z = state.strength * layer.peakIntensity;
           }
-          curtainsActive ||= parameters.z > 0 && optics.quietFraction.value[i] < 1;
+          auroraActive ||= parameters.z > 0;
         }
       }
-      if (curtainsActive && optics.weatherReady.value) auroraIntegral.prepare();
+      if (auroraActive && optics.weatherReady.value) auroraIntegral.prepare();
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
@@ -535,7 +532,7 @@ function createPlanetMesh(
       optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
       // Skip simulation updates for subpixel planets. An existing atlas keeps
       // rendering at full strength as the planet moves farther from the camera.
-      if (screenRadius >= 1 && (hasCloudLayers || curtainsActive)) weather?.advance(elapsedHours, curtainsActive);
+      if (screenRadius >= 1 && (hasCloudLayers || auroraActive)) weather?.advance(elapsedHours, auroraActive);
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       if (hasAuroraLayers) optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
       for (let source = 0; source < lights.length; source++) {

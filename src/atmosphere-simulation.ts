@@ -232,7 +232,8 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
         const target = whole + 1;
         // A newly opened system can start at an already-running simulation clock.
         if (target < simulation.tick || target - simulation.tick > simulation.history + 1) {
-          simulation.tick = target - simulation.history;
+          // Include both interpolation endpoints, just as at the initial epoch.
+          simulation.tick = whole - simulation.history;
           simulation.model = undefined;
         }
         simulation.model ??= simulation.create();

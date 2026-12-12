@@ -1,6 +1,6 @@
 import { auroraWidth, auroraCurtainCount } from './aurora-field';
 import { auroraIntegralLookup } from './aurora-integral';
-import { auroraBands, auroraBandScales, auroraLatitudeRange, auroraMorphologies, nitrogenColor, quietOval } from './aurora-profile';
+import { auroraBands, auroraBandScales, auroraLatitudeRange, auroraMorphologies, nitrogenColor } from './aurora-profile';
 
 const { terrestrial: earth, giant } = auroraMorphologies;
 const glsl3 = (values: readonly number[]) => values.map(x => x.toFixed(2)).join(', ');
@@ -115,6 +115,12 @@ export const auroraShader = /* glsl */ `
       float latitudeStep = degrees(footCos / sqrt(max(1e-6, 1.0 - footCos * footCos))) *
         (1.5 * radialStep - dot(magnetic.xz, magneticStep.xz) / horizontal) / radius;
       if (abs(latitudeOffset) > (hydrogen ? ${giant.cutoff.toFixed(1)} : ${earth.cutoff.toFixed(1)}) + 0.5 * abs(latitudeStep)) return vec3(0.0);
+      float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
+      float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
+        (6.2831853 * horizontal * radius);
+      float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
+      float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
+      vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
       float height = (radius - parameters.x) / parameters.w;
       vec2 altitude = vec2(height, radialStep / parameters.w);
       AuroraBandGeometry primaryBand = auroraBandGeometry(altitude,
@@ -125,91 +131,63 @@ export const auroraShader = /* glsl */ `
         redBand = auroraBandGeometry(altitude, vec3(${auroraBands.oxygenRed.join(', ')}));
         nitrogenBand = auroraBandGeometry(altitude, vec3(${auroraBands.nitrogen.join(', ')}));
       }
+      vec3 offsets = hydrogen ? vec3(${glsl3(giant.offsets)}) : vec3(${glsl3(earth.offsets)});
+      vec3 strengths = hydrogen ? vec3(${giant.strengths.map(x => x.toFixed(2)).join(', ')}) : vec3(${earth.strengths.map(x => x.toFixed(2)).join(', ')});
+      float diffuseWidth = hydrogen ? ${giant.diffuseWidth.toFixed(2)} : ${earth.diffuseWidth.toFixed(2)};
+      float diffuseStrength = hydrogen ? ${giant.diffuseStrength.toFixed(2)} : ${earth.diffuseStrength.toFixed(2)};
       vec3 column = vec3(0.0);
-      #if ATMOSPHERE_HYDROGEN != 1
-        float quiet = quietFraction[layer];
-      #endif
-      // The broad oval needs no longitudinal atlas. Keep the same band
-      // geometry and path integral when active precipitation fades out.
-      #if ATMOSPHERE_HYDROGEN != 1
-        if (quiet < 1.0 && weatherReady)
-      #endif
-      {
-        float longitude = atan(magnetic.x, magnetic.z) / 6.2831853;
-        float longitudeStep = (magnetic.z * magneticStep.x - magnetic.x * magneticStep.z) /
-          (6.2831853 * horizontal * radius);
-        float row = weatherRows[layer] + (magnetic.y < 0.0 ? 0.5 : 1.5);
-        float longitudeScale = ${auroraWidth.toFixed(1)} / weatherGrid.x;
-        vec2 uv = vec2(longitude * longitudeScale + 0.5 / weatherGrid.x, row / weatherGrid.z);
-        vec3 offsets = hydrogen ? vec3(${glsl3(giant.offsets)}) : vec3(${glsl3(earth.offsets)});
-        vec3 strengths = hydrogen ? vec3(${giant.strengths.map(x => x.toFixed(2)).join(', ')}) : vec3(${earth.strengths.map(x => x.toFixed(2)).join(', ')});
-        float diffuseWidth = hydrogen ? ${giant.diffuseWidth.toFixed(2)} : ${earth.diffuseWidth.toFixed(2)};
-        float diffuseStrength = hydrogen ? ${giant.diffuseStrength.toFixed(2)} : ${earth.diffuseStrength.toFixed(2)};
-        float capActivity = 0.0;
-        vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
-        for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
-          vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
-          vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
-          capActivity += arc.g * strengths[curtain];
-          float strength = strengths[curtain] * arc.b;
-          float diffuse = strengths[curtain] * arc.g * diffuseStrength;
-          // Preserve the polar contribution, but skip the two neighboring
-          // atlas reads when no emission band would pass its original cutoff.
-          if (strength <= .001 && diffuse <= .001
-            && (hydrogen || diffuse + .09 * strength <= .001)) continue;
-          float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
-          // The two normalized atlas centers can differ by at most one.
-          // Reject a curtain only when even that maximum slope cannot reach it.
-          if (abs(offset) > 3.0 * diffuseWidth + 0.5 * (abs(latitudeStep) + ${(2 * auroraLatitudeRange).toFixed(1)}) + 1e-5) continue;
-          // Use a symmetric secant of the moving curtain, rather than a
-          // one-sided derivative, over the wider integration segment.
-          float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
-          float nextCenter = textureLod(weatherMap, sampleUv + shift, 0.0).r;
-          float arcStep = latitudeStep - (nextCenter - previousCenter) * ${(2 * auroraLatitudeRange).toFixed(1)};
-          if (abs(offset) > 3.0 * diffuseWidth + 0.5 * abs(arcStep)) continue;
-          float width = (hydrogen ? ${giant.width.toFixed(2)} : ${earth.width.toFixed(2)})
-            + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
-          vec2 lateral = vec2(offset, arcStep);
-          // Sharp and diffuse bands have different widths. The wider
-          // curtain rejection above is not sufficient to reject sharp bands.
-          // A bound on the lateral coordinate avoids evaluating up to three
-          // Gaussian columns whose original support is provably empty.
-          bool sharp = abs(offset) <= 4.00001 * width + .5 * abs(arcStep)
-            + 1e-5 * (1.0 + abs(offset) + .5 * abs(arcStep));
-          if (hydrogen) {
-            if (sharp && strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
-            if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
-          } else {
-            if (sharp && strength > .001) {
-              column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
-              if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, nitrogenBand);
-            }
-            // Upper oxygen emission is a broad veil, not a second sharp rim.
-            if (diffuse > .001) column.x += .45 * diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
-            if (diffuse + .09 * strength > .001) column.y += (diffuse + .09 * strength) * auroraBandColumn(lateral / diffuseWidth, altitude, redBand);
+      float capActivity = 0.0;
+      vec2 shift = vec2(0.5 * longitudeStep * longitudeScale, 0.0);
+      for (int curtain = 0; curtain < ${auroraCurtainCount}; curtain++) {
+        vec2 sampleUv = uv + vec2(0.0, 2.0 * float(curtain) / weatherGrid.z);
+        vec4 arc = textureLod(weatherMap, sampleUv, 0.0);
+        capActivity += arc.g * strengths[curtain];
+        float strength = strengths[curtain] * arc.b;
+        float diffuse = strengths[curtain] * arc.g * diffuseStrength;
+        // Preserve the polar contribution, but skip the two neighboring
+        // atlas reads when no emission band would pass its original cutoff.
+        if (strength <= .001 && diffuse <= .001
+          && (hydrogen || diffuse + .09 * strength <= .001)) continue;
+        float offset = latitudeOffset - offsets[curtain] - (arc.r * 2.0 - 1.0) * ${auroraLatitudeRange.toFixed(1)};
+        // The two normalized atlas centers can differ by at most one.
+        // Reject a curtain only when even that maximum slope cannot reach it.
+        if (abs(offset) > 3.0 * diffuseWidth + 0.5 * (abs(latitudeStep) + ${(2 * auroraLatitudeRange).toFixed(1)}) + 1e-5) continue;
+        // Use a symmetric secant of the moving curtain, rather than a
+        // one-sided derivative, over the wider integration segment.
+        float previousCenter = textureLod(weatherMap, sampleUv - shift, 0.0).r;
+        float nextCenter = textureLod(weatherMap, sampleUv + shift, 0.0).r;
+        float arcStep = latitudeStep - (nextCenter - previousCenter) * ${(2 * auroraLatitudeRange).toFixed(1)};
+        if (abs(offset) > 3.0 * diffuseWidth + 0.5 * abs(arcStep)) continue;
+        float width = (hydrogen ? ${giant.width.toFixed(2)} : ${earth.width.toFixed(2)})
+          + arc.b * (hydrogen ? ${giant.widthActivity.toFixed(2)} : ${earth.widthActivity.toFixed(2)});
+        vec2 lateral = vec2(offset, arcStep);
+        // Sharp and diffuse bands have different widths. The wider
+        // curtain rejection above is not sufficient to reject sharp bands.
+        // A bound on the lateral coordinate avoids evaluating up to three
+        // Gaussian columns whose original support is provably empty.
+        bool sharp = abs(offset) <= 4.00001 * width + .5 * abs(arcStep)
+          + 1e-5 * (1.0 + abs(offset) + .5 * abs(arcStep));
+        if (hydrogen) {
+          if (sharp && strength > .001) column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
+          if (diffuse > .001) column.x += diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
+        } else {
+          if (sharp && strength > .001) {
+            column.x += strength * auroraBandColumn(lateral / width, altitude, primaryBand);
+            if (arc.a * arc.a * strength > .001) column.z += arc.a * arc.a * strength * auroraBandColumn(lateral / width, altitude, nitrogenBand);
           }
+          // Upper oxygen emission is a broad veil, not a second sharp rim.
+          if (diffuse > .001) column.x += .45 * diffuse * auroraBandColumn(lateral / diffuseWidth, altitude, primaryBand);
+          if (diffuse + .09 * strength > .001) column.y += (diffuse + .09 * strength) * auroraBandColumn(lateral / diffuseWidth, altitude, redBand);
         }
-        // A broad, patchy polar component, especially important for giant
-        // planets. Fade longitude dependence at the coordinate singularity.
-        float capWidth = hydrogen ? ${giant.capWidth.toFixed(2)} : ${earth.capWidth.toFixed(2)};
-        float capOffset = hydrogen ? ${giant.capOffset.toFixed(2)} : ${earth.capOffset.toFixed(2)};
-        float capStrength = hydrogen ? ${giant.capStrength.toFixed(3)} : ${earth.capStrength.toFixed(3)};
-        float capEnergy = capStrength * mix(.18, clamp(capActivity, 0.0, 1.0), smoothstep(.002, .025, horizontal));
-        vec2 cap = vec2(latitudeOffset - capOffset, latitudeStep) / capWidth;
-        column.x += capEnergy * auroraBandColumn(cap, altitude, primaryBand);
       }
-      #if ATMOSPHERE_HYDROGEN != 1
-        column *= 1.0 - quiet;
-        if (quiet > 0.0 && abs(latitudeOffset) <= ${(4 * quietOval.width + .001).toFixed(3)} + .5 * abs(latitudeStep)) {
-          // The widest supported Gaussian spans four widths on each side.
-          // Reject only if the entire step misses the broad oval.
-          vec2 lateral = vec2(latitudeOffset, latitudeStep) / ${quietOval.width};
-          vec3 oval = vec3(auroraBandColumn(lateral, altitude, primaryBand),
-            ${quietOval.red} * auroraBandColumn(lateral, altitude, redBand),
-            ${quietOval.nitrogen} * auroraBandColumn(lateral, altitude, nitrogenBand));
-          column += oval * (quiet * (.75 + .25 * magnetic.x));
-        }
-      #endif
+      // A broad, patchy polar component, especially important for giant
+      // planets. Fade longitude dependence at the coordinate singularity.
+      float capWidth = hydrogen ? ${giant.capWidth.toFixed(2)} : ${earth.capWidth.toFixed(2)};
+      float capOffset = hydrogen ? ${giant.capOffset.toFixed(2)} : ${earth.capOffset.toFixed(2)};
+      float capStrength = hydrogen ? ${giant.capStrength.toFixed(3)} : ${earth.capStrength.toFixed(3)};
+      float capEnergy = capStrength * mix(.18, clamp(capActivity, 0.0, 1.0), smoothstep(.002, .025, horizontal));
+      vec2 cap = vec2(latitudeOffset - capOffset, latitudeStep) / capWidth;
+      column.x += capEnergy * auroraBandColumn(cap, altitude, primaryBand);
       float scale = parameters.z / parameters.w;
       if (hydrogen) {
         return layerColors[layer] * (scale * ${auroraBandScales.hydrogen.toFixed(2)} * column.x);
