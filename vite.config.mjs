@@ -24,6 +24,7 @@ export default defineConfig(({ command }) => {
   };
   return {
     plugins: [react()],
+    resolve: { dedupe: ['react', 'react-dom'] },
     define: { __BUILD_INFO__: JSON.stringify(buildInfo) },
   };
 });
