@@ -77,6 +77,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
+    if (layer.kind === 'aurora' && layer.intensity <= 0) return [];
     const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);
     const slices = layer.kind === 'aurora' ? 12 : 1;
     return Array.from({ length: slices }, (_, slice) => {
@@ -96,7 +97,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           : [
             emission('oxygenGreen', layer.color),
             emission('oxygenRed', layer.upperColor ?? layer.color),
-            emission('nitrogen', nitrogenColor),
+            emission('nitrogen', nitrogenColor.map(c => c * (layer.nitrogen ?? 1))),
           ];
       }
       return { layer, mask, radius, halfSlice, bands };

@@ -1,6 +1,7 @@
 import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
-import { hash, mix, TAU } from './spherical-noise';
+import { magneticAxis } from './space-weather';
+import { mix, TAU } from './spherical-noise';
 import { auroraMorphology, auroraLatitudeRange } from './aurora-profile';
 
 export const layerTextureWidth = 768;
@@ -24,10 +25,10 @@ export function createAtmosphereTexture(
     const layerSeed = seed + (index + 1) * 31337;
     const hydrogen = layer.kind === 'aurora' && layer.spectrum === 'hydrogen';
     const profile = auroraMorphology(hydrogen);
-    const arcs = layer.kind === 'aurora' ? initialAuroraState(layerSeed, hydrogen) : undefined;
+    const arcs = layer.kind === 'aurora' && layer.intensity > 0 ? initialAuroraState(layerSeed, hydrogen) : undefined;
+    if (layer.kind === 'aurora' && !arcs) continue;
     const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
-    const tilt = .12 + .12 * hash(11, 0, 0, seed);
-    const azimuth = TAU * hash(12, 0, 0, seed);
+    const { tilt, azimuth } = magneticAxis(seed);
     const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
     for (let row = 0; row < height; row++) {
       const weatherRow = clouds ? row / (height - 1) * (clouds.height - 1) : 0;

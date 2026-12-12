@@ -16,6 +16,8 @@ import { createAuroraIntegralTable, loadAuroraIntegralData } from './aurora-inte
 import { createTerrainHorizonBaker } from './terrain-horizon';
 import { appearanceColumnKey, createAtmosphereColumnTables } from './atmosphere-column';
 import { surfaceAssetKey, type createStartupAssets } from './startup-assets';
+import { auInSceneUnits } from './stellar-system';
+import { auroralState, magneticAxis, addWind } from './space-weather';
 import { hash, TAU } from './spherical-noise';
 import type { RadiancePolicy } from './radiance-policy';
 import { createBlackHoleRenderer } from './black-hole-renderer';
@@ -108,6 +110,8 @@ function opticalUniforms() {
     aerosolAsymmetry: { value: new Vector3() },
     absorptionCoefficient: { value: new Vector3() },
     emission: { value: new Vector3() },
+    diffuseAurora: { value: new Vector3() },
+    nitrogenYield: { value: [] as number[] },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
     weatherReady: { value: false },
@@ -226,6 +230,10 @@ function createPlanetMesh(
   let weatherOffset = 0;
   let hasCloudLayers = false;
   let hasAuroraLayers = false;
+  let auroraActive = false;
+  let lastWeatherHours = NaN;
+  let magnetic: AtmosphereOptics['weather'];
+  let emissionLayers: readonly AtmosphereLayer[] = [];
   let weather: ReturnType<ReturnType<typeof createAtmosphereUpdates>['create']> | undefined;
   let solarTable: ReturnType<typeof solarBaker.acquire> | undefined;
   let solarKey = '';
@@ -343,6 +351,11 @@ function createPlanetMesh(
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
+      emissionLayers = layers;
+      magnetic = planet.appearance.atmosphere?.weather;
+      lastWeatherHours = NaN;
+      auroraActive = hasAuroraLayers;
+      optics.diffuseAurora.value.setScalar(0);
       group.position.set(...planet.position);
       group.scale.setScalar(planet.radius);
       const angles: Vec3 = planet.rotation ?? [0, 0, 0];
@@ -382,8 +395,8 @@ function createPlanetMesh(
       optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
       optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
       optics.hydrogenAuroras.value = layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen');
-      const tilt = (.12 + .12 * hash(11, 0, 0, seed));
-      const azimuth = TAU * hash(12, 0, 0, seed);
+      optics.nitrogenYield.value = layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0);
+      const { tilt, azimuth } = magneticAxis(seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
       const boundaries = atmosphereBoundaries(planet.appearance.atmosphere);
       optics.layerParameters.value = layers.map(layer => {
@@ -422,6 +435,13 @@ function createPlanetMesh(
       const gasGiantDefine = Number(gasGiant);
       const solarTableDefine = Number(optics.atmosphereRadius.value > 1);
       const mediaDefines = atmosphereMediaDefines(layers);
+      // Only the transport pass evaluates diffuse emission. Keep its
+      // specialization out of the surface, proxy and composite programs.
+      if (Boolean(atlasMaterial.defines.DIFFUSE_AURORA) !== Boolean(magnetic?.diffuseEmission)) {
+        if (magnetic?.diffuseEmission) atlasMaterial.defines.DIFFUSE_AURORA = 1;
+        else delete atlasMaterial.defines.DIFFUSE_AURORA;
+        atlasMaterial.needsUpdate = true;
+      }
       for (const material of [surfaceMaterial, atmosphereMaterial, proxySurface, proxyAtmosphere, atlasMaterial]) {
         const { defines } = material;
         if (defines.ATMOSPHERE_LAYERS === layers.length && defines.ATMOSPHERE_BOUNDARIES === boundaries.length
@@ -478,7 +498,32 @@ function createPlanetMesh(
       // fills the screen; the baked horizon remains an approximate shadow.
       optics.terrainHorizonReady.value = useHorizon && Boolean(horizon?.ready);
       if (cloudDetail && hasCloudLayers && optics.weatherReady.value) cloudNoise.bake();
-      if (hasAuroraLayers && optics.weatherReady.value) auroraIntegral.prepare();
+      if (magnetic && elapsedHours !== lastWeatherHours) {
+        lastWeatherHours = elapsedHours;
+        const { x, y, z } = group.position;
+        const flux = { pressure: 0, coupled: 0, transient: 0 };
+        for (const light of lights) {
+          if (!light.wind) continue;
+          const [a, b, c] = light.position;
+          addWind(flux, light.wind, Math.hypot(x - a, y - b, z - c) / auInSceneUnits, elapsedHours);
+        }
+        const state = auroralState(magnetic, flux);
+        if (magnetic.diffuseEmission) {
+          optics.diffuseAurora.value.set(...magnetic.diffuseEmission).multiplyScalar(state.diffuse);
+        }
+        auroraActive = false;
+        for (let i = 0; i < emissionLayers.length; i++) {
+          const layer = emissionLayers[i];
+          if (layer.kind !== 'aurora') continue;
+          const parameters = optics.layerParameters.value[i];
+          if (layer.peakIntensity !== undefined) {
+            parameters.y = state.latitude;
+            parameters.z = state.strength * layer.peakIntensity;
+          }
+          auroraActive ||= parameters.z > 0;
+        }
+      }
+      if (auroraActive && optics.weatherReady.value) auroraIntegral.prepare();
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
         weatherOffset + (elapsedHours % 10) * TAU / 10,
@@ -487,7 +532,7 @@ function createPlanetMesh(
       optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
       // Skip simulation updates for subpixel planets. An existing atlas keeps
       // rendering at full strength as the planet moves farther from the camera.
-      if (screenRadius >= 1) weather?.advance(elapsedHours);
+      if (screenRadius >= 1 && (hasCloudLayers || auroraActive)) weather?.advance(elapsedHours, auroraActive);
       optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       if (hasAuroraLayers) optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
       for (let source = 0; source < lights.length; source++) {
@@ -894,6 +939,12 @@ export function createSystemLayer(
           const defines = { ATMOSPHERE_LAYERS: layers, ATMOSPHERE_BOUNDARIES: atmosphereBoundaries(appearance.atmosphere).length,
             PLANET_GAS_GIANT: giant, USE_SOLAR_TRANSMISSION_TABLE: Number(radius > 1), PLANET_TRANSPORT_ATLAS: 1,
             ...atmosphereMediaDefines(appearance.atmosphere?.layers ?? []) };
+          const bakeDefines = appearance.atmosphere?.weather?.diffuseEmission ? { ...defines, DIFFUSE_AURORA: 1 } : defines;
+          const bakeKey = JSON.stringify(bakeDefines);
+          if (radius > 1 && !variants.has('bake' + bakeKey)) {
+            variants.add('bake' + bakeKey);
+            add(atmosphereAtlasBakeShader, bakeDefines);
+          }
           const key = JSON.stringify(defines);
           if (variants.has(key)) continue;
           variants.add(key);
@@ -901,7 +952,6 @@ export function createSystemLayer(
           if (radius > 1) {
             add(atmosphereShader, defines, true);
             add(atmosphereShader, defines, true, true);
-            add(atmosphereAtlasBakeShader, defines);
           }
         }
         add(gasDeckShader, {});

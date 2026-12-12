@@ -4,7 +4,7 @@ import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 export type AtmosphereAtlas = Pick<ReturnType<typeof createAtmosphereSimulation>, 'data' | 'width' | 'height' | 'cloudRows' | 'layerRows'>;
 
 export type AtmosphereRequest =
-  | { id: number; hours: number; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance } }
+  | { id: number; hours: number; auroraActive: boolean; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance } }
   | { id: number; release: true };
 
 export interface AtmosphereResult {
@@ -26,7 +26,7 @@ self.addEventListener('message', ({ data }: MessageEvent<AtmosphereRequest>) => 
     simulations.set(id, simulation);
   }
   const result: AtmosphereResult = { id };
-  if (simulation?.advance(data.hours)) {
+  if (simulation?.advance(data.hours, data.auroraActive)) {
     const { width, height, cloudRows, layerRows } = simulation;
     const pixels = simulation.data.slice();
     result.atlas = { data: pixels, width, height, cloudRows, layerRows };

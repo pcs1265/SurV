@@ -151,6 +151,7 @@ const optics = /* glsl */ `
   uniform vec3 aerosolScattering;
   uniform vec3 aerosolAsymmetry;
   uniform vec3 emission;
+  uniform vec3 diffuseAurora;
   uniform vec2 emissionLayer;
   ${atmosphereColumnLookup}
   ${brunetonLookup}
@@ -173,6 +174,7 @@ const optics = /* glsl */ `
     uniform mat3 bodyToMagnetic;
     uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
+    uniform float nitrogenYield[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
     bool isHydrogenAurora(int layer) {
       #if ATMOSPHERE_HYDROGEN == 2
@@ -464,6 +466,14 @@ const optics = /* glsl */ `
       bool hasCloud=cloudDepth>0.0;
       vec3 through=hasCloud?clearThrough*exp(-cloudDepth):clearThrough;
       vec3 localEmission=dynamicLight+emission*glow;
+      #ifdef DIFFUSE_AURORA
+      if(glow>0.0 && any(greaterThan(diffuseAurora,vec3(0.0)))) {
+        // Broad irregular precipitation without a dipolar footprint.
+        vec3 n=frame.bodyClosest+.5*(front+end)*frame.bodySlope;
+        float precipitation=smoothstep(-.48,.66,n.x*n.y*3.0+n.z-.35*n.x);
+        localEmission+=diffuseAurora*(glow*precipitation);
+      }
+      #endif
       vec3 weight=vec3(1.0),clearWeight=vec3(1.0);
       if(hasCloud||any(greaterThan(localEmission,vec3(0.0)))){
         weight=sourceWeight(tau+vec3(cloudDepth),through);

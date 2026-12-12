@@ -1,4 +1,5 @@
 import { radiansPerDegree, type ReferencePlane } from './celestial-rotation';
+import { stellarWind } from './space-weather';
 import { rgbWavelengths, type SceneLight, type Vec3 } from './space-scene';
 
 export const earthRadiusKm = 6378.1;
@@ -132,6 +133,7 @@ export function createStellarLight(centralStar = star, position: Vec3 = [0, 0, 0
     position,
     radius: centralStar.radiusSolar * solarRadiusKm / earthRadiusKm,
     color: stellarColor(centralStar.temperatureK),
+    wind: stellarWind(centralStar),
     irradiance: luminosityOf(centralStar) * auInSceneUnits ** 2,
     photosphere: centralStar.photosphere,
   };

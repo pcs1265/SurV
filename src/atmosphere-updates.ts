@@ -46,20 +46,20 @@ export function createAtmosphereUpdates(invalidate: () => void) {
       let previousCloud = NaN, previousAurora = NaN;
       let fallback: ReturnType<typeof createAtmosphereSimulation> | undefined;
       return {
-        advance(hours: number) {
+        advance(hours: number, auroraActive = true) {
           if (unavailable) {
             fallback ??= createAtmosphereSimulation(input.layers, input.appearance);
-            if (fallback.advance(hours)) receive(fallback);
+            if (fallback.advance(hours, auroraActive)) receive(fallback);
             return;
           }
           if (pending.has(id)) return;
           const cloud = hasClouds ? atmosphereFrame(hours, 'cloud') : 0;
-          const aurora = hasAurora ? atmosphereFrame(hours, 'aurora') : 0;
+          const aurora = hasAurora && auroraActive ? atmosphereFrame(hours, 'aurora') : -Infinity;
           if (cloud === previousCloud && aurora === previousAurora) return;
           previousCloud = cloud;
           previousAurora = aurora;
           pending.set(id, atlas => { if (atlas) receive(atlas); });
-          post({ id, hours, input: initialized ? undefined : input });
+          post({ id, hours, auroraActive, input: initialized ? undefined : input });
           initialized = true;
         },
         dispose() {

@@ -1,5 +1,7 @@
 import { planets, planetPhysicalMetrics, type Planet } from './planets';
-import { luminosityOf, solarRadiusAu, star, type Orbit, type Star } from './stellar-system';
+import { createSystemSimulation } from './system-simulation';
+import { stellarWind, addWind, maximumWind } from './space-weather';
+import { auInSceneUnits, luminosityOf, solarRadiusAu, star, type Orbit, type Star } from './stellar-system';
 import type { Vec3 } from './space-scene';
 import { blackHole, type BlackHole } from './black-hole';
 import { binaryStabilityLimits } from './binary-stability';
@@ -110,7 +112,7 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
     const opticalDensity = between(random, [.35, 1.8]);
     const number = (binaryLayout?.firstSlot ?? 1) + slot;
     const planet: Planet = {
-      ...preset, id: `p-${number}`, name: `${name} ${String.fromCharCode(97 + number)}`,
+      ...preset, fieldMicrotesla: undefined, id: `p-${number}`, name: `${name} ${String.fromCharCode(97 + number)}`,
       code: `${code}-${String(number).padStart(2, '0')}`,
       appearance: { ...preset.appearance, seed: Math.floor(random() * 1000000), surfaceVariant },
       atmosphere: {
@@ -284,6 +286,24 @@ export const systems: readonly StarSystem[] = [
   generateReferenceBinary(64),
   ...Array.from({ length: 64 }, (_, index) => generateExpandedSystem(index + 65)),
 ];
+
+// Previews use the same epoch and stellar distances as the live scene.
+// The single-star periapsis bound excludes permanently dark shells.
+for (const system of systems) {
+  if (!system.star || system === orionSystem) continue;
+  const states = createSystemSimulation(system).stateAt(0);
+  const sources = (system.binary ? [system.star, system.binary.companion] : [system.star])
+    .map(body => ({ wind: stellarWind(body), position: states.get(body.id)!.position }));
+  for (const planet of system.planets) {
+    const [x, y, z] = states.get(planet.id)!.position;
+    const periapsis = planet.orbit.semiMajorAxisAu * (1 - planet.orbit.eccentricity);
+    const flux = { pressure: 0, coupled: 0, transient: 0 };
+    for (const { wind, position: [a, b, c] } of sources) {
+      addWind(flux, wind, Math.hypot(x - a, y - b, z - c) / auInSceneUnits, 0);
+    }
+    planet.windAtEpoch = { ...flux, maximum: system.binary ? Infinity : maximumWind(sources[0].wind, periapsis) };
+  }
+}
 
 export function distanceFromOrion(system: StarSystem) {
   return Math.hypot(...system.position.map((coordinate, axis) => coordinate - orionSystem.position[axis]));

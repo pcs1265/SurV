@@ -194,7 +194,7 @@ export const auroraShader = /* glsl */ `
       }
       return scale * (layerColors[layer] * (${auroraBandScales.oxygenGreen.toFixed(2)} * column.x)
         + upperColors[layer] * (${auroraBandScales.oxygenRed.toFixed(2)} * column.y)
-        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * column.z));
+        + vec3(${nitrogenColor.map(color => color.toFixed(2)).join(', ')}) * (${auroraBandScales.nitrogen.toFixed(2)} * nitrogenYield[layer] * column.z));
     }
 
 
