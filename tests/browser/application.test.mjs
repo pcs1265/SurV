@@ -150,6 +150,16 @@ test('production application navigation and rendering', {timeout:900000}, async(
       return field.top===canvas.top&&field.bottom===canvas.bottom&&field.top<stage.top&&field.bottom>stage.bottom;
     })()`),true,'galaxy markers extend through the HUD to the canvas bounds');
     const initial=await record('galaxy');
+    stage='observation display toggle';
+    await click('.display-toggle');
+    await waitFor(visible('.explorer[data-immersive="true"]'),'immersive mode');
+    assert.equal(await evaluate(visible('.galaxy-marker[aria-pressed="true"] .marker-callout')),false);
+    assert.equal(await evaluate(visible('.explorer-bar')),false);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await waitFor(visible('.explorer-bar'),'restore controls');
+    await waitFor(visible('.galaxy-marker[aria-pressed="true"] .marker-callout'),'restore labels');
+    report.checks.push('immersive mode and Escape');
     stage='galaxy zoom and reset';
     await openMenu('camera');
     await click('#explorer-camera button[aria-label="확대"]');

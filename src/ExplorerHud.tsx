@@ -24,8 +24,8 @@ export interface TargetPanel {
   name: string;
   code: string;
   metadata: string;
-  primary: { href: string; label: string };
-  secondary: { href: string; label: string };
+  primary: { href: string; label: string; icon?: 'orbit' };
+  secondary: { href: string; label: string; icon?: 'list' };
 }
 
 const menus = [
@@ -64,6 +64,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   children: ReactNode;
 }) {
   const [menu, setMenu] = useState<ExplorerMenu | 'graphics' | null>('target');
+  const [immersive, setImmersive] = useState(false);
+  const displayToggle = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState('');
   const buttons = useRef<Partial<Record<ExplorerMenu, HTMLButtonElement | null>>>({});
   const input = useRef<HTMLInputElement>(null);
@@ -72,7 +74,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   const targetHeading = useRef<HTMLHeadingElement>(null);
   const graphicsEntry = useRef<HTMLButtonElement>(null);
   const graphicsBack = useRef<HTMLButtonElement>(null);
-  const open = (id: ExplorerMenu | 'graphics') => active && menu === id;
+  const open = (id: ExplorerMenu | 'graphics') => active && !immersive && menu === id;
   const graphicsOpen = open('graphics');
   const filtered = useMemo(() => searchTargets(entries, query), [entries, query]);
   const directoryOpen = open('directory');
@@ -102,14 +104,26 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   }, [markerSelection]);
 
   useEffect(() => {
-    if (!active || busy) return;
+    if (!active) {
+      setImmersive(false);
+      return;
+    }
+    if (busy) return;
     function shortcut(event: KeyboardEvent) {
       const element = event.target;
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
-        || event.key !== '/' || (element instanceof HTMLElement
+        || event.repeat || (element instanceof HTMLElement
           && (element.isContentEditable || element.closest('input, textarea, select')))) return;
+      if (event.code === 'KeyH' || event.key.toLowerCase() === 'h' || (immersive && event.key === 'Escape')) {
+        event.preventDefault();
+        setImmersive(current => !current);
+        displayToggle.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key !== '/') return;
       event.preventDefault();
-      if (menu === 'directory') input.current?.focus({ preventScroll: true });
+      setImmersive(false);
+      if (menu === 'directory' && !immersive) input.current?.focus({ preventScroll: true });
       else {
         focusSearchOnOpen.current = true;
         setMenu('directory');
@@ -117,7 +131,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [active, busy, menu]);
+  }, [active, busy, menu, immersive]);
 
   function closeMenu(id: ExplorerMenu) {
     setMenu(null);
@@ -150,9 +164,9 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   }
 
   return (
-    <section className="viewer explorer" hidden={!active && !pending} data-pending={pending} inert={pending} aria-labelledby="explorer-title"
+    <section className="viewer explorer" hidden={!active && !pending} data-immersive={immersive} data-pending={pending} inert={pending} aria-labelledby="explorer-title"
       onKeyDown={event => {
-        if (event.key !== 'Escape' || !menu) return;
+        if (immersive || event.key !== 'Escape' || !menu) return;
         event.preventDefault();
         if (menu === 'graphics') backToSettings();
         else closeMenu(menu);
@@ -161,6 +175,14 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         <h1 key={title} id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p key={subtitle}>{subtitle}</p>
       </div>
+      <button type="button" className="display-toggle" ref={displayToggle}
+        aria-label={immersive ? '표시 복원' : '화면 정리'} aria-keyshortcuts="H"
+        title={immersive ? '화면 표시 복원 (H)' : '화면 정리 (H)'}
+        onClick={() => setImmersive(current => !current)}>
+        <ExplorerIcon name="layers" />
+        <span>{immersive ? '표시 복원' : '화면 정리'}</span>
+        <kbd aria-hidden="true">H</kbd>
+      </button>
       <div className="explorer-footer">
         <nav className="explorer-bar" aria-label="탐색 메뉴">
           {menus.map(({ id, label }) => (
@@ -204,15 +226,21 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           <nav className="planet-strip" aria-label="행성 바로 관측" inert={busy}>
             {planets.map(planet => (
               <a key={planet.id} href={planet.href} title={planet.name} aria-label={planet.name + ' 관측'}
-                aria-current={planet.href === window.location.hash ? 'page' : undefined}>
+                aria-current={planet.id === selectedId ? 'page' : undefined}>
                 {planet.icon}<span>{planet.name}</span>
               </a>
             ))}
           </nav>
         )}
         <div className="explorer-actions" inert={busy}>
-          <a className="explorer-primary" href={target.primary.href}>{target.primary.label}</a>
-          <a className="details-link" href={target.secondary.href}>{target.secondary.label}</a>
+          <a className="explorer-primary" href={target.primary.href}>
+            <ExplorerIcon name={target.primary.icon ?? 'camera'} />
+            {target.primary.label}
+          </a>
+          <a className="details-link" href={target.secondary.href}>
+            <ExplorerIcon name={target.secondary.icon ?? 'info'} />
+            {target.secondary.label}
+          </a>
         </div>
       </section>
       <section className="explorer-menu-panel explorer-tools hud-panel" id="explorer-camera" aria-label="시점 조작"

@@ -166,7 +166,7 @@ function requestedView(route: Route): { system: StarSystem; view: ObservationVie
 }
 
 const systemEntries: TargetEntry[] = systems.map(system => ({
-  id: system.id, name: system.name, description: system.architecture, code: system.code,
+  id: system.id, name: system.name, description: system.architecture, code: system.code, icon: <SystemIcon system={system} />,
   keywords: system.blackHole ? `${system.blackHole.type} ${system.blackHole.catalogName}`
     : [system.star.type, system.binary?.companion.type, system.binary?.companion.name].filter(Boolean).join(' '),
 }));
@@ -200,9 +200,9 @@ function systemTargets(system: StarSystem) {
 function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
   const bodyId = selectedBodyId ?? ('bodyId' in route ? route.bodyId : undefined);
   const central = system.binary && bodyId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
-  const directory = { href: systemHref(system), label: '행성 목록' };
-  const galaxy = { href: '#galaxy', label: '은하 지도' };
-  const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
+  const directory = { href: systemHref(system), label: '행성 목록', icon: 'list' } as const;
+  const galaxy = { href: '#galaxy', label: '은하 지도', icon: 'orbit' } as const;
+  const map = { href: systemHref(system, 'orbits'), label: '궤도 지도', icon: 'orbit' } as const;
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
   const planet = selectedBodyId ? system.planets.find(planet => planet.id === selectedBodyId)
     : route.page === 'observe' ? route.planet : undefined;
@@ -247,12 +247,11 @@ function Catalog({ system }: { system: StarSystem }) {
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="details-link primary-action" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
+        <a className="details-link primary-action" href={systemHref(system, 'orbits')}><ExplorerIcon name="orbit" />궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
           <h2 id="catalog-title">행성 목록</h2>
-          <span>반지름</span><span>평균 기온</span><span>궤도 긴반지름</span>
         </div>
         <ul className="planet-list">
           {planets.map(entry => (
@@ -602,8 +601,8 @@ export function App() {
                         <p className="type-label">{route.planet.type}</p>
                         <p className="summary">{route.planet.description}</p>
                         <div className="dossier-actions">
-                          <a className="details-link primary-action" href={systemHref(system, `planet/${route.planet.id}`)}>행성 관측</a>
-                          <a className="details-link" href={systemHref(system)}>행성 목록</a>
+                          <a className="details-link primary-action" href={systemHref(system, `planet/${route.planet.id}`)}><ExplorerIcon name="camera" />행성 관측</a>
+                          <a className="details-link" href={systemHref(system)}><ExplorerIcon name="list" />행성 목록</a>
                         </div>
                       </div>
                       <PlanetPreview className="dossier-planet" planet={route.planet} />
@@ -624,7 +623,7 @@ export function App() {
                         )}
                         <div className="dossier-actions">
                           <a className="details-link primary-action" href={centralHref(system, true, centralId)}>
-                            {system.blackHole ? '블랙홀 관측' : '항성 관측'}
+                            <ExplorerIcon name="camera" />{system.blackHole ? '블랙홀 관측' : '항성 관측'}
                           </a>
                         </div>
                       </div>
