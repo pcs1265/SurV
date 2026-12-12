@@ -5,6 +5,7 @@ import { planetAppearance, planets } from '../../src/planets.ts';
 import { star, auInSceneUnits } from '../../src/stellar-system.ts';
 import { systems } from '../../src/galaxy.ts';
 import { createSystemSimulation } from '../../src/system-simulation.ts';
+import { createAtmosphereTexture } from '../../src/atmosphere-layers.ts';
 import { createAtmosphereSimulation } from '../../src/atmosphere-simulation.ts';
 
 const wind = stellarWind(star);
@@ -32,16 +33,52 @@ test('stronger wind moves the oval equatorward, weak fields require transient pr
   const weak = magnetosphere(planets[1]);
   const quiet = { pressure: 1, coupled: 0, transient: 0 };
   const storm = { pressure: 25, coupled: 20, transient: 24 };
-  assert.equal(auroralState(dipole, quiet).strength, 0);
-  assert.ok(auroralState(dipole, storm).strength > 0);
+  const calm = auroralState(dipole, quiet);
+  const active = auroralState(dipole, storm);
+  assert.ok(calm.strength > 0 && calm.strength < active.strength / 100);
+  assert.equal(calm.quietFraction, 1);
+  assert.ok(active.quietFraction > 0 && active.quietFraction < 1);
+  assert.equal(auroralState(dipole, sample(0, 0)).strength, 0);
   assert.ok(auroralState(dipole, storm).latitude < auroralState(dipole, quiet).latitude);
   assert.equal(auroralState(weak, storm).strength, 0);
   assert.ok(auroralState(weak, storm).diffuse > 0);
   assert.equal(auroralState(weak, { ...storm, transient: 0 }).diffuse, 0);
   assert.ok(auroralState(magnetosphere(planets[2]), quiet).strength > 0);
   const sequence = Array.from({ length: 720 }, (_, hour) => auroralState(dipole, sample(.74, hour)).strength);
-  assert.ok(sequence.includes(0) && Math.max(...sequence) > 1);
+  assert.ok(Math.min(...sequence) > 0 && Math.min(...sequence) < .005 && Math.max(...sequence) > 1);
   assert.notDeepEqual(magneticAxis(18), magneticAxis(77));
+});
+
+test('background varies continuously through the curtain threshold and fades with the wind', () => {
+  const dipole = magnetosphere(planets[0]);
+  const response = coupled => auroralState(dipole, { pressure: 2, coupled, transient: 0 });
+  const threshold = .92 ** 2;
+  const below = response(threshold - 1e-9);
+  const above = response(threshold + 1e-9);
+  assert.equal(below.quietFraction, 1);
+  assert.ok(above.quietFraction < 1);
+  assert.ok(Math.abs(below.strength - above.strength) < 1e-9);
+  assert.ok(Math.abs(above.strength * above.quietFraction - below.strength) < 1e-12);
+  const distant = { pressure: 1e-6, coupled: 0, transient: 0 };
+  const dim = auroralOptics(planets[0], distant, 1e-5);
+  assert.ok(dim.layer.intensity > 0 && dim.layer.intensity < below.strength * 1e-9);
+  assert.equal(auroralOptics(planets[0], sample(0, 0), 0), undefined);
+  assert.equal(auroralState(dipole, { ...distant, pressure: 1e9 }).strength, 0);
+});
+
+test('quiet oval appears in both hemispheres without drawing an equatorial band or driving the worker', () => {
+  const appearance = planetAppearance(planets[0]);
+  const layer = appearance.atmosphere.layers.find(layer => layer.kind === 'aurora');
+  assert.equal(layer.quietFraction, 1);
+  assert.ok(layer.intensity > 0);
+  const mask = createAtmosphereTexture([layer], appearance, 256, 128);
+  const row = 256 * 3;
+  assert.ok(mask.subarray(0, row * 40).some(Boolean));
+  assert.ok(!mask.subarray(row * 48, row * 80).some(Boolean));
+  assert.ok(mask.subarray(row * 88).some(Boolean));
+  assert.ok(!createAtmosphereTexture([{ ...layer, intensity: 0 }], appearance, 64, 32).some(Boolean));
+  const simulation = createAtmosphereSimulation([layer], appearance);
+  assert.equal(simulation.advance(0, layer.quietFraction < 1), false);
 });
 
 test('composition selects emitting bands and an absent atmosphere emits nothing', () => {
@@ -78,6 +115,7 @@ test('catalog epochs agree with moving stars including binaries and do not force
         const state = auroralState(magnetosphere(planet), flux);
         assert.equal(oval.intensity, oval.peakIntensity * state.strength);
         assert.equal(oval.latitude, state.latitude);
+        assert.equal(oval.quietFraction, state.quietFraction);
         assert.ok(!atmosphere.weather.diffuseEmission);
       }
       if (!modes.has(planet.type)) modes.set(planet.type, new Set());

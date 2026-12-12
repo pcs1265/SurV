@@ -73,8 +73,17 @@ export function auroralState({ field, internal }: Magnetosphere, flux: WindFlux)
   const coupling = clamp((standoff - 1.2) / 3);
   const latitude = Math.acos(1 / Math.sqrt(clamp(.8 * standoff, 2, 18))) * 180 / Math.PI;
   const driven = clamp((Math.sqrt(clamp(flux.coupled, 0, p)) - .92) * .42, 0, 2.5);
-  return { latitude, strength: field < 1 ? 0 : coupling * (internal + driven),
-    diffuse: field < 1 ? clamp((Math.min(p, flux.transient) - 8) / 28) : 0 };
+  // Weak, diffuse precipitation persists on closed field lines between
+  // reconnection events. Its illustrative power vanishes with the wind or
+  // a compressed magnetosphere. Giants already have an internal source.
+  const quiet = field >= 1 && !internal
+    ? .004 * coupling * clamp((standoff - 2) / 5) * p / (1 + p) : 0;
+  const curtains = field < 1 ? 0 : coupling * (internal + driven);
+  const strength = quiet + curtains;
+  return {
+    latitude, strength, quietFraction: strength > 0 ? quiet / strength : 0,
+    diffuse: field < 1 ? clamp((Math.min(p, flux.transient) - 8) / 28) : 0,
+  };
 }
 
 // Visible yields approximate the upper atmosphere from bulk abundances.
@@ -90,7 +99,7 @@ export function auroralOptics(planet: Planet, flux: WindFlux, maximum = Infinity
   const nitrogen = clamp(fraction('nitrogen') / .78) / (1 + 30 * fraction('methane'));
   if (!hydrogen && !oxygen && !nitrogen) return;
   const magnetic = magnetosphere(planet);
-  if (magnetic.field < 1 ? maximum <= 8 : !magnetic.internal && maximum <= .92 ** 2) return;
+  if (magnetic.field < 1 ? maximum <= 8 : !magnetic.internal && maximum <= 0) return;
   const state = auroralState(magnetic, flux);
   const column = clamp(pressureBar / .1);
   const green: Vec3 = [.32 * oxygen, oxygen, .035 * oxygen];
@@ -108,7 +117,7 @@ export function auroralOptics(planet: Planet, flux: WindFlux, maximum = Infinity
   const base = (hydrogen ? 200 : 90) + (hydrogen ? 25 : 7) * clamp(Math.log(pressureBar), -3, 3);
   return { magnetic, state, layer: {
     kind: 'aurora' as const, altitudeKm: base, thicknessKm: hydrogen ? 800 : 335,
-    latitude: state.latitude, intensity: intensity * state.strength, peakIntensity: intensity,
+    latitude: state.latitude, quietFraction: state.quietFraction, intensity: intensity * state.strength, peakIntensity: intensity,
     color, upperColor: hydrogen ? color : red, nitrogen,
     spectrum: hydrogen ? 'hydrogen' as const : undefined,
   } };

@@ -7,7 +7,6 @@ import { maxScatteringShells, brunetonLookup } from './bruneton-atmosphere';
 import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { referenceSkyIrradiance } from './radiance-policy';
-import { auroraMorphologies } from './aurora-profile';
 import type { AtmosphereLayer } from './space-scene';
 
 // Classify physical media, not named planets or device tiers. The same
@@ -174,6 +173,7 @@ const optics = /* glsl */ `
     uniform mat3 bodyToMagnetic;
     uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
+    uniform float quietFraction[ATMOSPHERE_LAYERS];
     uniform float nitrogenYield[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
     bool isHydrogenAurora(int layer) {
@@ -315,7 +315,11 @@ const optics = /* glsl */ `
       out float cloudDepth,out vec3 dynamicLight) {
     cloudDepth=0.0;dynamicLight=vec3(0.0);
     #if ATMOSPHERE_LAYERS > 0
-      if(!weatherReady||front<=back)return;
+      #if ATMOSPHERE_AURORAS == 0 || ATMOSPHERE_HYDROGEN == 1
+        if(!weatherReady||front<=back)return;
+      #else
+        if(front<=back)return;
+      #endif
       float midpoint=.5*(front+back),span=front-back;
       float midRadius=sqrt(max(1e-12,ray.radialSquared+midpoint*midpoint));
       bool activeLayers[ATMOSPHERE_LAYERS];
@@ -332,6 +336,9 @@ const optics = /* glsl */ `
         if(midRadius<=p.x||midRadius>=p.x+p.w||p.z<=0.0)continue;
         if(p.y<0.0){
           #if ATMOSPHERE_CLOUDS == 1
+            #if ATMOSPHERE_AURORAS == 1 && ATMOSPHERE_HYDROGEN != 1
+              if(!weatherReady)continue;
+            #endif
             activeLayers[layer]=true;
             // Two samples cover the low cloud-top profile even in normal
             // chords, up to four for grazing paths; static gas is baked.
@@ -340,6 +347,9 @@ const optics = /* glsl */ `
         }else{
           #if ATMOSPHERE_AURORAS == 1
             if(!mayCrossAurora(footprint,p,isHydrogenAurora(layer)))continue;
+            #if ATMOSPHERE_HYDROGEN != 1
+              if(!weatherReady && quietFraction[layer]<=0.0)continue;
+            #endif
             activeLayers[layer]=true;
             samples=max(samples,int(clamp(max(2.0,auroraLongitudeSamples(magneticBack+magneticSpan,magneticBack)*.5),2.0,12.0)));
           #endif
@@ -360,8 +370,6 @@ const optics = /* glsl */ `
         #endif
         #if ATMOSPHERE_AURORAS == 1
           vec3 magnetic=normalize(frame.magneticClosest+z*frame.magneticSlope);
-          float elevation=solarCount>0?normalSun.x:-1.0;
-          if(solarCount>1)elevation=max(elevation,normalSun.y);
         #endif
         vec3 cloudSource[MAX_SOLAR_LIGHTS];
         for(int source=0;source<MAX_SOLAR_LIGHTS;source++)cloudSource[source]=vec3(0.0);
@@ -372,9 +380,8 @@ const optics = /* glsl */ `
           if(r<=p.x||r>=p.x+p.w)continue;
           if(p.y>=0.0){
             #if ATMOSPHERE_AURORAS == 1
-              float night=1.0-smoothstep(-.25,.3,elevation);
-              float visibility=isHydrogenAurora(layer)?1.0:mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)},1.0,night);
-              dynamicLight+=auroraEmission(magnetic,r,frame.magneticSlope*ds,layer)*(ds*visibility);
+              // Daylight changes contrast through scattered radiance and exposure.
+              dynamicLight+=auroraEmission(magnetic,r,frame.magneticSlope*ds,layer)*ds;
             #endif
             continue;
           }
