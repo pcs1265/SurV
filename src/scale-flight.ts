@@ -37,28 +37,31 @@ export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCa
   const target = new Vector3(...end.target);
   const initial = from.clone().sub(target);
   const final = new Vector3(...end.position).sub(target);
-  const startDistance = initial.length(), endDistance = final.length();
+  const startDistance = Math.max(1e-6, initial.length()), endDistance = final.length();
   const travel = smootherStep(progress);
   const distance = startDistance * (endDistance / startDistance) ** travel;
   const turn = smootherStep(Math.min(1, progress / .66));
-  const arc = new Quaternion().setFromUnitVectors(initial.normalize(), final.normalize());
-  const radial = initial.applyQuaternion(new Quaternion().slerp(arc, turn));
-  const position = radial.multiplyScalar(distance).add(target);
-
   const basis = new Matrix4();
   const startAim = new Quaternion().setFromRotationMatrix(
     basis.lookAt(new Vector3(), new Vector3(...start.forward), new Vector3(...start.up)),
   );
   const arrival = new Quaternion().setFromRotationMatrix(
-    basis.lookAt(position, target, end.up ? new Vector3(...end.up) : upright),
+    basis.lookAt(final, new Vector3(), end.up ? new Vector3(...end.up) : upright),
   );
+  // Turn once between fixed camera frames. Interpolate the system bearing
+  // in camera space so crossing a pole cannot flip the horizon.
+  const bearing = initial.normalize().applyQuaternion(startAim.clone().invert());
+  if (!bearing.lengthSq()) bearing.set(0, 0, 1);
+  const arc = new Quaternion().setFromUnitVectors(bearing, new Vector3(0, 0, 1));
   const look = startAim.slerp(arrival, turn);
+  const position = bearing.applyQuaternion(new Quaternion().slerp(arc, turn))
+    .applyQuaternion(look).multiplyScalar(distance).add(target);
   const direction = forward.clone().applyQuaternion(look);
   const offset = Math.max(0, distance - endDistance);
   const [fromX, fromY] = start.center ?? [.5, .5];
   const [toX, toY] = end.center ?? [.5, .5];
   const center = [fromX + (toX - fromX) * turn, fromY + (toY - fromY) * turn] as const;
-  let view: SpaceCamera = {
+  const view: SpaceCamera = {
     ...end, position: position.toArray(),
     target: position.clone().addScaledVector(direction, distance).toArray(),
     up: upright.clone().applyQuaternion(look).toArray(),
@@ -67,16 +70,7 @@ export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCa
     near: end.near + offset, far: end.far + offset,
   };
   const { width, height } = start;
-  const departure = galaxyProjection(start)(system);
-  const arrivalPoint = projectSystem(end, width, height);
-  let marker = projectSystem(view, width, height);
-  if (departure && arrivalPoint && marker) {
-    // Move the destination across the screen independently of the changing lens and camera aim.
-    const x = departure.x + (arrivalPoint.x - departure.x) * turn;
-    const y = departure.y + (arrivalPoint.y - departure.y) * turn;
-    view = { ...view, center: [center[0] + (x - marker.x) / width, center[1] + (y - marker.y) / height] };
-    marker = { ...marker, x, y };
-  }
+  const marker = projectSystem(view, width, height);
   const focal = galaxyFocalLength(height, view.verticalFov);
   const drawSystem = turn === 1 && distance < end.far * 75;
   return { view, drawSystem, marker, focal };
