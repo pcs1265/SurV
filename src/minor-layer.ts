@@ -1,56 +1,144 @@
 import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeometry, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, Points, Scene, ShaderMaterial, SrcAlphaFactor, Vector3,
   ZeroFactor, type Camera, type WebGLRenderer } from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import type { SceneLight } from './space-scene';
 import { earthRadiusKm } from './stellar-system';
-import { fractalNoise, TAU } from './spherical-noise';
+import { TAU } from './spherical-noise';
 import { referenceSkyIrradiance } from './radiance-policy';
 import { mapColors } from './ui-colors';
 
-function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
-  const geometry = new IcosahedronGeometry(1, 36);
-  const p = geometry.getAttribute('position');
-  const comet = body.kind === 'comet';
-  const shades = new Float32Array(p.count);
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const relief = fractalNoise(x, y, z, body.seed, 2);
-    const neck = comet ? 1 - .32 * Math.exp(-14 * (x + .18) ** 2) : 1;
-    const r = .69 + .31 * relief;
-    p.setXYZ(i, x * r, y * r * neck * (comet ? .55 : .78), z * r * neck * .74);
-    shades[i] = .45 + fractalNoise(x, y, z, body.seed + 1, 6);
+// Split each edge once, sharing its midpoint across adjacent triangles.
+// Six subdivisions give 40,962 vertices and fit a 16-bit index buffer.
+function unitSphere() {
+  const base = new IcosahedronGeometry(1, 0);
+  base.deleteAttribute('uv');
+  base.deleteAttribute('normal');
+  const mesh = mergeVertices(base);
+  const points = Array.from(mesh.getAttribute('position').array);
+  let faces = Array.from(mesh.index!.array);
+  for (let level = 0; level < 6; level++) {
+    const edges = new Map<number, number>();
+    function midpoint(a: number, b: number) {
+      const key = Math.min(a, b) * 65536 + Math.max(a, b);
+      const cached = edges.get(key);
+      if (cached !== undefined) return cached;
+      const x = points[3*a] + points[3*b];
+      const y = points[3*a+1] + points[3*b+1];
+      const z = points[3*a+2] + points[3*b+2];
+      const r = Math.hypot(x, y, z);
+      const index = points.length / 3;
+      points.push(x/r, y/r, z/r);
+      edges.set(key, index);
+      return index;
+    }
+    const next: number[] = [];
+    for (let i = 0; i < faces.length; i += 3) {
+      const a = faces[i], b = faces[i+1], c = faces[i+2];
+      const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+      next.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+    }
+    faces = next;
   }
+  mesh.setAttribute('position', new BufferAttribute(new Float32Array(points), 3));
+  mesh.setIndex(faces);
+  return mesh;
+}
+
+let sphere: BufferGeometry | undefined;
+function nucleusGeometry(body: MinorBody) {
+  sphere ??= unitSphere();
+  const geometry = sphere.clone();
+  const terrain = minorTerrain(body);
+  const p = geometry.getAttribute('position');
+  const textures = new Float32Array(p.count);
+  const shades = new Float32Array(p.count);
+  let extent = 0;
+  for (let i = 0; i < p.count; i++) {
+    const { x, y, z, shade, texture } = terrain(p.getX(i), p.getY(i), p.getZ(i));
+    extent = Math.max(extent, Math.hypot(x, y, z));
+    p.setXYZ(i, x, y, z);
+    shades[i] = shade;
+    textures[i] = texture;
+  }
+  geometry.scale(1 / extent, 1 / extent, 1 / extent);
   geometry.computeVertexNormals();
+  geometry.setAttribute('textureStrength', new BufferAttribute(textures, 1));
   geometry.setAttribute('shade', new BufferAttribute(shades, 1));
+  return geometry;
+}
+
+function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
+  const comet = body.kind === 'comet';
+  const geometry = nucleusGeometry(body);
   const material = new ShaderMaterial({
     uniforms: {
       radianceScale, planetGain,
-      albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x998574 : 0x77787b) },
+      albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
       directions: { value: [new Vector3(), new Vector3()] },
       flux: { value: [new Vector3(), new Vector3()] },
     },
     vertexShader: /* glsl */ `
-      attribute float shade;
-      varying float rockShade;
+      attribute float shade, textureStrength;
+      varying float rockShade, strength;
       varying vec3 n, local;
       void main() {
         rockShade = shade;
+        strength = textureStrength;
         local = position;
-        n = normalMatrix * normal;
+        n = normal;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
       }`,
     fragmentShader: /* glsl */ `
       uniform float radianceScale, planetGain;
       uniform vec3 albedo, directions[2], flux[2];
-      varying float rockShade;
+      varying float rockShade, strength;
       varying vec3 n, local;
+      uniform mat3 normalMatrix;
+      float hashRock(vec3 p) {
+        p = fract(p * .1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+      // Value noise and its analytic gradient. Differencing adjacent
+      // fragments here would make close-up relief break into 2x2 blocks.
+      vec4 stone(vec3 p) {
+        vec3 i = floor(p), f = fract(p);
+        vec3 t = f*f*(3. - 2.*f);
+        vec3 a = vec3(1.,0.,0.);
+        vec4 lo = vec4(hashRock(i), hashRock(i+a.yxy), hashRock(i+a.yyx), hashRock(i+a.yxx));
+        vec4 hi = vec4(hashRock(i+a), hashRock(i+a.xxy), hashRock(i+a.xyx), hashRock(i+1.));
+        vec4 x = mix(lo, hi, t.x);
+        vec2 xy = mix(x.xz, x.yw, t.y);
+        vec4 delta = hi - lo;
+        vec3 gradient = vec3(
+          mix(mix(delta.x, delta.y, t.y), mix(delta.z, delta.w, t.y), t.z),
+          mix(x.y - x.x, x.w - x.z, t.z), xy.y - xy.x
+        );
+        return vec4(gradient * 6. * f * (1. - f), mix(xy.x, xy.y, t.z) - .5);
+      }
       void main() {
+        vec3 N = normalize(n);
+        float footprint = max(length(dFdx(local)), length(dFdy(local)));
+        vec4 detail = vec4(0.);
+        float scale = 29.;
+        for (int k=0; k<5; k++) {
+          float weight = 1. - smoothstep(.35, 1.25, footprint * scale);
+          if (weight <= 0.) break;
+          detail += weight * stone(local * scale);
+          scale *= 2.17;
+        }
+        float dust = 1. + strength * .19 * detail.w;
+        vec3 slope = detail.xyz - N * dot(N, detail.xyz);
+        vec3 base = normalize(normalMatrix * N);
+        vec3 micro = normalize(normalMatrix * (N - .26 * strength * slope));
         vec3 light = vec3(${referenceSkyIrradiance.toExponential(8)});
-        for (int i=0; i<2; i++) light += flux[i] * max(0., dot(normalize(n), directions[i]));
-        vec3 grain = fract(local * 841. + .13);
-        grain += dot(grain, grain.yzx + 19.19);
-        float dust = .83 + .34 * fract((grain.x + grain.y) * grain.z);
+        for (int i=0; i<2; i++) {
+          float incidence = dot(base, directions[i]);
+          light += flux[i] * max(0., dot(micro, directions[i])) * smoothstep(-.06, .22, incidence);
+        }
         gl_FragColor = vec4(min(vec3(65000.), light * albedo * rockShade * dust * planetGain * radianceScale), 0.);
       }`,
   });
@@ -62,7 +150,7 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
 export function createMinorLayer(scene: Scene, radianceScale: { value: number }, planetGain: { value: number }) {
   const guide = new Scene();
   let model: MinorScene | undefined;
-  let rocks: ReturnType<typeof nucleus>[] = [];
+  let rocks: (ReturnType<typeof nucleus> | undefined)[] = [];
   const geometry = new BufferGeometry();
   const material = new ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
@@ -98,13 +186,14 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     geometry.dispose();
     material.dispose();
     for (const rock of rocks) {
+      if (!rock) continue;
       rock.geometry.dispose();
       rock.material.dispose();
     }
   }
   function clear() {
     release();
-    for (const rock of rocks) scene.remove(rock);
+    for (const rock of rocks) if (rock) scene.remove(rock);
     rocks = [];
     model = undefined;
   }
@@ -115,8 +204,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       model = next;
       lastHours = NaN;
       if (!next) return;
-      rocks = next.targets.map(body => nucleus(body, radianceScale, planetGain));
-      scene.add(...rocks);
+
       const count = next.belt.length + tailCount;
       geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
       const style = new BufferAttribute(new Float32Array(count * 2), 2);
@@ -129,13 +217,21 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number) {
       if (!model) return;
       for (const [index, body] of model.targets.entries()) {
-        const rock = rocks[index];
-        rock.position.set(...body.positionAt(hours));
-        const depth = Math.abs(delta.copy(rock.position).applyMatrix4(camera.matrixWorldInverse).z);
+        const position = body.positionAt(hours);
+        const depth = Math.abs(delta.set(...position).applyMatrix4(camera.matrixWorldInverse).z);
         const projection = camera.projectionMatrix.elements;
-        const diameter = rock.scale.x * height * projection[5] / (projection[15] === 0 ? depth : 1);
-        rock.visible = diameter >= .5;
-        if (!rock.visible) continue;
+        const diameter = body.radiusKm / earthRadiusKm * height * projection[5] / (projection[15] === 0 ? depth : 1);
+        let rock = rocks[index];
+        if (diameter < .5) {
+          if (rock) rock.visible = false;
+          continue;
+        }
+        if (!rock) {
+          rock = rocks[index] = nucleus(body, radianceScale, planetGain);
+          scene.add(rock);
+        }
+        rock.visible = true;
+        rock.position.set(...position);
         rock.rotation.set(.37, TAU * (hours % body.periodHours) / body.periodHours, .24);
         const { directions, flux } = rock.material.uniforms;
         for (const [i, light] of lights.entries()) {
