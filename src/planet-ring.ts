@@ -139,9 +139,10 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
             float cosine = clamp(-dot(sun,eye), -1., 1.);
             float mu0 = max(.0001, abs(sun.y));
             float distanceToShadow = max(0., -dot(p,sun));
-            float penumbra = max(.5 * pixelSize, solarAngularRadius[i] * distanceToShadow);
-            float impact = length(p + sun * distanceToShadow);
-            float lit = eclipseVisibility(p, sun, i) * smoothstep(1.-penumbra, 1.+penumbra, impact);
+            float penumbra = solarAngularRadius[i] * distanceToShadow;
+            vec3 impact = p + sun * distanceToShadow;
+            float lit = eclipseVisibility(p, sun, i, pixelSize)
+              * visibleDisk(dot(impact,impact), 1., sqrt(penumbra*penumbra + pixelSize*pixelSize/3.));
             // Optical paths from the sun-facing boundary to both ends of this sample.
             float y = .5 - sign(sun.y) * p.y / height;
             float dy = .5 * sign(sun.y) * eye.y * ds / height;

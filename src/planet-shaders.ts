@@ -162,7 +162,7 @@ const optics = /* glsl */ `
   uniform mat3 viewToBody;
   uniform sampler2D ringProfileMap;
   uniform vec3 ringBounds;
-  uniform float ringPixelSize;
+  uniform float shadowPixelSize;
   // Project a ray toward the star onto the equator. Filter the same density
   // strip as the visible rings over the projected width of the stellar disk.
   float ringTransmission(vec3 p, int source) {
@@ -170,7 +170,8 @@ const optics = /* glsl */ `
     vec3 sun = bodySunDirection[source];
     float angle = solarAngularRadius[source];
     // Even the limb of this source cannot cross the ring plane in range.
-    if (abs(p.y) > (ringBounds.y + length(p.xz)) * (abs(sun.y) + angle)) return 1.;
+    float margin = shadowPixelSize + ringBounds.z;
+    if (abs(p.y) > (ringBounds.y + length(p.xz)) * (abs(sun.y) + angle) + margin) return 1.;
     if (p.y * sun.y >= 0. && abs(sun.y) > angle) return 1.;
     float width = ringBounds.y - ringBounds.x;
     // Sample across the stellar disk in the direction of greatest radial
@@ -189,13 +190,18 @@ const optics = /* glsl */ `
       vec2 point = p.xz + distanceToPlane * ray.xz;
       float radius = length(point);
       float u = (radius - ringBounds.x) / width;
-      if (u <= 0. || u >= 1.) { transmission += weight; continue; }
+      if (radius < 1.e-6) { transmission += weight; continue; }
       float slope = abs(dot(point,ray.xz)) / (radius * mu);
-      float footprint = ((ringPixelSize + angle * distanceToPlane * .4) * sqrt(1. + slope*slope)
+      float footprint = ((shadowPixelSize + angle * distanceToPlane * .4) * sqrt(1. + slope*slope)
         + ringBounds.z * slope) / width;
-      float lod = log2(max(1., min(.15, footprint) * float(${ringResolution}) * .65));
+      // Integrate coverage separately from optical depth. A clamped mip
+      // sample at a grazing angle would turn the strip edges into hard steps.
+      float span = max(footprint, 1.e-6);
+      float coverage = (min(1., u + .5*span) - max(0., u - .5*span)) / span;
+      if (coverage <= 0.) { transmission += weight; continue; }
+      float lod = log2(max(1., min(1., footprint) * float(${ringResolution}) * .65));
       float tau = 3. * textureLod(ringProfileMap, vec2(u,.5), lod).r;
-      transmission += weight * exp(-tau / mu);
+      transmission += weight * mix(1., exp(-tau / mu), clamp(coverage, 0., 1.));
     }
     return transmission;
   }
@@ -344,7 +350,6 @@ const optics = /* glsl */ `
   struct ShellFrame {
     vec3 bodyClosest;
     vec3 bodySlope;
-    vec2 eclipse;
     vec2 sunBase;
     vec2 sunSlope;
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
@@ -354,7 +359,8 @@ const optics = /* glsl */ `
   };
 
   void dynamicShell(ViewRay ray,ShellFrame frame,float front,float back,
-      out float cloudDepth,out vec3 dynamicLight) {
+      out float cloudDepth,out vec3 dynamicLight,out vec3 cloudLight[MAX_SOLAR_LIGHTS]) {
+    for(int i=0;i<MAX_SOLAR_LIGHTS;i++)cloudLight[i]=vec3(0.0);
     cloudDepth=0.0;dynamicLight=vec3(0.0);
     #if ATMOSPHERE_LAYERS > 0
       if(!weatherReady||front<=back)return;
@@ -432,7 +438,7 @@ const optics = /* glsl */ `
               float l=max(0.0,normalSun[source]);
               float direct=l>0.0?l*exp(-depth*(top-h)/max(.24,l)):0.0;
               cloudSource[source]+=layerColors[layer]*optical*(.025+direct);
-              dynamicLight+=frame.eclipse[source]*layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
+              cloudLight[source]+=layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
             }
           #endif
         }
@@ -440,8 +446,8 @@ const optics = /* glsl */ `
           if(illuminatedCloud){
             float row=solarTableRow(r),dip=gasGiant?0.0:sqrt(max(0.0,1.0-1.0/max(1.0,r2)));
             for(int source=0;source<solarCount;source++){
-              float visibility=frame.eclipse[source]*sunVisibility(along[source],max(1.0,r),dip,source);
-              if(visibility>0.0)dynamicLight+=ringTransmission(frame.bodyClosest+z*frame.bodySlope,source)*cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
+              float visibility=sunVisibility(along[source],max(1.0,r),dip,source);
+              if(visibility>0.0)cloudLight[source]+=cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
             }
           }
         #endif
@@ -449,7 +455,10 @@ const optics = /* glsl */ `
     #endif
   }
 
-  AtmosphereSample traceAtmosphere(ViewRay ray,float back) {
+  // Keep each star separate from airglow and auroras. Sharp occlusion
+  // boundaries are evaluated after reconstructing the smooth transport.
+  AtmosphereSample traceAtmosphere(ViewRay ray,float back,out vec3 stellar[MAX_SOLAR_LIGHTS]) {
+    for(int i=0;i<MAX_SOLAR_LIGHTS;i++)stellar[i]=vec3(0.0);
     AtmosphereSample result=AtmosphereSample(vec3(0.0),vec3(1.0));
     int count=scatteringShellCount;
     if(count<=0||ray.radialSquared>=atmosphereRadius*atmosphereRadius)return result;
@@ -473,18 +482,6 @@ const optics = /* glsl */ `
       frame.sunSlope[source]=dot(ray.towardCamera,sunDirection[source]);
       phasesR[source]=rayleighPhase(-frame.sunSlope[source]);
       phasesM[source]=miePhase(-frame.sunSlope[source],aerosolAsymmetry);
-    }
-    // Keep the cumulative transport endpoints paired. Apply one shadow per
-    // source at the visible deck or tangent, leaving airglow and auroras intact.
-    // Approximate the diffuse fraction that remains inside the shadow.
-    vec2 stellarVisibility = vec2(1.);
-    frame.eclipse = vec2(1.);
-    if (ringBounds.y > 0. || any(greaterThan(eclipseCount, vec2(0.)))) {
-      vec3 deckPoint = frame.bodyClosest + max(0., back) * frame.bodySlope;
-      for (int source=0; source<solarCount; source++) {
-        frame.eclipse[source] = eclipseVisibility(deckPoint, bodySunDirection[source], source);
-        stellarVisibility[source] = frame.eclipse[source] * mix(.10, 1., ringTransmission(deckPoint,source));
-      }
     }
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
@@ -512,8 +509,8 @@ const optics = /* glsl */ `
       vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(deckDepth);
       vec3 clearThrough=exp(-tau);
       bool terminal=(farSide&&shell==count-1)||(hitsGround&&shell==0);
-      float cloudDepth;vec3 dynamicLight;
-      dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight);
+      float cloudDepth;vec3 dynamicLight,cloudLight[MAX_SOLAR_LIGHTS];
+      dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight,cloudLight);
       bool hasCloud=cloudDepth>0.0;
       vec3 through=hasCloud?clearThrough*exp(-cloudDepth):clearThrough;
       vec3 localEmission=dynamicLight+emission*glow;
@@ -545,13 +542,15 @@ const optics = /* glsl */ `
           if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
           CumulativeRadiance light=cumulativeScattering(radius,clamp(-front/radius,-1.0,1.0),
             (frame.sunBase[source]+front*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-          result.light+=stellarVisibility[source]*sunlight[source]*(gasDifference*light.gas+deckDifference*light.deck);
+          stellar[source]+=sunlight[source]*(gasDifference*light.gas+deckDifference*light.deck);
         }
       }
       firstInterval=false;
       previousCloud=hasCloud;
       previousGasWeight=gasWeight*clearThrough;
       previousDeckWeight=deckWeight*clearThrough;
+      if(hasCloud)for(int source=0;source<solarCount;source++)
+        stellar[source]+=result.transmission*cloudLight[source]*weight;
       result.light+=result.transmission*localEmission*weight;
       result.transmission*=through;
       if(all(lessThan(result.transmission,vec3(1e-8)))){
@@ -561,7 +560,7 @@ const optics = /* glsl */ `
             if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
             CumulativeRadiance light=cumulativeScattering(radius,clamp(-end/radius,-1.0,1.0),
               (frame.sunBase[source]+end*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-            result.light-=stellarVisibility[source]*sunlight[source]*(previousGasWeight*light.gas+previousDeckWeight*light.deck);
+            stellar[source]-=sunlight[source]*(previousGasWeight*light.gas+previousDeckWeight*light.deck);
           }
         }
         result.transmission=vec3(0.0);break;
@@ -585,11 +584,14 @@ const atmosphereAtlasSampling = /* glsl */ `
   #ifdef PLANET_TRANSPORT_ATLAS
     ${atmosphereAtlasCoordinates}
     uniform sampler2D atmosphereLightAtlas;
+    uniform sampler2D atmospherePrimaryAtlas;
+    uniform sampler2D atmosphereSecondaryAtlas;
     uniform sampler2D atmosphereTransmissionAtlas;
     uniform bool atmosphereAtlasEncoded;
   #endif
 
   AtmosphereSample sampleAtmosphere(ViewRay ray, float back) {
+    vec3 stellar[MAX_SOLAR_LIGHTS];
     #ifdef PLANET_TRANSPORT_ATLAS
       float radius = sqrt(max(0.0, ray.radialSquared));
       if (radius >= atmosphereRadius || scatteringShellCount <= 0)
@@ -609,10 +611,21 @@ const atmosphereAtlasSampling = /* glsl */ `
       vec2 uv = vec2(u, row / (disk + limb));
       vec3 light = decodeRadiance(textureLod(atmosphereLightAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
       vec3 transmission = textureLod(atmosphereTransmissionAtlas, uv, 0.0).rgb;
-      return AtmosphereSample(light, transmission);
+      stellar[0] = decodeRadiance(textureLod(atmospherePrimaryAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
+      if (solarCount > 1)
+        stellar[1] = decodeRadiance(textureLod(atmosphereSecondaryAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
+      AtmosphereSample result = AtmosphereSample(light, transmission);
     #else
-      return traceAtmosphere(ray, back);
+      AtmosphereSample result = traceAtmosphere(ray, back, stellar);
     #endif
+    // The unit radius is the visible pressure level. The opaque lower
+    // boundary used to terminate integration lies several scale heights below.
+    vec3 p = viewToBody * (ray.closestPoint + sqrt(max(0., 1. - ray.radialSquared)) * ray.towardCamera);
+    for (int i = 0; i < solarCount; i++) {
+      float direct = eclipseVisibility(p, bodySunDirection[i], i, shadowPixelSize) * ringTransmission(p, i);
+      result.light += mix(.10, 1., direct) * max(vec3(0.), stellar[i]);
+    }
+    return result;
   }
 `;
 
@@ -622,6 +635,8 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
   uniform bool atmosphereAtlasEncoded;
   layout(location = 0) out vec4 lightOut;
   layout(location = 1) out vec4 transmissionOut;
+  layout(location = 2) out vec4 primaryOut;
+  layout(location = 3) out vec4 secondaryOut;
 
   void main() {
     float disk = atmosphereAtlasSize.y;
@@ -640,7 +655,10 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
       radius * (forward * radialDirection - slope * frame[2]), radius * radius);
     float back = throughLimb ? -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared))
       : sqrt(max(0.0, inner * inner - ray.radialSquared));
-    AtmosphereSample transport = traceAtmosphere(ray, back);
+    vec3 stellar[MAX_SOLAR_LIGHTS];
+    AtmosphereSample transport = traceAtmosphere(ray, back, stellar);
+    primaryOut = vec4(encodeRadiance(max(vec3(0.), stellar[0]), atmosphereAtlasEncoded), 0.);
+    secondaryOut = vec4(encodeRadiance(max(vec3(0.), stellar[1]), atmosphereAtlasEncoded), 0.);
     lightOut = vec4(encodeRadiance(transport.light, atmosphereAtlasEncoded), 0.0);
     transmissionOut = vec4(transport.transmission, 1.0);
   }
@@ -771,7 +789,7 @@ export const surfaceShader = /* glsl */ `
     }
     for (int source = 0; source < solarCount; source++) {
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
-      float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source);
+      float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source, shadowPixelSize);
       if (lit <= 0.) continue;
       if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
       float direct = max(0.0, dot(normal, sunDirection[source]));

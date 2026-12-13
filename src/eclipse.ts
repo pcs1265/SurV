@@ -73,7 +73,7 @@ export const eclipseShader = /* glsl */ `
     return clamp(1. - area / (3.14159265*s*s), 0., 1.);
   }
 
-  float eclipseVisibility(vec3 p, vec3 sun, int source) {
+  float eclipseVisibility(vec3 p, vec3 sun, int source, float pixelSize) {
     int count = int(eclipseCount[source]);
     if (count == 0) return 1.;
     vec2 star = eclipseStar[source];
@@ -87,7 +87,10 @@ export const eclipseShader = /* glsl */ `
       float depth = dot(delta,ray);
       if (depth <= 0.) continue;
       vec3 impact = cross(delta,ray);
-      visible *= visibleDisk(dot(impact,impact), disk.w, depth * star.y * invLength);
+      // Match the variance of a pixel box with a circular filter. Keeping
+      // the blocker radius fixed preserves partial coverage of small moons.
+      float s = depth * star.y * invLength;
+      visible *= visibleDisk(dot(impact,impact), disk.w, sqrt(s*s + pixelSize*pixelSize/3.));
       if (visible <= 0.) break;
     }
     return visible;
