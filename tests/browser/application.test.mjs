@@ -300,6 +300,8 @@ test('production application navigation and rendering', {timeout:900000}, async(
     await waitFor(visible('.explorer-quick-controls .simulation-time'),'desktop clock');
     assert.ok(await evaluate(`document.querySelector('.explorer-bar').getBoundingClientRect().right
       < document.querySelector('.explorer-quick-controls').getBoundingClientRect().left`),'clock clears navigation');
+    assert.ok(await evaluate(`document.querySelector('.performance-overlay').getBoundingClientRect().bottom
+      < document.querySelector('.explorer-quick-controls').getBoundingClientRect().top`),'controls clear performance overlay');
     await screenshot('simulation-time-desktop');
     report.checks.push('time acceleration, paused camera, system transition and reload');
   }catch(error){
