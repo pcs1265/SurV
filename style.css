@@ -976,6 +976,7 @@ h1, h2, h3, p { margin: 0; }
 .metrics dd { font-variant-numeric: tabular-nums; }
 @media (min-width: 1024px) and (min-height: 600px) {
   .explorer-bar { width: 440px; }
+  .performance-overlay:has(~ .explorer-quick-controls:not([hidden])) { max-height: calc(100% - 90px); }
   .explorer-quick-controls .simulation-time [role="timer"] { white-space: normal; text-align: center; }
   .explorer-target:not([hidden]) { grid-area: 2 / 1 / 4; margin-bottom: max(22px, 3vh); width: clamp(340px, 27vw, 380px); }
   .explorer-target-heading h2 { font-size: 2rem; }
