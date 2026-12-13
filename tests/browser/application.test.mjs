@@ -295,6 +295,12 @@ test('production application navigation and rendering', {timeout:900000}, async(
     assert.equal(await evaluate(timer),paused);
     assert.equal(await evaluate(selected(rate)),'604800');
     await screenshot('simulation-time');
+    await click('#explorer-camera .hud-close');
+    await call('Emulation.setDeviceMetricsOverride',{width:1080,height:640,deviceScaleFactor:1,mobile:false});
+    await waitFor(visible('.explorer-quick-controls .simulation-time'),'desktop clock');
+    assert.ok(await evaluate(`document.querySelector('.explorer-bar').getBoundingClientRect().right
+      < document.querySelector('.explorer-quick-controls').getBoundingClientRect().left`),'clock clears navigation');
+    await screenshot('simulation-time-desktop');
     report.checks.push('time acceleration, paused camera, system transition and reload');
   }catch(error){
     report.failure={stage,message:error.stack??String(error)};
