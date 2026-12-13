@@ -1,3 +1,4 @@
+import { createPlanetRing } from './planet-ring';
 import {
   BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, Frustum, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
@@ -220,6 +221,7 @@ function createPlanetMesh(
   const atmosphere = new Mesh<BufferGeometry, ShaderMaterial>(geometry, atmosphereMaterial);
   const surface = new Mesh<BufferGeometry, ShaderMaterial>(geometry, surfaceMaterial);
   const group = new Group();
+  let ring: ReturnType<typeof createPlanetRing> | undefined;
   group.add(surface, atmosphere);
   const rotation = new Euler();
   const opticalFrame = createPlanetOpticalFrame();
@@ -257,6 +259,8 @@ function createPlanetMesh(
   }
 
   function releaseGraphics(preserveColumn = false) {
+    ring?.dispose();
+    ring = undefined;
     releaseHorizon();
     releaseScattering();
     optics.weatherMap.value?.dispose();
@@ -320,6 +324,7 @@ function createPlanetMesh(
 
   return {
     group,
+    get ringRadius() { return ring?.outer ?? 0; },
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
     get gasDeckInstance(): GasDeckInstance | undefined {
       return usingProxy && optics.gasGiant.value
@@ -348,6 +353,9 @@ function createPlanetMesh(
     },
     setTexture,
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
+      ring?.dispose();
+      ring = planet.ring && createPlanetRing(planet.ring, optics);
+      if (ring) group.add(ring.mesh);
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
@@ -1033,7 +1041,7 @@ export function createSystemLayer(
         for (const body of bodies.values()) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
-          const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, radius));
+          const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(radius, scale.x * body.ringRadius)));
           body.group.visible = visible;
           body.setDeckBatched(false);
           if (visible) {

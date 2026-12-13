@@ -61,6 +61,7 @@ export interface PlanetAppearance {
 }
 
 export interface ScenePlanet {
+  ring?: { inner: number; outer: number; opticalDepth: number };
   id: string;
   position: Vec3;
   radius: number;

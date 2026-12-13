@@ -1,8 +1,9 @@
+import { moonBasis, type Moon } from './satellites';
 import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm } from './stellar-system';
-import { createSystemSimulation } from './system-simulation';
+import { companionsOf, createSystemSimulation } from './system-simulation';
 import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, navigationFov, zoomStep, type MapPoint } from './map-motion';
 import type { StarSystem } from './galaxy';
@@ -32,6 +33,7 @@ export interface SkyMarker {
   x: number;
   y: number;
   distanceAu: number;
+  moon?: boolean;
   selected: boolean;
   opacity: number;
   pointOpacity: number;
@@ -40,7 +42,7 @@ export interface SkyMarker {
 export type ObservationView =
   | { kind: 'map' }
   | { kind: 'central'; bodyId?: string }
-  | { kind: 'planet'; planet: Planet };
+  | { kind: 'planet'; planet: Planet | Moon };
 
 export interface BlackHolePose {
   inclination: number;
@@ -108,6 +110,7 @@ export function mountViewport(
   const catalog = planets.map(planet => {
     return {
       ...planet,
+      ring: companionsOf(system, planet).ring,
       radius: planet.radiusKm / earthRadiusKm,
       positionAt: positionOf(planet.id),
     };
@@ -119,7 +122,13 @@ export function mountViewport(
     id: body.id, name: body.name, radius: lights[index].radius,
     positionAt: lights[index].positionAt,
   }));
-  const targets = [...catalog, ...centralTargets];
+  const moons = planets.flatMap(parent => companionsOf(system, parent).moons);
+  const moonsById = new Map(moons.map(moon => [moon.id, moon]));
+  const moonTargets = moons.map(moon => ({
+    ...moon, radius: moon.radiusKm / earthRadiusKm, positionAt: positionOf(moon.id),
+  }));
+  const orbiters = [...catalog, ...moonTargets];
+  const targets = [...orbiters, ...centralTargets];
   let pinch: ReturnType<typeof mapPinch> | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
@@ -135,7 +144,7 @@ export function mountViewport(
   let reframe: { start: typeof planetCamera; map: typeof mapCamera; blend: ReturnType<typeof cameraEasing> } | undefined;
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   let currentView: RequestedView | undefined;
-  let lastPlanet: Planet | undefined;
+  let lastPlanet: Planet | Moon | undefined;
   let selectedBodyId: string | undefined;
   let nextView: RequestedView | undefined;
   let history: FlightHistory | undefined;
@@ -168,13 +177,21 @@ export function mountViewport(
   let mapOpacity = 0;
 
   renderer.setSystem(system, {
-    planets: catalog.map(planet => ({
-      id: planet.id, appearance: planetAppearance(planet), position: planet.positionAt(0),
-      radius: planet.radius, spin: { ...planet.spin, referencePlane: planet.orbit },
+    planets: orbiters.map(planet => ({
+      id: planet.id, appearance: 'parent' in planet ? planet.appearance : planetAppearance(planet), position: planet.positionAt(0),
+      radius: planet.radius,
+      ring: 'parent' in planet ? undefined : planet.ring,
+      spin: 'parent' in planet ? {
+        ...planet.parent.spin, referencePlane: planet.parent.orbit,
+        periodHours: planet.periodHours, primeMeridianDegrees: planet.phase * 180 / Math.PI,
+      } : { ...planet.spin, referencePlane: planet.orbit },
     })),
     lights,
     blackHole: compactObject,
     orbits: [
+      ...moonTargets.map(moon => ({
+        bodyId: moon.id, positionAt: moon.positionAt, basisAt: (hours: number) => moonBasis(moon, hours),
+      })),
       ...catalog.map(planet => ({
         bodyId: planet.id, positionAt: planet.positionAt, basisAt: (hours: number) => simulation.planetOrbitBasis(planet, hours),
       })),
@@ -279,13 +296,16 @@ export function mountViewport(
       || camera.zoom !== goal.zoom || (isMap() && mapCamera.pivot !== mapGoal.pivot);
   }
 
-  function initialPlanetFraming(planet: Planet, body: ObservationTarget) {
-    if (system.id === 'orion') return defaultOrbitView;
+  function initialPlanetFraming(planet: Planet | Moon, body: ObservationTarget) {
+    const parent = 'parent' in planet ? planet.parent : planet;
+    const ring = 'parent' in planet ? undefined : companionsOf(system, parent).ring;
+    const zoom = ring ? 1 / ring.outer : 1;
+    if (system.id === 'orion' && !('parent' in planet)) return { ...defaultOrbitView, zoom, latitude: ring ? .69 : defaultOrbitView.latitude };
     const position = body.positionAt(elapsedHours);
-    const host = planet.orbitCenter === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
+    const host = parent.orbitCenter === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
     const [x, y, z] = position.map((coordinate, axis) => coordinate - host[axis]);
     const longitude = Math.atan2(x, -z) + (planet.appearance.seed % 2 === 0 ? .78 : -.78);
-    return { ...defaultOrbitView, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
+    return { ...defaultOrbitView, zoom, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
   }
 
   function observationPose({ view, body, initialFraming, approach }: RequestedView): FlightPose {
@@ -361,7 +381,7 @@ export function mountViewport(
     advanceCamera(delta);
     if (locationHours !== elapsedHours) {
       locations = targets.map(({ id, name, radius, positionAt }) => ({ id, name, radius, position: positionAt(elapsedHours) }));
-      for (const body of catalog) renderer.setPlanetPosition(body.id, body.positionAt(elapsedHours));
+      for (const body of orbiters) renderer.setPlanetPosition(body.id, body.positionAt(elapsedHours));
       locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
@@ -420,6 +440,11 @@ export function mountViewport(
     const markers: SkyMarker[] = [];
     const destination = nextView?.view.kind === 'map' ? undefined : nextView?.body.id;
     for (const body of locations) {
+      const moon = moonsById.get(body.id);
+      if (moon) {
+        const p = simulation.stateAt(elapsedHours).get(moon.parent.id)!.position;
+        if (Math.hypot(...p.map((v, i) => observer[i] - v)) > 30 * moon.distanceKm / earthRadiusKm) continue;
+      }
       if (!nextView && body.id === selectedId) continue;
       const point = projectToStage(body.position);
       if (!point || point.x < 6 || point.x > layout.stageWidth - 6 || point.y < 12 || point.y > layout.stageHeight - 12) continue;
@@ -434,7 +459,7 @@ export function mountViewport(
       const pointOpacity = 1 - smoothStep(clamp((apparentRadius - markerHandoffRadius) / 2, 0, 1));
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
-        id: body.id, name: body.name, distanceAu: Math.round(distanceAu * 100) / 100,
+        id: body.id, name: body.name, moon: Boolean(moon), distanceAu: Math.round(distanceAu * 100) / 100,
         selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0])?.id, opacity, pointOpacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
@@ -657,7 +682,7 @@ export function mountViewport(
 
   return {
     requestView(view: ObservationView) {
-      const body = view.kind === 'planet' ? catalog.find(planet => planet.id === view.planet.id)
+      const body = view.kind === 'planet' ? orbiters.find(planet => planet.id === view.planet.id)
         : view.kind === 'central' && view.bodyId ? centralTargets.find(target => target.id === view.bodyId) : centralTargets[0];
       if (!body) return;
       const requested = nextView ?? currentView;

@@ -1,3 +1,4 @@
+import { satellites, moonBasis } from './satellites';
 import type { StarSystem } from './galaxy';
 import type { Planet } from './planets';
 import type { Vec3 } from './space-scene';
@@ -17,6 +18,17 @@ const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export function planetHostMass(system: StarSystem, planet: Planet) {
   const primary = system.blackHole ?? system.star;
   return primary.massSolar + (planet.orbitCenter === 'primary' ? 0 : system.binary?.companion.massSolar ?? 0);
+}
+
+const companions = new WeakMap<Planet, ReturnType<typeof satellites>>();
+
+export function companionsOf(system: StarSystem, planet: Planet) {
+  let value = companions.get(planet);
+  if (!value) {
+    value = satellites(planet, planetHostMass(system, planet));
+    companions.set(planet, value);
+  }
+  return value;
 }
 
 export function createSystemSimulation(system: StarSystem) {
@@ -48,6 +60,16 @@ export function createSystemSimulation(system: StarSystem) {
         position: add(primaryState.position, relative.position),
         velocity: add(primaryState.velocity, relative.velocity),
       } : relative);
+    }
+    for (const planet of system.planets) {
+      const parent = frame.get(planet.id)!;
+      for (const moon of companionsOf(system, planet).moons) {
+        const [offset, tangent] = moonBasis(moon, hours);
+        frame.set(moon.id, {
+          position: add(parent.position, offset),
+          velocity: add(parent.velocity, scale(tangent, 2 * Math.PI / moon.periodHours)),
+        });
+      }
     }
     cachedHours = hours;
     states = frame;

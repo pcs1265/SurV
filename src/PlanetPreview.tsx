@@ -1,3 +1,4 @@
+import type { Moon } from './satellites';
 import { useEffect, useState } from 'react';
 import eira from '../assets/eira.png';
 import nereid from '../assets/nereid.png';
@@ -9,15 +10,15 @@ import { planetAppearance, type Planet } from './planets';
 const referencePreviews: Readonly<Partial<Record<string, string>>> = { eira, nereid, selene, vesper };
 
 export function PlanetPreview({ planet, className, alt = '', size = planetPreviewSize }: {
-  planet: Planet; className?: string; alt?: string; size?: number;
+  planet: Planet | Moon; className?: string; alt?: string; size?: number;
 }) {
   const reference = referencePreviews[planet.id];
-  const [preview, setPreview] = useState<{ planet: Planet; size: number; image: string }>();
+  const [preview, setPreview] = useState<{ planet: Planet | Moon; size: number; image: string }>();
   const source = preview?.planet === planet && preview.size === size ? preview.image : undefined;
 
   useEffect(() => {
     let active = true;
-    void loadPlanetPreview(planetAppearance(planet), size).then(generated => {
+    void loadPlanetPreview('parent' in planet ? planet.appearance : planetAppearance(planet), size).then(generated => {
       if (active && generated) setPreview({ planet, size, image: generated });
     });
     return () => { active = false; };

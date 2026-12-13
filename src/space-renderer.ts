@@ -1,3 +1,4 @@
+import { moonSurfaces, type Moon } from './satellites';
 import { Color, Vector3, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameProfiler } from './frame-quality';
@@ -108,7 +109,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   onContextLost: (diagnostics: ContextLossDiagnostics) => void;
   onContextRestored: () => void;
   onError: (error: unknown) => void;
-}, initialPlanet?: Planet) {
+}, initialPlanet?: Planet | Moon) {
   const contextOptions = { alpha: false, antialias: false, premultipliedAlpha: false };
   let status = '';
   const onCreationError = (event: Event) => { status = (event as WebGLContextEvent).statusMessage; };
@@ -279,9 +280,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     events.onError(error);
   }
 
-  const initialAppearance = initialPlanet ? planetAppearance(initialPlanet) : undefined;
+  const initialAppearance = initialPlanet ? 'parent' in initialPlanet ? initialPlanet.appearance : planetAppearance(initialPlanet) : undefined;
   const appearances = [...(initialAppearance ? [initialAppearance] : []),
-    ...systems.flatMap(system => system.planets.map(planetAppearance))];
+    ...moonSurfaces, ...systems.flatMap(system => system.planets.map(planetAppearance))];
   const initialDetail = initialAppearance && !recoveryPending ? { appearance: initialAppearance,
     width: Math.min(textureWidth, renderer.capabilities.maxTextureSize,
       coarsePointer ? 1024 : textureWidth) } : undefined;

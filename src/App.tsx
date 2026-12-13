@@ -1,3 +1,4 @@
+import { companionsOf } from './system-simulation';
 import { ExplorerIcon } from './ExplorerIcon';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { GraphicsPanel, PerformanceOverlay } from './GraphicsPanel';
@@ -35,10 +36,16 @@ function Metrics({ entries }: { entries: [string, string][] }) {
   );
 }
 
+function planetSummary(system: StarSystem, planet: Planet) {
+  const { moons, ring } = companionsOf(system, planet);
+  return [planet.type, ring && '고리', moons.length && '위성 ' + moons.length].filter(Boolean).join(' · ');
+}
+
 function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem }) {
   const luminosity = planet.orbitCenter === 'primary' && system.star ? luminosityOf(system.star) : system.luminosity;
   const { gravityEarth, density, equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
   const { atmosphere, orbit, spin } = planet;
+  const { moons, ring } = companionsOf(system, planet);
   const isGasGiant = planet.appearance.terrain === 'gas';
   const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain,
     atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm))
@@ -72,6 +79,21 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
           ['근일점 편각', `${orbit.periapsisDegrees}°`],
         ]} />
       </section>
+      {(moons.length > 0 || ring) && <section className="detail-panel">
+        <h2>위성과 고리</h2>
+        {ring && <Metrics entries={[
+          ['고리 안쪽 반지름', number.format(Math.round(ring.inner * planet.radiusKm)) + ' km'],
+          ['고리 바깥 반지름', number.format(Math.round(ring.outer * planet.radiusKm)) + ' km'],
+        ]} />}
+        {moons.map(moon => <div className="moon-info" key={moon.id}>
+          <a className="details-link" href={systemHref(system, 'moon/' + moon.id)}>{moon.name} 관측</a>
+          <Metrics entries={[
+            ['위성 반지름', number.format(moon.radiusKm) + ' km'],
+            ['궤도 반지름', number.format(Math.round(moon.distanceKm)) + ' km'],
+            ['공전 주기', moon.periodHours.toFixed(1) + '시간'],
+          ]} />
+        </div>)}
+      </section>}
       <section className="detail-panel">
         <h2>대기 조성</h2>
         <Metrics entries={[
@@ -191,10 +213,14 @@ function systemTargets(system: StarSystem) {
       href: centralHref(system, true, companion.id), icon: <SystemIcon system={system} /> }] : []),
   ];
   const planets = system.planets.map(planet => ({
-    id: planet.id, name: planet.name, description: planet.type, code: planet.code,
+    id: planet.id, name: planet.name, description: planetSummary(system, planet), code: planet.code,
     href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
   }));
-  return { planets, all: [...stars, ...planets] };
+  const moons = system.planets.flatMap(parent => companionsOf(system, parent).moons.map(moon => ({
+    id: moon.id, name: moon.name, description: moon.type, code: moon.code,
+    href: systemHref(system, 'moon/' + moon.id), icon: <PlanetPreview planet={moon} />,
+  })));
+  return { planets, all: [...stars, ...planets, ...moons] };
 }
 
 function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
@@ -206,9 +232,18 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
   const planet = selectedBodyId ? system.planets.find(planet => planet.id === selectedBodyId)
     : route.page === 'observe' ? route.planet : undefined;
-  if (planet) {
+  const moon = selectedBodyId
+    ? system.planets.flatMap(parent => companionsOf(system, parent).moons).find(body => body.id === selectedBodyId)
+    : planet && 'parent' in planet ? planet : undefined;
+  if (moon) return {
+    name: moon.name, code: moon.code, metadata: moon.type,
+    primary: selectedBodyId ? { href: systemHref(system, 'moon/' + moon.id), label: '위성 관측' }
+      : { href: systemHref(system, 'planet/' + moon.parent.id), label: '모행성 관측' },
+    secondary: { href: systemHref(system, 'planet/' + moon.parent.id + '/details'), label: '위성 정보' },
+  };
+  if (planet && !('parent' in planet)) {
     return {
-      name: planet.name, code: planet.code, metadata: planet.type,
+      name: planet.name, code: planet.code, metadata: planetSummary(system, planet),
       primary: selectedBodyId ? { href: systemHref(system, `planet/${planet.id}`), label: '행성 관측' } : map,
       secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
     };
@@ -333,7 +368,7 @@ export function App() {
     setMarkerSelection({ route, id: target.id });
   }, [route]);
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
-    : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
+    : route.page === 'observe' ? ('parent' in route.planet ? '위성 관측' : '행성 관측') : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const startupVisible = !gpuIssue && !startupDismissed;
   const startupExiting = startupVisible && bootComplete && startup.ready === true && (!destination || available);
   const busy = startupVisible || travelling || (inGalaxy && waitingForObservation);
@@ -491,7 +526,7 @@ export function App() {
               {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
+                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, ('parent' in route.planet ? 'moon/' : 'planet/') + route.planet.id)
                     : route.page === 'observe-central' ? centralHref(system, true, centralId)
                     : route.page === 'central' ? centralHref(system, false, centralId) : systemHref(system)}
                     aria-current={route.page === 'details' ? undefined : 'page'}>

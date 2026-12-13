@@ -137,11 +137,11 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   return (
     <>
       <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
-        aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? '행성 지형' : blackHole ? '강착원반' : '광구'}`}
+        aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? ('parent' in shown.planet ? '위성 지형' : '행성 지형') : blackHole ? '강착원반' : '광구'}`}
         aria-describedby="explorer-help" hidden={!orbitEnabled} />
       {controlsEnabled && !travelling && (
         <div ref={markerLayer} className="sky-markers">
-          {markers.map(({ id, name, x, y, distanceAu, selected: mapSelected, opacity, pointOpacity }) => {
+          {markers.map(({ id, name, x, y, distanceAu, moon, selected: mapSelected, opacity, pointOpacity }) => {
             const entry = planets.find(candidate => candidate.id === id);
             const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
             const selected = selectedBodyId ? selectedBodyId === id : mapSelected;
@@ -154,8 +154,8 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
                   '--point-opacity': pointOpacity,
                 } as CSSProperties}>
                 <button type="button" className="marker-dot" aria-label={`${name} 선택`} aria-pressed={selected}
-                  title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`} onClick={() => onSelectBody(id)}>
-                  <span className={`marker-label marker-callout${entry ? '' : ' marker-star'}`} aria-hidden="true">{name}</span>
+                  title={moon || (mapVisible && !entry) || !distanceAu ? name : `${name} · ${distanceAu.toFixed(2)} AU`} onClick={() => onSelectBody(id)}>
+                  <span className={`marker-label marker-callout${entry || moon ? '' : ' marker-star'}`} aria-hidden="true">{name}</span>
                 </button>
               </div>
             );

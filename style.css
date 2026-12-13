@@ -1088,3 +1088,4 @@ h1, h2, h3, p { margin: 0; }
 .explorer[data-immersive="true"] .marker-callout { visibility: hidden !important; }
 .explorer[data-immersive="true"] .display-toggle { opacity: .65; }
 .explorer[data-immersive="true"] .display-toggle:is(:hover, :focus-visible) { opacity: 1; }
+.moon-info { margin-top: 1rem; }
