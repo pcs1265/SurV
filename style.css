@@ -265,7 +265,20 @@ h1, h2, h3, p { margin: 0; }
 }
 .fullscreen-button { border-color: transparent; background: transparent; }
 .camera-controls button { border-color: transparent; background: transparent; }
-.camera-controls .time-rate { min-width: 54px; padding-inline: 5px; font: 650 .75rem var(--mono); }
+.simulation-time { max-width: 100%; font: 600 .875rem var(--mono); }
+.simulation-time [role="timer"] { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.time-rate {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 7px;
+  min-width: 52px; height: 44px; padding-inline: 8px; border-radius: 7px; color: var(--accent);
+}
+.time-rate::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-2px) rotate(45deg); }
+.time-rate select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 1rem; }
+.time-rate:focus-within { outline: 2px solid var(--accent); }
+.time-rate:hover { background: var(--color-primary-surface); }
+@media (max-width: 380px) {
+  .simulation-time { font-size: .8125rem; }
+  .simulation-time [role="timer"] { white-space: normal; text-align: center; }
+}
 .controls button:disabled { opacity: .42; cursor: default; }
 .play-icon { width: 0; height: 0; margin-left: 3px; border-block: 7px solid transparent; border-left: 11px solid currentColor; }
 .pause-icon { width: 12px; height: 14px; border-inline: 3px solid currentColor; }

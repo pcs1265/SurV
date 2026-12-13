@@ -1,3 +1,4 @@
+import { SimulationTime, useSimulationClock } from './SimulationTime';
 import { companionsOf } from './system-simulation';
 import { ExplorerIcon } from './ExplorerIcon';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -318,6 +319,7 @@ function Catalog({ system }: { system: StarSystem }) {
 }
 
 export function App() {
+  const clock = useSimulationClock();
   const [requestedRoute, setRequestedRoute] = useState(readRoute);
   const [displayedRoute, setDisplayedRoute] = useState(requestedRoute);
   const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
@@ -340,7 +342,7 @@ export function App() {
   const observationControls = useRef<ViewportActions>(null);
   const [galaxyCamera, setGalaxyCamera] = useState<GalaxyCameraStatus>({ enabled: true, atMin: false, atMax: false });
   const [localCamera, setLocalCamera] = useState<ViewportStatus>({
-    enabled: false, atMin: false, atMax: false, timeEnabled: false, playing: false, timeAccelerated: false, flying: false,
+    enabled: false, atMin: false, atMax: false, flying: false,
   });
   const focusPage = useRef(false);
   const nextObservation = requestedView(requestedRoute);
@@ -375,9 +377,6 @@ export function App() {
   const loadingMessage = inGalaxy ? '은하 지도 불러오는 중' : '3D 관측을 준비하는 중';
   const viewportStatus = travelling || (viewing && localCamera.flying) ? '비행 중'
     : (inGalaxy || viewing) && !available ? loadingMessage : '';
-  const timeLabel = system.blackHole ? (localCamera.playing ? '원반 일시정지' : '원반 재생')
-    : (localCamera.playing ? '시간 일시정지' : '시간 재생');
-
   const handleRendererError = useCallback((error: unknown) => {
     console.warn('Space renderer failed', error);
     setPresentedScene(null);
@@ -582,17 +581,7 @@ export function App() {
             renderer={renderer} settings={graphicsSettings} scene={title}
             target={route.page === 'observe' ? route.planet.name : route.page === 'observe-central' ? central.name : system.name} />}
           help={inGalaxy || route.page === 'map' ? <MapGestureHelp /> : '드래그로 회전 · 스크롤 또는 두 손가락으로 확대'}
-          timeControl={viewing && <div className="controls camera-controls">
-            <button type="button" aria-label={timeLabel} title={timeLabel} disabled={busy || !localCamera.timeEnabled}
-              onClick={() => observationControls.current?.togglePlaying()}>
-              <span key={String(localCamera.playing)} className={localCamera.playing ? 'pause-icon' : 'play-icon'} aria-hidden="true" />
-            </button>
-            {system.binary && <button type="button" className="time-rate" aria-label="시간 가속" aria-pressed={localCamera.timeAccelerated}
-              title={localCamera.timeAccelerated ? '실시간으로 전환' : '1초에 게임 시간 1일 진행'} disabled={busy || !localCamera.timeEnabled}
-              onClick={() => observationControls.current?.toggleTimeAcceleration()}>
-              {localCamera.timeAccelerated ? '86400×' : '1×'}
-            </button>}
-          </div>}
+          timeControl={<SimulationTime clock={clock} />}
           extra={viewing && system.blackHole && (
             <div className="explorer-extra">
               <div className="disk-presets" role="group" aria-label="강착원반 관측 각도">
@@ -614,7 +603,7 @@ export function App() {
           {observation && (
             <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
               data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
-              <PlanetViewport ref={observationControls} key={observation.system.id} system={observation.system} view={observation.view}
+              <PlanetViewport clock={clock} ref={observationControls} key={observation.system.id} system={observation.system} view={observation.view}
                 canvas={canvas} active={Boolean(nextObservation)} onCameraStatus={setLocalCamera}
                 renderer={renderer} frameReady={presentedScene === observation.system}
                 travelling={travelling} onError={handleRendererError}
