@@ -1,66 +1,181 @@
 import {
-  CustomBlending, DoubleSide, Mesh, OneFactor, OneMinusSrcAlphaFactor, RingGeometry,
-  ShaderMaterial, ZeroFactor, type IUniform,
+  BackSide, BoxGeometry, CustomBlending, DataTexture, LinearFilter, LinearMipmapLinearFilter,
+  Mesh, OneFactor, OneMinusSrcAlphaFactor, ShaderMaterial, Vector3, ZeroFactor, type IUniform,
 } from 'three';
+import { ringProfile, ringResolution } from './ring-profile';
 import type { ScenePlanet } from './space-scene';
 
 export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics: Record<string, IUniform>) {
-  const geometry = new RingGeometry(ring.inner, ring.outer, 256).rotateX(-Math.PI / 2);
+  const profile = new DataTexture(ringProfile(ring.seed, ring.opticalDepth), ringResolution, 1);
+  profile.generateMipmaps = true;
+  profile.magFilter = LinearFilter;
+  profile.minFilter = LinearMipmapLinearFilter;
+  profile.needsUpdate = true;
+  const bounds = new Vector3(ring.inner, ring.outer, ring.thickness);
+  const pixelSize = { value: .001 };
+  // The back faces supply one ray per pixel even if the camera enters the slab.
+  const geometry = new BoxGeometry(2 * ring.outer, 1, 2 * ring.outer);
   const material = new ShaderMaterial({
     uniforms: {
-      ...optics, innerRadius: { value: ring.inner }, outerRadius: { value: ring.outer },
-      opticalDepth: { value: ring.opticalDepth },
+      ...optics, ringProfileMap: { value: profile }, ringBounds: { value: bounds }, pixelSize,
     },
-    side: DoubleSide, transparent: true, depthWrite: false,
+    side: BackSide, transparent: true, depthWrite: false,
     blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
     blendSrcAlpha: ZeroFactor, blendDstAlpha: OneMinusSrcAlphaFactor,
     vertexShader: /* glsl */ `
+      uniform vec3 ringBounds;
+      uniform float pixelSize;
       varying vec3 localPoint, viewPoint;
       void main() {
         localPoint = position;
-        vec4 p = modelViewMatrix * vec4(position, 1.);
+        localPoint.y *= max(ringBounds.z, pixelSize);
+        vec4 p = modelViewMatrix * vec4(localPoint, 1.);
         viewPoint = p.xyz;
         gl_Position = projectionMatrix * p;
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 localPoint, viewPoint;
       uniform mat3 viewToBody;
+      uniform mat4 projectionMatrix;
       uniform bool perspective;
-      uniform vec3 sunDirection[2], sunlight[2];
+      uniform vec3 sunDirection[2], sunlight[2], ringBounds;
+      uniform float solarAngularRadius[2], bodyRadius, pixelSize;
       uniform int solarCount;
-      uniform float radianceScale, planetGain, innerRadius, outerRadius, opticalDepth;
-      float band(float x, float frequency) {
-        return cos(x * frequency) * (1. - smoothstep(.6, 3., fwidth(x) * frequency));
+      uniform float radianceScale, planetGain;
+      uniform sampler2D ringProfileMap;
+
+      float phase(float g, float c) {
+        float d = 1. + g * g - 2. * g * c;
+        return (1. - g * g) / (d * sqrt(d));
+      }
+
+      // Mean exp(-tau) over a segment whose endpoints have optical paths a,b.
+      float attenuation(float a, float b) {
+        float d = abs(b - a);
+        return exp(-min(a,b)) * (d < .001 ? 1. - .5*d : (1. - exp(-d)) / d);
+      }
+
+      // Resolve small clumps only when their projected scale exceeds a pixel.
+      // Cartesian coordinates keep the texture continuous across the meridian.
+      float grainNoise(vec2 p) {
+        vec3 q = fract(p.xyx * vec3(.1031,.1030,.0973));
+        q += dot(q,q.yzx + 33.33);
+        return fract((q.x+q.y)*q.z);
+      }
+      float clumps(vec2 p) {
+        vec2 a = floor(p), w = smoothstep(vec2(0.),vec2(1.),fract(p));
+        return mix(mix(grainNoise(a), grainNoise(a+vec2(1.,0.)), w.x),
+          mix(grainNoise(a+vec2(0.,1.)),grainNoise(a+1.),w.x),w.y);
       }
       void main() {
-        float x = (length(localPoint) - innerRadius) / (outerRadius - innerRadius);
-        float edge = max(.003, fwidth(x));
-        float density = .65 + .16 * band(x, 42.) + .12 * band(x, 128.) + .09 * band(x, 383.)
-          + .08 * band(x, 913.);
-        density *= smoothstep(0., .21, x) * (1. - smoothstep(.92, 1., x));
-        density *= smoothstep(.021 - edge, .021 + edge, abs(x - .667))
-          * (.12 + .88 * smoothstep(.006 - edge, .006 + edge, abs(x - .86)));
-        vec3 eye = viewToBody * (perspective ? normalize(-viewPoint) : vec3(0.,0.,1.));
-        float alpha = 1. - exp(-opticalDepth * density / max(.005, abs(eye.y)));
-        vec3 light = vec3(0.);
-        for (int i = 0; i < solarCount; i++) {
-          vec3 sun = viewToBody * sunDirection[i];
-          float impact = length(localPoint + sun * max(0., -dot(localPoint, sun)));
-          float shadow = smoothstep(.99, 1.01, impact);
-          float transmission = sun.y * eye.y < 0. ? exp(-density * opticalDepth) : 1.;
-          light += sunlight[i] * shadow * transmission * abs(sun.y);
+        vec3 viewEye = perspective ? normalize(-viewPoint) : vec3(0.,0.,1.);
+        vec3 eye = viewToBody * viewEye;
+        // Widen unresolved vertical extent only at grazing incidence.
+        float height = max(ringBounds.z, pixelSize * (1. - smoothstep(.0,.12,abs(eye.y))));
+        float halfHeight = .5 * height;
+        float inner = ringBounds.x, outer = ringBounds.y;
+        float radialSpeed2 = max(1.e-9, dot(eye.xz, eye.xz));
+        float along = dot(localPoint.xz, eye.xz);
+        float delta = along*along + radialSpeed2 * (outer*outer - dot(localPoint.xz,localPoint.xz));
+        if (delta <= 0.) discard;
+        float start = max(0., (-along - sqrt(delta)) / radialSpeed2);
+        float end = (-along + sqrt(delta)) / radialSpeed2;
+        if (abs(eye.y) > 1.e-7) {
+          vec2 slab = (vec2(-halfHeight,halfHeight) - localPoint.y) / eye.y;
+          start = max(start, min(slab.x, slab.y));
+          end = min(end, max(slab.x, slab.y));
+        } else if (abs(localPoint.y) > halfHeight) discard;
+        if (perspective) end = min(end, length(viewPoint) / bodyRadius);
+        if (end <= start) discard;
+        vec3 front = localPoint + eye * end;
+        float span = end - start;
+        // Clip the far arc against the opaque globe for near-coplanar rays.
+        float t = dot(front, eye);
+        float globe = 1. - dot(front,front) + t*t;
+        if (globe > 0. && t > 0.) span = min(span, t - sqrt(globe));
+        if (span <= 0.) discard;
+        vec4 clip = projectionMatrix * vec4(viewPoint + viewEye * (bodyRadius * end), 1.);
+        gl_FragDepth = clamp(.5 + .5 * clip.z / max(clip.w, 1.e-7), 0., 1.);
+
+        float width = outer - inner;
+        float slope = sqrt(radialSpeed2);
+        float mu = abs(eye.y);
+        float radialSlope = dot(normalize(front.xz + vec2(1.e-8)), eye.xz);
+        float scale = perspective ? length(viewPoint) / max(.001, length(viewPoint - bodyRadius * (transpose(viewToBody) * localPoint))) : 1.;
+        float footprint = min(.2 * width, pixelSize * scale * sqrt(1. + radialSlope*radialSlope / max(.000004, mu*mu)));
+        int count = int(clamp(ceil(span * slope / max(pixelSize, width / 2048.)), 1., 32.));
+        float ds = span / float(count);
+        // For a thin chord, integrate parallel subpixel rays independently.
+        // Filtering optical depth before exponentiation would fill narrow gaps.
+        int taps = count == 1 && footprint * float(${ringResolution}) > width ? 4 : 1;
+        float lod = log2(max(1., max(ds * slope, footprint * 1.25 / float(taps)) * float(${ringResolution}) / width));
+        float through = 1., accumulatedOpacity = 0.;
+        vec3 radiance = vec3(0.);
+        for (int j = 0; j < 32; j++) {
+          if (j >= count * taps || through < .0001) break;
+          vec3 p = front - eye * ((float(j / taps) + .5) * ds);
+          float offset = (float(j % taps) + .5) / float(taps) - .5;
+          float radius = length(p.xz) + offset * footprint;
+          if (radius < inner || radius > outer) continue;
+          float x = (radius - inner) / width;
+          vec3 grain = textureLod(ringProfileMap, vec2(x,.5), lod).rgb;
+          float tau = 3. * grain.r;
+          if (tau <= 0.) continue;
+          float detail = 1. - smoothstep(.002, .011, footprint);
+          if (detail > 0.) {
+            float noise = clumps(p.xz * 105.) - .5;
+            noise += (clumps(p.xz * 315.) - .5) * (1. - smoothstep(.001, .003, footprint));
+            tau *= 1. + .54 * detail * noise;
+            grain.g = clamp(grain.g + .22 * detail * noise, 0., 1.);
+          }
+          float path = tau * ds / height;
+          float opacity = 1. - exp(-path);
+          vec3 albedo = mix(vec3(.29,.155,.078), vec3(.88,.93,1.), grain.g);
+          vec3 source = vec3(0.);
+          for (int i = 0; i < solarCount; i++) {
+            vec3 sun = viewToBody * sunDirection[i];
+            float cosine = clamp(-dot(sun,eye), -1., 1.);
+            float mu0 = max(.0001, abs(sun.y));
+            float distanceToShadow = max(0., -dot(p,sun));
+            float penumbra = max(.5 * pixelSize, solarAngularRadius[i] * distanceToShadow);
+            float impact = length(p + sun * distanceToShadow);
+            float lit = smoothstep(1.-penumbra, 1.+penumbra, impact);
+            // Optical paths from the sun-facing boundary to both ends of this sample.
+            float y = .5 - sign(sun.y) * p.y / height;
+            float dy = .5 * sign(sun.y) * eye.y * ds / height;
+            float a = tau * clamp(y-dy,0.,1.) / mu0;
+            float b = tau * clamp(y+dy,0.,1.) / mu0;
+            float scatter = path * attenuation(a, b + path);
+            float forward = .07 + .29 * grain.b;
+            float angular = mix(.54 + .46 * phase(-.43,cosine), phase(.84,cosine), forward);
+            float backlit = sun.y * eye.y < 0. ? exp(-.9*tau) : 1.;
+            vec3 diffuse = .24 * albedo * opacity * mu0 * backlit * (1. - exp(-tau));
+            // Light reflected by the extended globe fills the unlit face.
+            float planetPhase = clamp(dot(normalize(p),sun), -1., 1.);
+            float bounce = .045 * opacity * (1. + planetPhase) / (radius * radius);
+            source += sunlight[i] * (lit * (.25 * angular * scatter + diffuse) + bounce);
+          }
+          radiance += through * albedo * source / float(taps);
+          accumulatedOpacity += through * opacity / float(taps);
+          if (taps == 1) through *= 1. - opacity;
         }
-        vec3 albedo = mix(vec3(.42,.32,.23), vec3(.90,.85,.74), density);
-        gl_FragColor = vec4(min(vec3(65000.), light * albedo * alpha * planetGain * radianceScale), alpha);
+        if (accumulatedOpacity <= 0.) discard;
+        float coverage = min(1., (ringBounds.z + mu * width) / pixelSize);
+        vec3 captured = radiance * (coverage * planetGain * radianceScale);
+        gl_FragColor = vec4(min(vec3(16000.), captured), accumulatedOpacity * coverage);
       }`,
   });
-  material.forceSinglePass = true;
   const mesh = new Mesh(geometry, material);
   mesh.renderOrder = 1;
   return {
-    mesh, outer: ring.outer,
+    mesh, outer: ring.outer, bounds, profile,
+    prepare(screenRadius: number) {
+      pixelSize.value = 1 / Math.max(1, screenRadius);
+      mesh.visible = screenRadius * ring.outer >= .5;
+    },
     dispose() {
       mesh.removeFromParent();
+      profile.dispose();
       geometry.dispose();
       material.dispose();
     },

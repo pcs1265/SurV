@@ -46,7 +46,9 @@ export function satellites(parent: Planet, hostMassSolar: number) {
     * Math.cbrt(massEarth / (3 * hostMassSolar * 332946));
   const limit = hillKm * .35 / radiusKm;
   const ring = limit > 2.4 && (giant || parent.id === 'eira')
-    ? { inner: 1.28, outer: giant ? 2.34 : 1.86, opticalDepth: giant ? 1.1 : .43 } : undefined;
+    ? { seed, inner: 1.28, outer: giant ? 2.34 : 1.86, opticalDepth: giant ? 1.1 : .43,
+      // Full vertical extent in planet radii, including the diffuse dust layer.
+      thickness: (giant ? 12 : 2) / radiusKm } : undefined;
   const count = giant ? 3 : parent.id === 'selene' || parent.id === 'eira' || seed % 3 === 0 ? 1 : 0;
   const moons: Moon[] = [];
   for (let i = 0; i < count; i++) {

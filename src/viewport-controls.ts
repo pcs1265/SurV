@@ -299,8 +299,8 @@ export function mountViewport(
   function initialPlanetFraming(planet: Planet | Moon, body: ObservationTarget) {
     const parent = 'parent' in planet ? planet.parent : planet;
     const ring = 'parent' in planet ? undefined : companionsOf(system, parent).ring;
-    const zoom = ring ? 1 / ring.outer : 1;
-    if (system.id === 'orion' && !('parent' in planet)) return { ...defaultOrbitView, zoom, latitude: ring ? .69 : defaultOrbitView.latitude };
+    const zoom = ring ? 1.12 / ring.outer : 1;
+    if (system.id === 'orion' && !('parent' in planet)) return { ...defaultOrbitView, zoom, latitude: ring ? .82 : defaultOrbitView.latitude };
     const position = body.positionAt(elapsedHours);
     const host = parent.orbitCenter === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
     const [x, y, z] = position.map((coordinate, axis) => coordinate - host[axis]);

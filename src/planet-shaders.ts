@@ -1,3 +1,4 @@
+import { ringResolution } from './ring-profile';
 import { terrainRelief } from './terrain';
 import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
@@ -157,6 +158,45 @@ const optics = /* glsl */ `
   uniform sampler2D terrain;
   uniform highp sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
+  uniform sampler2D ringProfileMap;
+  uniform vec3 ringBounds;
+  uniform float ringPixelSize;
+  // Project a ray toward the star onto the equator. Filter the same density
+  // strip as the visible rings over the projected width of the stellar disk.
+  float ringTransmission(vec3 p, int source) {
+    if (ringBounds.y <= 0.) return 1.;
+    vec3 sun = bodySunDirection[source];
+    float angle = solarAngularRadius[source];
+    // Even the limb of this source cannot cross the ring plane in range.
+    if (abs(p.y) > (ringBounds.y + length(p.xz)) * (abs(sun.y) + angle)) return 1.;
+    if (p.y * sun.y >= 0. && abs(sun.y) > angle) return 1.;
+    float width = ringBounds.y - ringBounds.x;
+    // Sample across the stellar disk in the direction of greatest radial
+    // displacement. Intersect each ray separately at a grazing equinox.
+    float signedMu = (sun.y < 0. ? -1. : 1.) * max(abs(sun.y), .00001);
+    vec2 hit = p.xz - (p.y / signedMu) * sun.xz;
+    vec3 gradient = vec3(hit.x, -dot(hit,sun.xz) / signedMu, hit.y);
+    vec3 axis = gradient / max(length(gradient), 1.e-6);
+    float transmission = 0.;
+    for (int j = -2; j <= 2; j++) {
+      float weight = j == 0 ? .28 : abs(j) == 1 ? .23 : .13;
+      vec3 ray = sun + axis * (float(j) * .4 * angle);
+      if (p.y * ray.y >= 0.) { transmission += weight; continue; }
+      float mu = max(.00001, abs(ray.y));
+      float distanceToPlane = abs(p.y) / mu;
+      vec2 point = p.xz + distanceToPlane * ray.xz;
+      float radius = length(point);
+      float u = (radius - ringBounds.x) / width;
+      if (u <= 0. || u >= 1.) { transmission += weight; continue; }
+      float slope = abs(dot(point,ray.xz)) / (radius * mu);
+      float footprint = ((ringPixelSize + angle * distanceToPlane * .4) * sqrt(1. + slope*slope)
+        + ringBounds.z * slope) / width;
+      float lod = log2(max(1., min(.15, footprint) * float(${ringResolution}) * .65));
+      float tau = 3. * textureLod(ringProfileMap, vec2(u,.5), lod).r;
+      transmission += weight * exp(-tau / mu);
+    }
+    return transmission;
+  }
   // Longitude drift in turns and the gas deck's weather phase in radians.
   uniform vec2 atmosphereMotion;
 
@@ -398,7 +438,7 @@ const optics = /* glsl */ `
             float row=solarTableRow(r),dip=gasGiant?0.0:sqrt(max(0.0,1.0-1.0/max(1.0,r2)));
             for(int source=0;source<solarCount;source++){
               float visibility=sunVisibility(along[source],max(1.0,r),dip,source);
-              if(visibility>0.0)dynamicLight+=cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
+              if(visibility>0.0)dynamicLight+=ringTransmission(frame.bodyClosest+z*frame.bodySlope,source)*cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
             }
           }
         #endif
@@ -430,6 +470,15 @@ const optics = /* glsl */ `
       frame.sunSlope[source]=dot(ray.towardCamera,sunDirection[source]);
       phasesR[source]=rayleighPhase(-frame.sunSlope[source]);
       phasesM[source]=miePhase(-frame.sunSlope[source],aerosolAsymmetry);
+    }
+    // Keep the cumulative transport endpoints paired. Apply one shadow per
+    // source at the visible deck or tangent, leaving airglow and auroras intact.
+    // Approximate the diffuse fraction that remains inside the shadow.
+    vec2 stellarVisibility = vec2(1.);
+    if (ringBounds.y > 0.) {
+      vec3 deckPoint = frame.bodyClosest + max(0., back) * frame.bodySlope;
+      for (int source=0; source<solarCount; source++)
+        stellarVisibility[source] = mix(.10, 1., ringTransmission(deckPoint,source));
     }
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
@@ -490,7 +539,7 @@ const optics = /* glsl */ `
           if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
           CumulativeRadiance light=cumulativeScattering(radius,clamp(-front/radius,-1.0,1.0),
             (frame.sunBase[source]+front*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-          result.light+=sunlight[source]*(gasDifference*light.gas+deckDifference*light.deck);
+          result.light+=stellarVisibility[source]*sunlight[source]*(gasDifference*light.gas+deckDifference*light.deck);
         }
       }
       firstInterval=false;
@@ -506,7 +555,7 @@ const optics = /* glsl */ `
             if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
             CumulativeRadiance light=cumulativeScattering(radius,clamp(-end/radius,-1.0,1.0),
               (frame.sunBase[source]+end*frame.sunSlope[source])/radius,-frame.sunSlope[source],hitsGround,phasesM[source],phasesR[source]);
-            result.light-=sunlight[source]*(previousGasWeight*light.gas+previousDeckWeight*light.deck);
+            result.light-=stellarVisibility[source]*sunlight[source]*(previousGasWeight*light.gas+previousDeckWeight*light.deck);
           }
         }
         result.transmission=vec3(0.0);break;
@@ -740,6 +789,7 @@ export const surfaceShader = /* glsl */ `
       // Neither terrain shadowing nor cloud attenuation can restore light
       // lost in an already opaque solar column.
       if (!any(greaterThan(transmitted, vec3(0.0)))) continue;
+      visibility *= ringTransmission(viewToBody * point, source);
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
       // The reflected sky was accumulated above; a fully blocked direct ray
       // contributes no surface or liquid light regardless of its cloud column.
