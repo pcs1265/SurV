@@ -4,6 +4,7 @@ import { orionSystem, systems } from '../../src/galaxy.ts';
 import { companionsOf, createSystemSimulation } from '../../src/system-simulation.ts';
 import { earthRadiusKm } from '../../src/stellar-system.ts';
 import { moonBasis, satellites } from '../../src/satellites.ts';
+import { ringProfile, ringResolution } from '../../src/ring-profile.ts';
 import { readRoute } from '../../src/navigation.ts';
 
 test('satellites clear their parent, rings and neighbouring orbits throughout the catalogue', () => {
@@ -57,17 +58,44 @@ test('moon deep links resolve within the system and reject unknown moons', t => 
   assert.equal(readRoute().page, 'catalog');
 });
 
-test('ring disposal detaches the mesh and releases both GPU resources', async () => {
+test('ring disposal detaches the mesh and releases its GPU resources', async () => {
   const { Group } = await import('three');
   const { createPlanetRing } = await import('../../src/planet-ring.ts');
   const group = new Group();
-  const ring = createPlanetRing({ inner: 1.3, outer: 2, opticalDepth: .4 }, {});
+  const ring = createPlanetRing({ inner: 1.3, outer: 2, opticalDepth: .4, seed: 42, thickness: .001 }, {});
   group.add(ring.mesh);
+  ring.prepare(.1);
+  assert.equal(ring.mesh.visible, false);
+  ring.prepare(200);
+  assert.equal(ring.mesh.visible, true);
+  assert.equal(ring.mesh.material.uniforms.pixelSize.value, .005);
+  assert.equal(ring.mesh.material.uniforms.ringProfileMap.value, ring.profile);
   let releases = 0;
-  for (const resource of [ring.mesh.geometry, ring.mesh.material]) {
+  for (const resource of [ring.mesh.geometry, ring.mesh.material, ring.profile]) {
     resource.addEventListener('dispose', () => releases++);
   }
   ring.dispose();
-  assert.equal(releases, 2);
+  assert.equal(releases, 3);
   assert.equal(group.children.length, 0);
+});
+
+test('ring profiles have repeatable, distinct bands with open gaps and transparent edges', () => {
+  for (const seed of [0, 77, 94, 999999]) {
+    const strip = ringProfile(seed, 1.1);
+    assert.equal(strip.length, 4 * ringResolution);
+    assert.deepEqual(strip, ringProfile(seed, 1.1));
+    assert.notDeepEqual(strip, ringProfile(seed + 1, 1.1));
+    const depths = strip.filter((_, i) => i % 4 === 0);
+    assert.equal(depths[0], 0);
+    assert.equal(depths.at(-1), 0);
+    assert.ok(Math.max(...depths) > 120);
+    const middle = depths.slice(.58 * ringResolution, .83 * ringResolution);
+    assert.ok(middle.filter(x => x === 0).length > 60);
+    const thin = ringProfile(seed, .3);
+    assert.ok(strip.every((value, i) => i % 4 ? thin[i] === value : thin[i] <= value));
+  }
+  assert.ok(ringProfile(77, 0).every((v, i) => i % 4 || !v));
+  assert.throws(() => ringProfile(NaN, 1), RangeError);
+  assert.throws(() => ringProfile(77, -1), RangeError);
+  assert.throws(() => ringProfile(77, Infinity), RangeError);
 });

@@ -166,6 +166,9 @@ function createPlanetMesh(
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
   const optics = {
     ...opticalUniforms(),
+    ringProfileMap: { value: null as Texture | null },
+    ringBounds: { value: new Vector3() },
+    ringPixelSize: { value: 0 },
     atmosphereLightAtlas: { value: null as Texture | null },
     atmosphereTransmissionAtlas: { value: null as Texture | null },
     atmosphereAtlasSize: { value: new Vector3() },
@@ -261,6 +264,8 @@ function createPlanetMesh(
   function releaseGraphics(preserveColumn = false) {
     ring?.dispose();
     ring = undefined;
+    optics.ringProfileMap.value = null;
+    optics.ringBounds.value.setScalar(0);
     releaseHorizon();
     releaseScattering();
     optics.weatherMap.value?.dispose();
@@ -355,7 +360,11 @@ function createPlanetMesh(
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
       ring?.dispose();
       ring = planet.ring && createPlanetRing(planet.ring, optics);
-      if (ring) group.add(ring.mesh);
+      optics.ringProfileMap.value = ring?.profile ?? null;
+      if (ring) {
+        optics.ringBounds.value.copy(ring.bounds);
+        group.add(ring.mesh);
+      } else optics.ringBounds.value.setScalar(0);
       group.visible = true;
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
@@ -475,6 +484,11 @@ function createPlanetMesh(
         group.quaternion.copy(spinTransform(spin, elapsedHours));
         lastSpinHours = elapsedHours;
       }
+      if (ring) {
+        const pixels = screenRadius / optics.atmosphereRadius.value;
+        optics.ringPixelSize.value = 1 / Math.max(1, pixels);
+        ring.prepare(pixels);
+      }
       opticalFrame.update(group, camera, cameraToWorld, lights, optics);
       optics.perspective.value = perspective;
       if (usingProxy) {
@@ -560,6 +574,7 @@ function createPlanetMesh(
           count: 2, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
         });
+        if (ring) optics.ringPixelSize.value = Math.max(optics.ringPixelSize.value, TAU / angular);
         optics.atmosphereAtlasSize.value.set(angular, disk, limb);
         if (perspective) atlasForward.copy(optics.centerInView.value).normalize();
         else atlasForward.set(0, 0, -1);
