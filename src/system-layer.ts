@@ -171,7 +171,9 @@ function createPlanetMesh(
     ...opticalUniforms(),
     ringProfileMap: { value: null as Texture | null },
     ringBounds: { value: new Vector3() },
-    ringPixelSize: { value: 0 },
+    shadowPixelSize: { value: 0 },
+    atmospherePrimaryAtlas: { value: null as Texture | null },
+    atmosphereSecondaryAtlas: { value: null as Texture | null },
     atmosphereLightAtlas: { value: null as Texture | null },
     atmosphereTransmissionAtlas: { value: null as Texture | null },
     atmosphereAtlasSize: { value: new Vector3() },
@@ -295,6 +297,7 @@ function createPlanetMesh(
     atlas?.dispose();
     atlas = undefined;
     optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
+    optics.atmospherePrimaryAtlas.value = optics.atmosphereSecondaryAtlas.value = null;
   }
 
   function prepareOpticalResources() {
@@ -488,11 +491,9 @@ function createPlanetMesh(
         group.quaternion.copy(spinTransform(spin, elapsedHours));
         lastSpinHours = elapsedHours;
       }
-      if (ring) {
-        const pixels = screenRadius / optics.atmosphereRadius.value;
-        optics.ringPixelSize.value = 1 / Math.max(1, pixels);
-        ring.prepare(pixels);
-      }
+      const pixels = screenRadius / optics.atmosphereRadius.value;
+      optics.shadowPixelSize.value = 1 / Math.max(1, pixels);
+      ring?.prepare(pixels);
       eclipses.update(version, group, Math.max(optics.atmosphereRadius.value, ring?.outer ?? 0), lights, bodies);
       opticalFrame.update(group, camera, cameraToWorld, lights, optics);
       optics.perspective.value = perspective;
@@ -576,10 +577,9 @@ function createPlanetMesh(
         const disk = Math.max(4, angular / 4);
         const limb = Math.max(4, Math.min(Math.round(24 + 12 * fidelity), angular / 8));
         atlas ??= new WebGLRenderTarget(1, 1, {
-          count: 2, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
+          count: 4, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
         });
-        if (ring) optics.ringPixelSize.value = Math.max(optics.ringPixelSize.value, TAU / angular);
         optics.atmosphereAtlasSize.value.set(angular, disk, limb);
         if (perspective) atlasForward.copy(optics.centerInView.value).normalize();
         else atlasForward.set(0, 0, -1);
@@ -595,6 +595,8 @@ function createPlanetMesh(
         atlas.setSize(angular, disk + limb);
         optics.atmosphereLightAtlas.value = atlas.textures[0];
         optics.atmosphereTransmissionAtlas.value = atlas.textures[1];
+        optics.atmospherePrimaryAtlas.value = atlas.textures[2];
+        optics.atmosphereSecondaryAtlas.value = atlas.textures[3];
         drawAtlas(atlasMaterial, atlas);
       }
     },
