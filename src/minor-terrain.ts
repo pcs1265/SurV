@@ -4,6 +4,11 @@ import { fractalNoise, noise, TAU } from './spherical-noise';
 
 const saturate = (x: number) => Math.max(0, Math.min(1, x));
 
+function smoothStep(t: number) {
+  const u = saturate(t);
+  return u * u * (3 - 2 * u);
+}
+
 export function minorTerrain(body: Pick<MinorBody, 'kind' | 'seed' | 'radiusKm'>) {
   const { seed, radiusKm } = body;
   const comet = body.kind === 'comet';
@@ -34,18 +39,21 @@ export function minorTerrain(body: Pick<MinorBody, 'kind' | 'seed' | 'radiusKm'>
       const projection = face.x * x + face.y * y + face.z * z;
       if (projection > face.offset) envelope = Math.min(envelope, face.offset / projection);
     }
-    const relief = fractalNoise(x, y, z, seed, 1.65) - .5;
+    // Keep steep scarps tied to broad landforms. Feeding fine noise into
+    // the scarp transition turns individual stones into narrow pinnacles.
+    const relief = .64 * noise(x * 1.65, y * 1.65, z * 1.65, seed)
+      + .26 * noise(x * 3.5, y * 3.5, z * 3.5, seed + 17)
+      + .1 * noise(x * 7.4, y * 7.4, z * 7.4, seed + 34) - .5;
     const rock = fractalNoise(x, y, z, seed ^ 3571, 8) - .5;
     const grit = noise(x * 23, y * 23, z * 23, seed) - .5;
-    const warp = .24 * rock + .1 * grit;
-    // Dust fills low areas. Exposed comet scarps break abruptly into
-    // smoother deposits, with isolated blocks standing above them.
+    const warp = .14 * rock + .035 * grit;
     const exposed = saturate(.56 + 4 * relief + rock);
     const texture = comet ? .24 + 1.22 * exposed : .84 + .4 * exposed;
-    let radius = envelope + roughness * relief + texture * (.063 * rock + .012 * grit);
-    if (comet) radius += .085 * saturate(16 * (relief + .28 * rock)) - .04;
-    const block = saturate((grit - .25) * 6);
-    radius += block * texture * (comet ? .033 : .018);
+    let radius = envelope + roughness * relief + .035 * rock;
+    if (comet) radius += .045 * (smoothStep(.5 + 6 * relief) - .5);
+    // Small blocks contribute mostly to albedo and normal detail.
+    const block = smoothStep((grit - .22) * 4);
+    radius += block * (comet ? .006 : .004);
     let shade = .96 + .58 * rock + .27 * relief + .14 * block;
 
     // Chord distance is continuous across the entire mesh. Distort the
@@ -55,7 +63,7 @@ export function minorTerrain(body: Pick<MinorBody, 'kind' | 'seed' | 'radiusKm'>
       if (cosine < feature.cutoff) continue;
       const d = Math.sqrt(Math.max(0, 2 - 2 * cosine)) / feature.radius * (1 + warp);
       if (comet) {
-        const pit = saturate((1 - d) * 4);
+        const pit = smoothStep((1 - d) * 1.85);
         radius -= feature.radius * feature.depth * pit;
         shade *= 1 - .38 * pit;
       } else {
