@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { PerspectiveCamera, Scene } from 'three';
+import { minorTerrain } from '../../src/minor-terrain.ts';
+import { createMinorLayer } from '../../src/minor-layer.ts';
+import { minorScene } from '../../src/minor-bodies.ts';
+import { orionSystem } from '../../src/galaxy.ts';
+
+test('asteroid relief is repeatable and varies in shape across seeds and sizes', () => {
+  const sample = (seed, size) => {
+    const terrain = minorTerrain({ seed, radiusKm: size, kind: 'asteroid' });
+    return Array.from({ length: 512 }, (_, i) => {
+      const y = i / 255.5 - 1, r = Math.sqrt(1 - y * y);
+      const p = terrain(r * Math.cos(i * 2.4), y, r * Math.sin(i * 2.4));
+      assert.ok(Math.hypot(p.x, p.y, p.z) > .15 && p.shade > 0);
+      return p;
+    });
+  };
+  const small = sample(0, 50);
+  assert.deepEqual(small, sample(0, 50));
+  assert.notDeepEqual(small, sample(1, 50));
+  assert.notDeepEqual(small, sample(0, 220));
+});
+
+test('resolved asteroids share normals across faces, fit the camera radius and release on exit', () => {
+  const scene = new Scene();
+  const layer = createMinorLayer(scene, { value: 1 }, { value: 1 });
+  const model = minorScene(orionSystem, () => [0, 0, 0]);
+  const camera = new PerspectiveCamera();
+  layer.set(model);
+  layer.update(camera, 0, [], 800);
+  assert.equal(scene.children.length, 0);
+  camera.position.set(...model.targets[0].positionAt(0));
+  camera.position.z += .1;
+  camera.updateMatrixWorld();
+  layer.update(camera, 0, [], 800);
+  const [mesh] = scene.children;
+  const { position, normal } = mesh.geometry.attributes;
+  assert.ok(mesh.geometry.index.count > 4 * position.count);
+  let extent = 0;
+  for (let i = 0; i < position.count; i++) {
+    const length = v => Math.hypot(v.getX(i), v.getY(i), v.getZ(i));
+    extent = Math.max(extent, length(position));
+    assert.ok(Math.abs(length(normal) - 1) < 1e-6);
+  }
+  assert.ok(Math.abs(extent - 1) < 1e-6);
+  let disposed = 0;
+  mesh.geometry.addEventListener('dispose', () => disposed++);
+  mesh.material.addEventListener('dispose', () => disposed++);
+  layer.update(camera, 0, [], 800);
+  assert.equal(scene.children[0], mesh);
+  layer.clear();
+  assert.equal(scene.children.length, 0);
+  assert.equal(disposed, 2);
+});
+
+test('S093-C1 has an irregular solid waist and distinct dust and cliff regions', () => {
+  const terrain = minorTerrain({ kind: 'comet', seed: 24032299, radiusKm: 15 });
+  const surface = [];
+  function section(x) {
+    const r = Math.sqrt(1 - x*x);
+    let area = 0;
+    for (let i = 0; i < 128; i++) {
+      const angle = i * Math.PI / 64;
+      const p = terrain(x, r * Math.sin(angle), r * Math.cos(angle));
+      surface.push(p.texture);
+      area += p.y*p.y + p.z*p.z;
+    }
+    return area;
+  }
+  const waist = section(-.18);
+  assert.ok(waist > .8 * Math.min(section(-.5), section(.3)));
+  assert.ok(Math.min(...surface) < .4 && Math.max(...surface) > 1.3);
+});
