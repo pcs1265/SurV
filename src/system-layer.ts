@@ -1,3 +1,4 @@
+import { createEclipseFrame } from './eclipse';
 import { createPlanetRing } from './planet-ring';
 import {
   BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, Frustum, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
@@ -164,7 +165,9 @@ function createPlanetMesh(
   drawAtlas: (material: ShaderMaterial, target: WebGLRenderTarget) => void,
 ) {
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  const eclipses = createEclipseFrame();
   const optics = {
+    ...eclipses.uniforms,
     ...opticalUniforms(),
     ringProfileMap: { value: null as Texture | null },
     ringBounds: { value: new Vector3() },
@@ -479,6 +482,7 @@ function createPlanetMesh(
       elapsedHours: number, quality: number, screenRadius: number, displayRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
+      version: number, bodies: Iterable<{ group: Group }>,
     ) {
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -489,6 +493,7 @@ function createPlanetMesh(
         optics.ringPixelSize.value = 1 / Math.max(1, pixels);
         ring.prepare(pixels);
       }
+      eclipses.update(version, group, Math.max(optics.atmosphereRadius.value, ring?.outer ?? 0), lights, bodies);
       opticalFrame.update(group, camera, cameraToWorld, lights, optics);
       optics.perspective.value = perspective;
       if (usingProxy) {
@@ -675,6 +680,7 @@ export function createSystemLayer(
   let constrained = false;
   let upgrading: string | undefined;
   let lights: readonly SceneLight[] = [];
+  let eclipseVersion = 0;
   let lightHours = NaN;
   let frameLights: SceneLight[] = [];
   let blackHoleModel: SpaceScene['blackHole'];
@@ -922,6 +928,7 @@ export function createSystemLayer(
     setPlanetPosition(id: string, position: Vec3) {
       const p = bodies.get(id)?.group.position;
       if (!p || (p.x === position[0] && p.y === position[1] && p.z === position[2])) return false;
+      eclipseVersion++;
       p.set(...position);
       return true;
     },
@@ -1024,6 +1031,7 @@ export function createSystemLayer(
           const light = lights[i];
           if (light.positionAt) frameLights[i].position = light.positionAt(elapsedHours);
         }
+        eclipseVersion++;
         lightHours = elapsedHours;
       }
       const perspective = view.projection === 'perspective';
@@ -1073,7 +1081,8 @@ export function createSystemLayer(
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
-              screenRadius, displayRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport);
+              screenRadius, displayRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport,
+              eclipseVersion, bodies.values());
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }

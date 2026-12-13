@@ -1,3 +1,4 @@
+import { eclipseShader } from './eclipse';
 import { ringResolution } from './ring-profile';
 import { terrainRelief } from './terrain';
 import { liquidReflectionShader } from './liquid-reflection';
@@ -142,6 +143,7 @@ const optics = /* glsl */ `
   uniform vec3 sunDirection[MAX_SOLAR_LIGHTS];
   uniform vec3 bodySunDirection[MAX_SOLAR_LIGHTS];
   uniform vec3 sunlight[MAX_SOLAR_LIGHTS];
+  ${eclipseShader}
   uniform float solarAngularRadius[MAX_SOLAR_LIGHTS];
   uniform float radianceScale;
   uniform float planetGain;
@@ -342,6 +344,7 @@ const optics = /* glsl */ `
   struct ShellFrame {
     vec3 bodyClosest;
     vec3 bodySlope;
+    vec2 eclipse;
     vec2 sunBase;
     vec2 sunSlope;
     #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
@@ -429,7 +432,7 @@ const optics = /* glsl */ `
               float l=max(0.0,normalSun[source]);
               float direct=l>0.0?l*exp(-depth*(top-h)/max(.24,l)):0.0;
               cloudSource[source]+=layerColors[layer]*optical*(.025+direct);
-              dynamicLight+=layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
+              dynamicLight+=frame.eclipse[source]*layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
             }
           #endif
         }
@@ -437,7 +440,7 @@ const optics = /* glsl */ `
           if(illuminatedCloud){
             float row=solarTableRow(r),dip=gasGiant?0.0:sqrt(max(0.0,1.0-1.0/max(1.0,r2)));
             for(int source=0;source<solarCount;source++){
-              float visibility=sunVisibility(along[source],max(1.0,r),dip,source);
+              float visibility=frame.eclipse[source]*sunVisibility(along[source],max(1.0,r),dip,source);
               if(visibility>0.0)dynamicLight+=ringTransmission(frame.bodyClosest+z*frame.bodySlope,source)*cloudSource[source]*sunTransmission(r2,1.0/r,along[source],row)*visibility*sunlight[source];
             }
           }
@@ -475,10 +478,13 @@ const optics = /* glsl */ `
     // source at the visible deck or tangent, leaving airglow and auroras intact.
     // Approximate the diffuse fraction that remains inside the shadow.
     vec2 stellarVisibility = vec2(1.);
-    if (ringBounds.y > 0.) {
+    frame.eclipse = vec2(1.);
+    if (ringBounds.y > 0. || any(greaterThan(eclipseCount, vec2(0.)))) {
       vec3 deckPoint = frame.bodyClosest + max(0., back) * frame.bodySlope;
-      for (int source=0; source<solarCount; source++)
-        stellarVisibility[source] = mix(.10, 1., ringTransmission(deckPoint,source));
+      for (int source=0; source<solarCount; source++) {
+        frame.eclipse[source] = eclipseVisibility(deckPoint, bodySunDirection[source], source);
+        stellarVisibility[source] = frame.eclipse[source] * mix(.10, 1., ringTransmission(deckPoint,source));
+      }
     }
     vec4 columnRay=viewColumnRay(ray.radialSquared);
     AtmosphereColumn previous=AtmosphereColumn(vec4(0.0),0.0);
@@ -765,9 +771,11 @@ export const surfaceShader = /* glsl */ `
     }
     for (int source = 0; source < solarCount; source++) {
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
-      if(atmosphereRadius>1.0)illumination+=sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
+      float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source);
+      if (lit <= 0.) continue;
+      if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
       float direct = max(0.0, dot(normal, sunDirection[source]));
-      float visibility = sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
+      float visibility = lit * sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
       vec3 transmitted = atmosphereRadius > 1.0
