@@ -258,6 +258,9 @@ test('production application navigation and rendering', {timeout:900000}, async(
     }
     stage='orbit map';
     await go('#system/orion/orbits');await sceneReady('궤도 지도');await record('orbits');
+    stage='minor bodies';
+    await go('#system/orion/minor/asteroid-1');await sceneReady('소행성 관측','라온');await record('asteroid');
+    await go('#system/orion/minor/comet-1');await sceneReady('혜성 관측','미리내');await record('comet');
     stage='stellar surface';
     await go('#system/orion/star/observe');await sceneReady('항성 관측');await record('star');
     stage='binary system';

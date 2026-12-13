@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { systems, orionSystem } from '../../src/galaxy.ts';
+import { minorScene, minorSystem } from '../../src/minor-bodies.ts';
+import { orbitalPeriodHours, auInSceneUnits } from '../../src/stellar-system.ts';
+import { readRoute, systemHref } from '../../src/navigation.ts';
+
+test('minor bodies have stable, bounded orbits and leave the planet catalog alone', () => {
+  for (const system of systems) {
+    const model = minorSystem(system);
+    if (system.blackHole) {
+      assert.equal(model, undefined);
+      continue;
+    }
+    assert.deepEqual(minorSystem({ ...system }), model);
+    assert.ok(model.width > 0 && model.width < model.axis);
+    assert.deepEqual(model.bodies.map(b => b.kind), ['asteroid', 'asteroid', 'comet']);
+    for (const body of model.bodies) {
+      assert.ok(!system.planets.some(p => p.id === body.id));
+      const { eccentricity: e, semiMajorAxisAu: a } = body.orbit;
+      assert.ok(e >= 0 && e < 1 && a > 0);
+      if (body.kind === 'asteroid') {
+        assert.ok(a * (1 - e) > model.axis - model.width);
+        assert.ok(a * (1 + e) < model.axis + model.width);
+      }
+    }
+  }
+});
+
+test('moving primary translates the belt and the closed orbits together', () => {
+  const system = systems.find(s => s.binary && minorSystem(s).primary);
+  const origin = h => [h, 2, -3];
+  for (const s of [orionSystem, system]) {
+    const scene = minorScene(s, origin);
+    const model = minorSystem(s);
+    assert.deepEqual(scene.centerAt(12), s === system ? origin(12) : [0, 0, 0]);
+    for (const { basis: [a, b], period } of scene.belt) {
+      assert.ok(period > 0);
+      const radius = Math.hypot(...a);
+      assert.ok(Math.abs(radius - scene.axis) <= model.width * auInSceneUnits);
+      assert.ok(Math.abs(radius - Math.hypot(...b)) < 1e-8);
+    }
+    for (const target of scene.targets) {
+      const period = orbitalPeriodHours(target.orbit, model.mass);
+      const relative = h => target.positionAt(h).map((x, i) => x - scene.centerAt(h)[i]);
+      const start = relative(-5);
+      relative(period - 5).forEach((x, i) => assert.ok(Math.abs(x - start[i]) < 1e-7));
+      assert.notDeepEqual(relative(period / 2 - 5), start);
+    }
+  }
+});
+
+test('minor observation links resolve only valid local objects', () => {
+  const previous = globalThis.window;
+  try {
+    for (const system of [orionSystem, systems[2]]) {
+      for (const body of minorSystem(system).bodies) {
+        globalThis.window = { location: { hash: systemHref(system, 'minor/' + body.id) } };
+        assert.deepEqual(readRoute(), { page: 'observe', system, planet: body });
+      }
+      globalThis.window.location.hash = systemHref(system, 'minor/missing');
+      assert.equal(readRoute().page, 'catalog');
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});

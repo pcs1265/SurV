@@ -121,12 +121,13 @@ export function PlanetViewport({ clock, ref, system, view, canvas, active, rende
   return (
     <>
       <div ref={input} className="planet-input" tabIndex={orbitEnabled ? 0 : -1} role="img"
-        aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? ('parent' in shown.planet ? '위성 지형' : '행성 지형') : blackHole ? '강착원반' : '광구'}`}
+        aria-label={mapVisible ? '3D 궤도 지도' : `${shownBody.name} ${shown.kind === 'planet' ? ('kind' in shown.planet ? shown.planet.type : 'parent' in shown.planet ? '위성 지형' : '행성 지형') : blackHole ? '강착원반' : '광구'}`}
         aria-describedby="explorer-help" hidden={!orbitEnabled} />
       {controlsEnabled && !travelling && (
         <div ref={markerLayer} className="sky-markers">
-          {markers.map(({ id, name, x, y, distanceAu, moon, selected: mapSelected, opacity, pointOpacity }) => {
+          {markers.map(({ id, name, x, y, distanceAu, moon, minorType, selected: mapSelected, opacity, pointOpacity }) => {
             const entry = planets.find(candidate => candidate.id === id);
+            const label = minorType ? minorType + ' ' + name : name;
             const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
             const selected = selectedBodyId ? selectedBodyId === id : mapSelected;
             const destination = flight?.kind === 'planet' ? flight.planet.id === id
@@ -137,9 +138,9 @@ export function PlanetViewport({ clock, ref, system, view, canvas, active, rende
                   left: `${x * 100}%`, top: `${y * 100}%`, opacity,
                   '--point-opacity': pointOpacity,
                 } as CSSProperties}>
-                <button type="button" className="marker-dot" aria-label={`${name} 선택`} aria-pressed={selected}
+                <button type="button" className="marker-dot" aria-label={`${label} 선택`} aria-pressed={selected}
                   title={moon || (mapVisible && !entry) || !distanceAu ? name : `${name} · ${distanceAu.toFixed(2)} AU`} onClick={() => onSelectBody(id)}>
-                  <span className={`marker-label marker-callout${entry || moon ? '' : ' marker-star'}`} aria-hidden="true">{name}</span>
+                  <span className={`marker-label marker-callout${entry || moon || minorType ? '' : ' marker-star'}`} aria-hidden="true">{label}</span>
                 </button>
               </div>
             );

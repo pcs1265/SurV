@@ -8,6 +8,7 @@ import { PlanetViewport, type ViewportActions, type ViewportStatus } from './Pla
 import { FullscreenButton } from './FullscreenButton';
 import { describeError, ErrorScreen } from './ErrorScreen';
 import type { ObservationView } from './viewport-controls';
+import { minorSystem } from './minor-bodies';
 import { planetPhysicalMetrics, surfaceGravity, type Planet } from './planets';
 import { distanceFromOrion, orionSystem, systems, type StarSystem } from './galaxy';
 import { GalaxyMap, spectralColor, type GalaxyCameraStatus, type GalaxyMapControls } from './GalaxyMap';
@@ -221,7 +222,16 @@ function systemTargets(system: StarSystem) {
     id: moon.id, name: moon.name, description: moon.type, code: moon.code,
     href: systemHref(system, 'moon/' + moon.id), icon: <PlanetPreview planet={moon} />,
   })));
-  return { planets, all: [...stars, ...planets, ...moons] };
+  const minors = minorSystem(system)?.bodies.map(body => ({
+    id: body.id, name: body.name, code: body.code, description: body.type + ' · 지름 ' + body.radiusKm * 2 + ' km',
+    keywords: body.kind, icon: <ExplorerIcon name={body.kind} />,
+    href: systemHref(system, 'minor/' + body.id),
+  })) ?? [];
+  const belt = minors.length ? [{
+    id: 'belt', name: '소행성대', description: '궤도 지도', keywords: '소행성 지대 asteroid belt',
+    icon: <ExplorerIcon name="orbit" />, href: systemHref(system, 'orbits'),
+  }] : [];
+  return { planets, all: [...stars, ...planets, ...belt, ...minors, ...moons] };
 }
 
 function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
@@ -231,8 +241,16 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
   const galaxy = { href: '#galaxy', label: '은하 지도', icon: 'orbit' } as const;
   const map = { href: systemHref(system, 'orbits'), label: '궤도 지도', icon: 'orbit' } as const;
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
+  const minor = selectedBodyId ? minorSystem(system)?.bodies.find(body => body.id === selectedBodyId)
+    : route.page === 'observe' && 'kind' in route.planet ? route.planet : undefined;
+  if (minor) return {
+    name: minor.name, code: minor.code,
+    metadata: [minor.type, '지름 ' + minor.radiusKm * 2 + ' km', '자전 ' + minor.periodHours.toFixed(1) + '시간'].join(' · '),
+    primary: selectedBodyId ? { href: systemHref(system, 'minor/' + minor.id), label: minor.type + ' 관측' } : map,
+    secondary: directory,
+  };
   const planet = selectedBodyId ? system.planets.find(planet => planet.id === selectedBodyId)
-    : route.page === 'observe' ? route.planet : undefined;
+    : route.page === 'observe' && !('kind' in route.planet) ? route.planet : undefined;
   const moon = selectedBodyId
     ? system.planets.flatMap(parent => companionsOf(system, parent).moons).find(body => body.id === selectedBodyId)
     : planet && 'parent' in planet ? planet : undefined;
@@ -262,7 +280,7 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
     name: system.name, code: system.code,
     metadata: [
       system.binary ? '쌍성계' : central.type,
-      system.blackHole ? null : `행성 ${system.planets.length}개`,
+      system.blackHole ? null : `행성 ${system.planets.length}개 · 소행성대 · 혜성`,
       distance > 0 ? `오리온에서 ${number.format(Math.round(distance))} 광년` : null,
     ].filter(Boolean).join(' · '),
     primary: route.page === 'galaxy'
@@ -370,7 +388,7 @@ export function App() {
     setMarkerSelection({ route, id: target.id });
   }, [route]);
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
-    : route.page === 'observe' ? ('parent' in route.planet ? '위성 관측' : '행성 관측') : system.blackHole ? '블랙홀 관측' : '항성 관측';
+    : route.page === 'observe' ? ('kind' in route.planet ? route.planet.type + ' 관측' : 'parent' in route.planet ? '위성 관측' : '행성 관측') : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const startupVisible = !gpuIssue && !startupDismissed;
   const startupExiting = startupVisible && bootComplete && startup.ready === true && (!destination || available);
   const busy = startupVisible || travelling || (inGalaxy && waitingForObservation);
@@ -410,7 +428,7 @@ export function App() {
           },
           onContextRestored: () => setGpuIssue(current => current?.kind === 'recovering' ? undefined : current),
           onError: handleRendererError,
-        }, initialRoute.page === 'observe' ? initialRoute.planet : undefined);
+        }, initialRoute.page === 'observe' && !('kind' in initialRoute.planet) ? initialRoute.planet : undefined);
         setRenderer(renderer);
       } catch (error) {
         if (!(error instanceof WebGLUnavailableError)) throw error;
@@ -525,7 +543,7 @@ export function App() {
               {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, ('parent' in route.planet ? 'moon/' : 'planet/') + route.planet.id)
+                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, ('kind' in route.planet ? 'minor/' : 'parent' in route.planet ? 'moon/' : 'planet/') + route.planet.id)
                     : route.page === 'observe-central' ? centralHref(system, true, centralId)
                     : route.page === 'central' ? centralHref(system, false, centralId) : systemHref(system)}
                     aria-current={route.page === 'details' ? undefined : 'page'}>

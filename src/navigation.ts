@@ -1,3 +1,4 @@
+import { minorSystem, type MinorBody } from './minor-bodies';
 import type { Moon } from './satellites';
 import { companionsOf } from './system-simulation';
 import { orionSystem, systems, type StarSystem } from './galaxy';
@@ -6,7 +7,7 @@ import type { Planet } from './planets';
 export type SystemRoute = { system: StarSystem } & (
   | { page: 'catalog' | 'map' }
   | { page: 'central' | 'observe-central'; bodyId?: string }
-  | { page: 'observe'; planet: Planet | Moon }
+  | { page: 'observe'; planet: Planet | Moon | MinorBody }
   | { page: 'details'; planet: Planet }
 );
 export type Route = { page: 'galaxy' } | SystemRoute;
@@ -42,6 +43,10 @@ export function readRoute(): Route {
   if (page === 'star' && id && id === system.binary?.companion.id && !extra) {
     if (!section) return { page: 'central', system, bodyId: id };
     if (section === 'observe') return { page: 'observe-central', system, bodyId: id };
+  }
+  if (page === 'minor' && id && !section) {
+    const body = minorSystem(system)?.bodies.find(body => body.id === id);
+    if (body) return { page: 'observe', planet: body, system };
   }
   if (page === 'moon' && id && !section) {
     const moon = system.planets.flatMap(parent => companionsOf(system, parent).moons).find(body => body.id === id);

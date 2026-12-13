@@ -1,3 +1,4 @@
+import { minorScene, type MinorBody } from './minor-bodies';
 import type { SimulationClock } from './simulation-clock';
 import { moonBasis, type Moon } from './satellites';
 import type { SpaceRenderer } from './space-renderer';
@@ -34,6 +35,7 @@ export interface SkyMarker {
   y: number;
   distanceAu: number;
   moon?: boolean;
+  minorType?: string;
   selected: boolean;
   opacity: number;
   pointOpacity: number;
@@ -42,7 +44,7 @@ export interface SkyMarker {
 export type ObservationView =
   | { kind: 'map' }
   | { kind: 'central'; bodyId?: string }
-  | { kind: 'planet'; planet: Planet | Moon };
+  | { kind: 'planet'; planet: Planet | Moon | MinorBody };
 
 export interface BlackHolePose {
   inclination: number;
@@ -130,7 +132,10 @@ export function mountViewport(
     ...moon, radius: moon.radiusKm / earthRadiusKm, positionAt: positionOf(moon.id),
   }));
   const orbiters = [...catalog, ...moonTargets];
-  const targets = [...orbiters, ...centralTargets];
+  const minors = minorScene(system, centralTargets[0].positionAt);
+  const smallTargets = minors?.targets.map(body => ({ ...body, radius: body.radiusKm / earthRadiusKm })) ?? [];
+  const minorTypes = new Map(smallTargets.map(body => [body.id, body.type]));
+  const targets = [...orbiters, ...centralTargets, ...smallTargets];
   let pinch: ReturnType<typeof mapPinch> | undefined;
   const planetCamera = { ...defaultOrbitView };
   const planetGoal = { ...planetCamera };
@@ -146,7 +151,7 @@ export function mountViewport(
   let reframe: { start: typeof planetCamera; map: typeof mapCamera; blend: ReturnType<typeof cameraEasing> } | undefined;
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   let currentView: RequestedView | undefined;
-  let lastPlanet: Planet | Moon | undefined;
+  let lastPlanet: Planet | Moon | MinorBody | undefined;
   let selectedBodyId: string | undefined;
   let nextView: RequestedView | undefined;
   let history: FlightHistory | undefined;
@@ -184,9 +189,12 @@ export function mountViewport(
         periodHours: planet.periodHours, primeMeridianDegrees: planet.phase * 180 / Math.PI,
       } : { ...planet.spin, referencePlane: planet.orbit },
     })),
-    lights,
+    lights, minors,
     blackHole: compactObject,
     orbits: [
+      ...smallTargets.map(({ id, kind, positionAt, basisAt }) => ({
+        bodyId: id, positionAt, basisAt, selectedOnly: kind === 'asteroid',
+      })),
       ...moonTargets.map(moon => ({
         bodyId: moon.id, positionAt: moon.positionAt, basisAt: (hours: number) => moonBasis(moon, hours),
       })),
@@ -293,7 +301,11 @@ export function mountViewport(
       || camera.zoom !== goal.zoom || (isMap() && mapCamera.pivot !== mapGoal.pivot);
   }
 
-  function initialPlanetFraming(planet: Planet | Moon, body: ObservationTarget) {
+  function initialPlanetFraming(planet: Planet | Moon | MinorBody, body: ObservationTarget) {
+    if ('kind' in planet) {
+      const [x, y, z] = body.positionAt(elapsedHours).map((v, i) => v - minors!.centerAt(elapsedHours)[i]);
+      return { ...defaultOrbitView, longitude: Math.atan2(x, -z) + .72, latitude: Math.atan2(y, Math.hypot(x, z)) };
+    }
     const parent = 'parent' in planet ? planet.parent : planet;
     const ring = 'parent' in planet ? undefined : companionsOf(system, parent).ring;
     const zoom = ring ? 1.12 / ring.outer : 1;
@@ -432,6 +444,8 @@ export function mountViewport(
     const markers: SkyMarker[] = [];
     const destination = nextView?.view.kind === 'map' ? undefined : nextView?.body.id;
     for (const body of locations) {
+      const minorType = minorTypes.get(body.id);
+      if (!mapOpacity && minorType && body.id !== destination) continue;
       const moon = moonsById.get(body.id);
       if (moon) {
         const p = simulation.stateAt(elapsedHours).get(moon.parent.id)!.position;
@@ -451,7 +465,7 @@ export function mountViewport(
       const pointOpacity = 1 - smoothStep(clamp((apparentRadius - markerHandoffRadius) / 2, 0, 1));
       const distanceAu = Math.hypot(body.position[0] - focus[0], body.position[1] - focus[1], body.position[2] - focus[2]) / auInSceneUnits;
       markers.push({
-        id: body.id, name: body.name, moon: Boolean(moon), distanceAu: Math.round(distanceAu * 100) / 100,
+        id: body.id, name: body.name, minorType, moon: Boolean(moon), distanceAu: Math.round(distanceAu * 100) / 100,
         selected: mapOpacity > 0 && body.id === (lastPlanet ?? planets[0])?.id, opacity, pointOpacity,
         x: Math.round(point.x * 4) / (layout.stageWidth * 4),
         y: Math.round(point.y * 4) / (layout.stageHeight * 4),
@@ -675,17 +689,17 @@ export function mountViewport(
 
   return {
     requestView(view: ObservationView) {
-      const body = view.kind === 'planet' ? orbiters.find(planet => planet.id === view.planet.id)
+      const body = view.kind === 'planet' ? targets.find(planet => planet.id === view.planet.id)
         : view.kind === 'central' && view.bodyId ? centralTargets.find(target => target.id === view.bodyId) : centralTargets[0];
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      if (view.kind === 'planet') renderer.prioritizePlanetTexture(body.id);
+      if (view.kind === 'planet' && !('kind' in view.planet)) renderer.prioritizePlanetTexture(body.id);
       reframe = undefined;
       if (isMap() && !nextView) Object.assign(mapGoal, mapCamera);
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       const approach = view.kind !== 'map' && Boolean(lastPose);
-      if (approach && lastPose) {
+      if (approach && lastPose && !(view.kind === 'planet' && 'kind' in view.planet)) {
         const target = body.positionAt(elapsedHours);
         initialFraming = {
           ...initialFraming, ...framingFromCamera(lastPose, target),
