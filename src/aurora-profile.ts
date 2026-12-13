@@ -33,7 +33,6 @@ export interface AuroraMorphology {
   baseline: number;
   threshold: number;
   persistence: number;
-  nightFloor: number;
   cutoff: number;
 }
 
@@ -43,14 +42,14 @@ export const auroraMorphologies = {
     width: .20, widthActivity: .22, diffuseWidth: 1.45, diffuseStrength: .28,
     capOffset: 5.5, capWidth: 4.6, capStrength: .035,
     meander: 4.3, folds: 2.1, baseline: .012, threshold: .20, persistence: .075,
-    nightFloor: .12, cutoff: 19,
+    cutoff: 19,
   },
   giant: {
     offsets: [0, 3.3, -5.2], strengths: [1, .42, .32],
     width: .58, widthActivity: .45, diffuseWidth: 2.5, diffuseStrength: .36,
     capOffset: 7.0, capWidth: 7.5, capStrength: .15,
     meander: 3.8, folds: .85, baseline: .14, threshold: .10, persistence: .045,
-    nightFloor: 1, cutoff: 26,
+    cutoff: 26,
   },
 } as const satisfies Record<string, AuroraMorphology>;
 

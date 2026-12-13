@@ -1,5 +1,5 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
-import { auroraBand, auroraBandScales, auroraBands, auroraMorphology, nitrogenColor } from './aurora-profile';
+import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
 import { defaultLiquidOptics, liquidF0, previewLiquidReflection, liquidMaterialChannels, decodeLiquidRoughness } from './liquid-reflection';
 import { mix, TAU } from './spherical-noise';
@@ -77,6 +77,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
+    if (layer.kind === 'aurora' && layer.intensity <= 0) return [];
     const mask = masks.subarray(index * shellSize, (index + 1) * shellSize);
     const slices = layer.kind === 'aurora' ? 12 : 1;
     return Array.from({ length: slices }, (_, slice) => {
@@ -96,7 +97,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           : [
             emission('oxygenGreen', layer.color),
             emission('oxygenRed', layer.upperColor ?? layer.color),
-            emission('nitrogen', nitrogenColor),
+            emission('nitrogen', nitrogenColor.map(c => c * (layer.nitrogen ?? 1))),
           ];
       }
       return { layer, mask, radius, halfSlice, bands };
@@ -153,11 +154,9 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           alpha = mix(alpha, 1, opacity);
         } else {
           const slant = Math.min(1 / .3, (front - back) / (2 * halfSlice));
-          const day = Math.min(1, Math.max(0, (sun + .25) / .55));
-          const night = mix(1, auroraMorphology(layer.spectrum === 'hydrogen').nightFloor, day * day * (3 - 2 * day));
           for (let band = 0; band < bands.length; band++) {
             const { tint, peak } = bands[band];
-            const glow = sample(band) * slant * night;
+            const glow = sample(band) * slant;
             for (let channel = 0; channel < 3; channel++) color[channel] += tint[channel] * glow;
             alpha = Math.max(alpha, Math.min(1, (glow * peak) ** (1 / 2.2)));
           }

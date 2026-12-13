@@ -21,12 +21,13 @@ export interface ViewportStatus extends CameraStatus {
   blackHolePose?: BlackHolePose;
 }
 
-export function PlanetViewport({ ref, system, view, canvas, active, renderer, frameReady, travelling, onSelectBody, onError, onCameraStatus }: {
+export function PlanetViewport({ ref, system, view, canvas, active, renderer, frameReady, travelling, selectedBodyId, onSelectBody, onError, onCameraStatus }: {
   ref: Ref<ViewportActions>;
   onCameraStatus: (status: ViewportStatus) => void;
   system: StarSystem;
   view: ObservationView;
   canvas: RefObject<HTMLCanvasElement | null>;
+  selectedBodyId?: string;
   onSelectBody: (id: string) => void;
   onError: (error: unknown) => void;
   active: boolean;
@@ -84,6 +85,10 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   }, [mounted, view]);
 
   useEffect(() => {
+    if (mounted) viewport.current?.setSelectedBody(selectedBodyId);
+  }, [mounted, selectedBodyId]);
+
+  useEffect(() => {
     if (mounted) viewport.current?.setActive(active);
   }, [mounted, active]);
 
@@ -115,13 +120,16 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
     if (!layer) return;
     const { clientWidth: width, clientHeight: height } = layer;
     const entries = markers.flatMap((marker, index) => {
-      const element = layer.children[index]?.querySelector<HTMLElement>('.marker-label');
-      if (!element) return [];
+      const markerElement = layer.children[index];
+      const button = markerElement?.querySelector<HTMLButtonElement>('.marker-dot');
+      const element = button?.querySelector<HTMLElement>('.marker-label');
+      if (!button || !element) return [];
       const star = element.classList.contains('marker-star');
-      const destination = element.parentElement?.classList.contains('marker-destination');
+      const destination = markerElement.classList.contains('marker-destination');
       return [{ id: marker.id, x: marker.x * width, y: marker.y * height, element,
-        priority: destination ? 4 : marker.selected ? 3 : star ? 2 : 1,
-        preferLeft: element.parentElement?.classList.contains('marker-left') }];
+        anchorOffset: button.offsetWidth / 2,
+        priority: destination ? 3 : star ? 2 : 1,
+        preferLeft: markerElement.classList.contains('marker-left') }];
     });
     layoutMarkerLabels(entries, width, height);
   });
@@ -133,21 +141,22 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
         aria-describedby="explorer-help" hidden={!orbitEnabled} />
       {controlsEnabled && !travelling && (
         <div ref={markerLayer} className="sky-markers">
-          {markers.map(({ id, name, x, y, distanceAu, selected, opacity, pointOpacity }) => {
+          {markers.map(({ id, name, x, y, distanceAu, selected: mapSelected, opacity, pointOpacity }) => {
             const entry = planets.find(candidate => candidate.id === id);
             const left = entry ? planets.indexOf(entry) % 2 === 0 : id === system.binary?.companion.id;
+            const selected = selectedBodyId ? selectedBodyId === id : mapSelected;
             const destination = flight?.kind === 'planet' ? flight.planet.id === id
               : flight?.kind === 'central' && id === (flight.bodyId ?? central.id);
             return (
               <div key={id} className={`sky-marker${left ? ' marker-left' : ''}${selected ? ' marker-selected' : ''}${destination ? ' marker-destination' : ''}`}
                 style={{
                   left: `${x * 100}%`, top: `${y * 100}%`, opacity,
-                  '--marker-x': `${x * 100}cqw`, '--point-opacity': pointOpacity,
+                  '--point-opacity': pointOpacity,
                 } as CSSProperties}>
-                <button type="button" className="marker-dot" aria-label={`${name} 관측`} onClick={() => onSelectBody(id)} />
-                <button type="button" className={entry ? 'marker-label' : 'marker-label marker-star'}
-                  aria-label={`${name} 관측`} title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`}
-                  onClick={() => onSelectBody(id)}>{name}</button>
+                <button type="button" className="marker-dot" aria-label={`${name} 선택`} aria-pressed={selected}
+                  title={mapVisible && !entry ? name : `${name} · ${distanceAu.toFixed(2)} AU`} onClick={() => onSelectBody(id)}>
+                  <span className={`marker-label marker-callout${entry ? '' : ' marker-star'}`} aria-hidden="true">{name}</span>
+                </button>
               </div>
             );
           })}

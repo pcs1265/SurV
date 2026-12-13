@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from 'react';
 import { layoutMarkerLabels, type MarkerLabelElement } from './marker-layout';
-import { systems, type StarSystem } from './galaxy';
+import { galaxyRadius, systems, type StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import { clamp } from './planets';
-import { approachMap, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep } from './camera-motion';
+import { approachMap, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, zoomStep } from './map-motion';
-import { createGalaxyFrame, fitGalaxyFrame, galaxyOrbitDistance, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls } from './galaxy-camera';
-import type { SpaceRenderer } from './space-renderer';
+import { createGalaxyFrame, fitGalaxyFrame, galaxyOrbitDistance, galaxyProjection, galaxyScale, moveGalaxyCamera, type GalaxyControls, type GalaxyFrame } from './galaxy-camera';
+import type { GalaxyFlightFrame, SpaceRenderer } from './space-renderer';
 
-const initialCamera: GalaxyControls = { longitude: .24, latitude: .88, zoom: 1, pivot: [0, 0, 0] };
+const initialCamera: GalaxyControls = { longitude: .24, latitude: .98, zoom: 1.04, pivot: [0, 0, 0] };
+// Stable landmarks around the outer disk, independent of the camera pose.
+const landmarks = new Map<number, StarSystem>();
+for (const system of systems) {
+  const [x, , z] = system.position;
+  if (system.blackHole || Math.hypot(x, z) < galaxyRadius * .6) continue;
+  const quadrant = (x < 0 ? 1 : 0) + (z < 0 ? 2 : 0);
+  if (system.luminosity > (landmarks.get(quadrant)?.luminosity ?? 0)) landmarks.set(quadrant, system);
+}
+const outerStars = new Set(landmarks.values());
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 export function spectralColor(system: StarSystem) {
   if (system.blackHole) return '#ffb36e';
@@ -21,6 +30,7 @@ export interface GalaxyCameraStatus extends CameraStatus {
 }
 
 export interface GalaxyMapControls {
+  showFlightFrame: (frame: GalaxyFlightFrame) => void;
   selectSystem: (system: StarSystem) => void;
   zoom: (direction: -1 | 1) => void;
   reset: () => void;
@@ -143,15 +153,53 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     };
   }, [active, moveCamera]);
 
+  const wideMap = width >= 900 && height >= 560;
   const markerButtons = useMemo(() => systems.map(system => (
     <button key={system.id} type="button" className="galaxy-marker" hidden data-black-hole={Boolean(system.blackHole)}
       aria-label={`${system.name}${system.blackHole ? '' : ' 항성계'} 선택`} aria-pressed={system === selected}
       title={system.name} onClick={() => onSelect(system)}
       style={{ '--star-color': spectralColor(system) } as CSSProperties}>
-      {(system === selected || system.id === 'orion' || system.blackHole) && <span aria-hidden="true">{system.name}</span>}
+      {(system === selected || system.id === 'orion' || system.blackHole || (wideMap && outerStars.has(system))) && (
+        <span className="marker-callout" aria-hidden="true">{system.name}</span>
+      )}
     </button>
-  )), [onSelect, selected]);
+  )), [onSelect, selected, wideMap]);
 
+  const renderMarkers = useCallback((frame: GalaxyFrame, flight?: GalaxyFlightFrame) => {
+    const layer = markerLayer.current;
+    if (!layer) return;
+    const { width, height } = frame;
+    const project = galaxyProjection(frame);
+    const labels: MarkerLabelElement[] = [];
+    const opacity = flight ? 1 - smoothStep(clamp((flight.progress - .12) / .48, 0, 1)) : 1;
+    layer.style.setProperty('--galaxy-marker-opacity', String(opacity));
+    for (const [index, system] of systems.entries()) {
+      const button = layer.children[index] as HTMLButtonElement | undefined;
+      if (!button) continue;
+      const destination = flight?.system === system;
+      const marker = destination ? flight.marker : undefined;
+      const point = destination ? marker : project(system.position);
+      const onScreen = point && point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height
+        && (marker ? marker.opacity > 0 : opacity > 0);
+      if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
+      button.toggleAttribute('data-flight-destination', destination);
+      if (marker) {
+        button.style.setProperty('--flight-dot-opacity', String(marker.opacity));
+        button.style.setProperty('--flight-ring-opacity', String(marker.opacity * marker.ringOpacity));
+      }
+      if (!onScreen) continue;
+      const transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
+      if (button.style.transform !== transform) button.style.transform = transform;
+      const element = button.querySelector<HTMLElement>('span');
+      if (element && opacity > 0) labels.push({ id: system.id, x: point.x, y: point.y, element,
+        anchorOffset: 13, preferLeft: point.x > width - 110,
+        // Keep persistent labels in place when selecting a system adds a temporary label.
+        priority: system.blackHole ? 4 : system.id === 'orion' ? 3 : wideMap && outerStars.has(system) ? 2 : 1 });
+    }
+    layoutMarkerLabels(labels, width, height);
+  }, [wideMap]);
+
+  // Selection can add a label at the current camera pose.
   useLayoutEffect(() => {
     function renderCamera(camera: GalaxyControls, settled: boolean) {
       if (!active || width <= 1 || height <= 1) return;
@@ -166,26 +214,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
             (stage.top - viewport.top + height / 2) / viewport.height],
         });
       }
-      if (!travelling && markerLayer.current) {
-        const project = galaxyProjection(galaxyFrame);
-        const markers = markerLayer.current.children;
-        const labels: MarkerLabelElement[] = [];
-        for (const [index, system] of systems.entries()) {
-          const button = markers[index] as HTMLButtonElement | undefined;
-          if (!button) continue;
-          const point = project(system.position);
-          const onScreen = point && point.x >= 13 && point.x <= width - 13 && point.y >= 13 && point.y <= height - 13;
-          if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
-          if (!onScreen) continue;
-          const transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -50%)`;
-          if (button.style.transform !== transform) button.style.transform = transform;
-          const element = button.querySelector<HTMLElement>('span');
-          if (element) labels.push({ id: system.id, x: point.x, y: point.y, element,
-            anchorOffset: 13, preferLeft: point.x > width - 110,
-            priority: system === selected ? 3 : system.blackHole ? 2 : 1 });
-        }
-        layoutMarkerLabels(labels, width, height);
-      }
+      if (!travelling) renderMarkers(galaxyFrame);
       // The GPU and markers receive every pose. The noncritical scale HUD
       // need not trigger an App-wide React render on every animation frame.
       const scale = galaxyScale(galaxyFrame, camera.pivot);
@@ -208,7 +237,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     updateFrame.current = renderCamera;
     renderCamera(currentCamera.current, true);
     return () => { updateFrame.current = () => {}; };
-  }, [active, height, renderer, selected, travelling, viewportCanvas, width, onCameraStatus]);
+  }, [active, height, renderer, renderMarkers, selected, travelling, viewportCanvas, width, onCameraStatus]);
 
   function rotate(longitude: number, latitude: number) {
     moveCamera(previous => ({
@@ -295,6 +324,9 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   }
 
   useImperativeHandle(ref, () => ({
+    showFlightFrame(frame) {
+      renderMarkers(frame.sky, frame);
+    },
     selectSystem(system) {
       const point = galaxyProjection(createGalaxyFrame(currentCamera.current, width, height))(system.position);
       if (!point || point.x < width * .15 || point.x > width * .85 || point.y < height * .18 || point.y > height * .75) {
@@ -307,15 +339,15 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   }));
 
   return (
-    <div className="galaxy-screen" hidden={!active} data-pending={pending} inert={pending || travelling}>
+    <div className="galaxy-screen" hidden={!active} data-pending={pending && !travelling} inert={pending || travelling}>
       <div ref={field} className={`galaxy-field${dragging ? ' dragging' : ''}`} tabIndex={0}
-        inert={travelling} role="group" aria-label="3D 은하 지도 조작" aria-describedby="explorer-help"
+        role="group" aria-label="3D 은하 지도 조작" aria-describedby="explorer-help"
         onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
         onLostPointerCapture={event => {
           if (event.target === event.currentTarget && pointers.current.has(event.pointerId)) clearPointers(event.currentTarget);
         }}>
-        <div ref={markerLayer} className="galaxy-markers" hidden={travelling}>
-          {active && !travelling && markerButtons}
+        <div ref={markerLayer} className="galaxy-markers">
+          {active && markerButtons}
         </div>
       </div>
     </div>

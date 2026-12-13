@@ -28,21 +28,26 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
       uniform sampler2D source;
       uniform float radianceRange;
       uniform float captureExposure;
-      void main() {
-        // Integrate four sub-samples per metering cell to reduce aliasing as
-        // a thin crescent or distant object crosses the low-resolution grid.
-        vec2 offset = 0.25 / vec2(${width}.0, ${height}.0);
-        vec3 light = 0.25 * (
-          texture2D(source, screenUv + vec2(-offset.x, -offset.y)).rgb +
-          texture2D(source, screenUv + vec2( offset.x, -offset.y)).rgb +
-          texture2D(source, screenUv + vec2(-offset.x,  offset.y)).rgb +
-          texture2D(source, screenUv + vec2( offset.x,  offset.y)).rgb);
-        light = max(vec3(0.0), light) * (radianceRange / captureExposure);
-        float luminance = dot(light, vec3(.2126, .7152, .0722));
-        float encoded = clamp((log2(max(exp2(${minLogLuminance}.0), luminance)) - (${minLogLuminance}.0)) / ${maxLogLuminance - minLogLuminance}.0, 0.0, 1.0);
-        // Two bytes retain fine log-luminance precision in the RGBA8 readback.
+      vec2 encodeLog(float signal) {
+        float encoded = clamp((log2(max(exp2(${minLogLuminance}.0), signal)) - (${minLogLuminance}.0)) / ${maxLogLuminance - minLogLuminance}.0, 0.0, 1.0);
         float code = floor(encoded * 65535.0 + 0.5);
-        gl_FragColor = vec4(floor(code / 256.0) / 255.0, mod(code, 256.0) / 255.0, 0.0, 1.0);
+        return vec2(floor(code / 256.0), mod(code, 256.0)) / 255.0;
+      }
+      float peak(vec3 light) { return max(light.r, max(light.g, light.b)); }
+      void main() {
+        // Use the same four taps for both measurements. Averaged luminance
+        // meters the scene, while the brightest sampled channel can still
+        // represent a narrow, strongly colored highlight.
+        vec2 d = 0.25 / vec2(${width}.0, ${height}.0);
+        vec3 a = texture2D(source, screenUv + vec2(-d.x, -d.y)).rgb;
+        vec3 b = texture2D(source, screenUv + vec2( d.x, -d.y)).rgb;
+        vec3 c = texture2D(source, screenUv + vec2(-d.x,  d.y)).rgb;
+        vec3 e = texture2D(source, screenUv + vec2( d.x,  d.y)).rgb;
+        vec3 light = max(vec3(0.0), 0.25 * (a + b + c + e));
+        float scale = radianceRange / captureExposure;
+        float luminance = dot(light, vec3(.2126, .7152, .0722)) * scale;
+        float highlight = max(max(peak(a), peak(b)), max(peak(c), peak(e))) * scale;
+        gl_FragColor = vec4(encodeLog(luminance), encodeLog(highlight));
       }
     `,
   });
@@ -149,15 +154,18 @@ export function createExposureMeter(renderer: WebGLRenderer, source: Texture,
           let reading;
           if (gpu) {
             const histogram = new Float64Array(bins);
+            const highlights = new Float64Array(bins);
             let total = 0;
             for (let i = 0; i < bins; i++) {
               const weight = votes[i * 4];
-              if (!Number.isFinite(weight) || weight < 0) throw new Error('Invalid GPU exposure histogram');
+              const area = votes[i * 4 + 1];
+              if (!Number.isFinite(weight + area) || weight < 0 || area < 0) throw new Error('Invalid GPU exposure histogram');
               histogram[i] = weight;
+              highlights[i] = area;
               total += weight;
             }
             if (!(total > 0)) throw new Error('Empty GPU exposure histogram');
-            reading = exposureFromHistogram(histogram, previousLog, moving || sampledMoving, total);
+            reading = exposureFromHistogram(histogram, previousLog, moving || sampledMoving, total, highlights);
           } else {
             reading = meterDominantLuminance(pixels, center, previousLog, moving || sampledMoving);
           }

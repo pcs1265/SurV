@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { smootherStep, smoothStep } from './camera-motion';
+import { smoothStep } from './camera-motion';
 import type { Vec3 } from './space-scene';
 
 export interface FlightPose {
@@ -20,13 +20,6 @@ function cameraOrientation(pose: FlightPose) {
 
 function logarithmicMix(start: number, end: number, t: number) {
   return start * (end / start) ** t;
-}
-
-export function projectedSlope(pose: FlightPose, point: Vec3) {
-  const local = new Vector3(...point).sub(new Vector3(...pose.position))
-    .applyQuaternion(cameraOrientation(pose).invert());
-  if (local.z >= 0) return;
-  return { x: local.x / -local.z, y: local.y / local.z };
 }
 
 export function orbitUp(longitude: number, latitude: number, roll: number): Vec3 {
@@ -51,8 +44,9 @@ function orbitFraming(outward: Vector3, up: Vector3) {
 
 export function framingFromCamera(start: FlightPose, target: Vec3) {
   const outward = new Vector3(...start.position).sub(new Vector3(...target)).normalize();
-  const aim = outward.clone().negate();
   const orientation = cameraOrientation(start);
+  if (!outward.lengthSq()) outward.set(0, 0, 1).applyQuaternion(orientation);
+  const aim = outward.clone().negate();
   const previousAim = new Vector3(0, 0, -1).applyQuaternion(orientation);
   const up = new Vector3(0, 1, 0).applyQuaternion(orientation);
   const turn = new Quaternion().setFromUnitVectors(previousAim, aim);
@@ -66,249 +60,130 @@ export function framingFromCamera(start: FlightPose, target: Vec3) {
   return orbitFraming(outward, up.applyQuaternion(turn));
 }
 
-export function directApproachBlend(time: number) {
-  return smootherStep(Math.min(1, time / .68));
-}
-
-export interface ApproachObstacle {
+interface Sphere {
   position: Vec3;
   radius: number;
 }
 
-function obstacleBypasses(
-  origin: Vector3, direction: Vector3, minDistance: number, maxDistance: number,
-  orientation: Quaternion, obstacles: readonly ApproachObstacle[],
-) {
-  const sideways = new Vector3(1, 0, 0).applyQuaternion(orientation);
-  sideways.addScaledVector(direction, -sideways.dot(direction));
-  if (sideways.lengthSq() < 1e-12) sideways.set(0, 1, 0).applyQuaternion(orientation).cross(direction);
-  sideways.normalize();
-  const bypasses: { distance: number; offset: Vector3; before: number; after: number }[] = [];
-  for (const obstacle of obstacles) {
-    const offset = new Vector3(...obstacle.position).sub(origin);
-    const distance = offset.dot(direction);
-    if (distance <= minDistance || distance >= maxDistance) continue;
-    const away = direction.clone().multiplyScalar(distance).sub(offset);
-    const clearance = away.length();
-    const safeRadius = obstacle.radius * 1.2;
-    if (clearance >= safeRadius) continue;
-    const width = obstacle.radius * 5;
-    bypasses.push({
-      distance, offset: (clearance > .0001 ? away : sideways.clone()).setLength(safeRadius - clearance),
-      before: Math.min(width, distance - minDistance),
-      after: Math.min(width, maxDistance - distance),
-    });
+export interface FlightHistory {
+  pose: FlightPose;
+  delta: number;
+}
+
+function planClearance(origin: Vector3, destination: Vector3, orientation: Quaternion, bodies: readonly Sphere[]) {
+  const axis = destination.clone().sub(origin);
+  const length = axis.length();
+  axis.normalize();
+  const right = new Vector3(1, 0, 0).applyQuaternion(orientation);
+  right.addScaledVector(axis, -right.dot(axis));
+  if (right.lengthSq() < 1e-10) right.set(0, 1, 0).applyQuaternion(orientation).cross(axis);
+  right.normalize();
+
+  const bends: { along: number; normal: Vector3; radius: number; gap: number }[] = [];
+  for (const body of bodies) {
+    const relative = new Vector3(...body.position).sub(origin);
+    const along = relative.dot(axis);
+    if (along <= 0 || along >= length) continue;
+    const normal = axis.clone().multiplyScalar(along).sub(relative);
+    const gap = normal.length();
+    const radius = Math.min(body.radius * 1.16, relative.length(), destination.distanceTo(new Vector3(...body.position)));
+    if (gap >= radius) continue;
+    if (gap < radius * 1e-8) normal.copy(right);
+    bends.push({ along, normal: normal.normalize(), radius, gap });
   }
-  return (position: Vector3, distance: number) => {
-    for (const bypass of bypasses) {
-      const delta = distance - bypass.distance;
-      const extent = delta >= 0 ? bypass.after : bypass.before;
-      if (Math.abs(delta) < extent) {
-        position.addScaledVector(bypass.offset, 1 - smootherStep(Math.abs(delta) / extent));
+  return (position: Vector3, fraction: number) => {
+    for (const { along, normal, radius, gap } of bends) {
+      const delta = fraction * length - along;
+      const extent = Math.min(radius * 5, delta < 0 ? along : length - along);
+      let x = Math.abs(delta) / extent;
+      if (x >= 1) continue;
+      // A short runway next to a surface needs a steeper, elliptical exit.
+      // Farther away the curve joins the unobstructed line with zero slope.
+      if (extent < 3 * radius) {
+        // Ease the axial coordinate at the tip of the ellipse, where a
+        // linear advance would produce an unbounded sideways velocity.
+        const extra = x * x * (1 - x);
+        position.addScaledVector(axis, Math.sign(delta) * extent * extra);
+        x += extra;
+      }
+      const height = extent < 3 * radius
+        ? Math.sqrt(radius ** 2 * (1 - x * x) + gap ** 2 * x * x) - gap
+        : (radius - gap) * (1 - smoothStep(x));
+      position.addScaledVector(normal, height);
+    }
+  };
+}
+
+export function createCameraTransfer(
+  start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined,
+  bodies: readonly Sphere[], history?: FlightHistory,
+) {
+  const origin = new Vector3(...start.position);
+  const destination = new Vector3(...firstEnd.position);
+  const length = origin.distanceTo(destination);
+  const from = cameraOrientation(start);
+  const to = cameraOrientation(firstEnd);
+  const clear = planClearance(origin, destination, from, bodies);
+  // A redirected flight can be in empty space. Its synthetic look-at point
+  // has no physical scale, so use the distance to nearby scenery instead.
+  const startScale = Math.max(1e-6, departureCenter
+    ? origin.distanceTo(new Vector3(...departureCenter))
+    : bodies.length ? Math.min(...bodies.map(body => origin.distanceTo(new Vector3(...body.position))))
+      : origin.distanceTo(new Vector3(...start.target)));
+  const endScale = Math.max(1e-6, destination.distanceTo(new Vector3(...firstEnd.target)));
+  const stops = Math.log1p(length / startScale) + Math.log1p(length / endScale);
+  const angle = from.angleTo(to);
+  const duration = Math.min(2650, 480 + 89 * stops + 250 * angle);
+  const turnDuration = Math.min(duration, 620 + angle * 275);
+  const drift = new Vector3();
+  const spin = new Quaternion();
+  // Integrate a decaying velocity over the first quarter second. Cap the
+  // displacement when redirecting from cruise speed to a nearby object.
+  const coast = Math.min(260, duration * .35);
+  if (history && history.delta > 0 && history.delta <= 100) {
+    const gain = coast / (3 * history.delta);
+    drift.subVectors(origin, new Vector3(...history.pose.position)).multiplyScalar(gain)
+      .clampLength(0, Math.min(startScale * .32, length * .16));
+    const previous = cameraOrientation(history.pose);
+    const step = previous.angleTo(from);
+    if (step > 1e-8) spin.slerp(from.clone().multiply(previous.invert()), Math.min(gain, .28 / step));
+  }
+
+  const position = new Vector3(), rotation = new Quaternion(), aim = new Quaternion(), shift = new Vector3();
+  const forward = new Vector3(), up = new Vector3(), local = new Vector3();
+  function sample(end: FlightPose, time: number, anchorOffset: Vec3, scenery = bodies): FlightPose {
+    if (time <= 0) return start;
+    if (time >= 1) return end;
+    const t = smoothStep(time);
+    // Interpolate the distance ratio so apparent speed stays gentle at
+    // both ends, even for a small moon and a very distant star.
+    const growth = Math.expm1(stops * t);
+    const ratio = startScale / (length + endScale) * (1 + growth);
+    const fraction = length ? startScale * growth / ((1 + ratio) * length) : t;
+    const momentum = 1 - Math.max(0, 1 - time * duration / coast) ** 3;
+    position.copy(origin).add(shift.set(...anchorOffset)).addScaledVector(drift, momentum)
+      .lerp(destination.set(...end.position), fraction);
+    clear(position, fraction);
+    // Moving bodies and residual momentum can shift the planned clearance.
+    for (const body of scenery) {
+      local.set(...body.position);
+      const limit = Math.min(body.radius * 1.04, origin.distanceTo(local), destination.distanceTo(local));
+      if (position.distanceToSquared(local) < limit * limit) {
+        position.sub(local);
+        if (!position.lengthSq()) position.subVectors(origin, local);
+        position.setLength(limit).add(local);
       }
     }
-  };
-}
 
-export function createDirectApproach(
-  start: FlightPose, firstEnd: FlightPose, firstTarget: Vec3, obstacles: readonly ApproachObstacle[] = [],
-) {
-  const origin = new Vector3(...start.position);
-  const firstCenter = new Vector3(...firstTarget);
-  const outward = origin.clone().sub(firstCenter);
-  const startDistance = outward.length();
-  outward.normalize();
-  const startOrientation = cameraOrientation(start);
-  const endDistance = new Vector3(...firstEnd.position).distanceTo(new Vector3(...firstEnd.target));
-  const avoidObstacles = obstacleBypasses(firstCenter, outward, endDistance, startDistance, startOrientation, obstacles);
-  const endOrientation = cameraOrientation(firstEnd);
-  const rotation = new Quaternion();
-  const position = new Vector3();
-  const target = new Vector3();
-  const forward = new Vector3();
-  const up = new Vector3();
-
-  return (end: FlightPose, time: number): FlightPose => {
-    if (time <= 0) return start;
-    if (time >= 1) return end;
-    const t = smootherStep(time);
-    target.set(...end.target);
-    const distance = logarithmicMix(startDistance, position.set(...end.position).distanceTo(target), t);
-    // Travel on the original line of sight while following the planet's orbital motion.
-    position.copy(target).addScaledVector(outward, distance);
-    avoidObstacles(position, distance);
-    rotation.slerpQuaternions(startOrientation, endOrientation, directApproachBlend(time));
-    forward.set(0, 0, -1).applyQuaternion(rotation);
-    up.set(0, 1, 0).applyQuaternion(rotation);
-    return {
-      position: position.toArray(), target: target.copy(position).addScaledVector(forward, distance).toArray(), up: up.toArray(),
-      near: logarithmicMix(start.near, end.near, t),
-      far: logarithmicMix(start.far, end.far, t),
-    };
-  };
-}
-
-export function createMapReturn(
-  start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined,
-  obstacles: readonly ApproachObstacle[],
-) {
-  const origin = new Vector3(...start.position);
-  const center = departureCenter ? new Vector3(...departureCenter) : origin;
-  const radius = origin.distanceTo(center);
-  const startOrientation = cameraOrientation(start);
-  const mapOrientation = cameraOrientation(firstEnd);
-  const inverseMapOrientation = mapOrientation.clone().invert();
-  const back = new Vector3(0, 0, 1).applyQuaternion(mapOrientation);
-  const releasePoint = center.clone().addScaledVector(back, radius);
-  const orbitStart = departureCenter ? cameraOrientation({ ...start, target: departureCenter }) : startOrientation;
-  const needsAlignment = startOrientation.angleTo(mapOrientation) > 1e-6 || origin.distanceTo(releasePoint) > radius * 1e-6;
-  const alignmentEnd = needsAlignment ? .56 : 0;
-  const pullbackStart = needsAlignment ? .16 : 0;
-  const pullback = (time: number) => smootherStep(Math.max(0, (time - pullbackStart) / (1 - pullbackStart)));
-  const chord = new Vector3(...firstEnd.position).sub(releasePoint);
-  const chordLength = chord.length();
-  const avoidObstacles = obstacleBypasses(releasePoint, chord.normalize(), 0, chordLength, mapOrientation, obstacles);
-  const position = new Vector3();
-  const destination = new Vector3();
-  const departure = new Vector3();
-  const pivot = new Vector3();
-  const forward = new Vector3();
-  const up = new Vector3();
-  const rotation = new Quaternion();
-  const orbitOffset = new Quaternion();
-  const scale = Math.max(1, radius);
-
-  function sample(end: FlightPose, time: number, anchorOffset: Vec3): FlightPose {
-    if (time <= 0) return start;
-    if (time >= 1) return end;
-    const t = pullback(time);
-    pivot.set(...anchorOffset).add(center);
-    departure.copy(pivot).addScaledVector(back, radius);
-    destination.set(...end.position);
-    const span = departure.distanceTo(destination);
-    const fraction = span > 0 ? Math.expm1(Math.log1p(span / scale) * t) * scale / span : 1;
-    position.lerpVectors(departure, destination, fraction);
-    avoidObstacles(position, fraction * chordLength);
-
-    const align = time < alignmentEnd ? smootherStep(time / alignmentEnd) : 1;
-    if (align < 1 && radius > 0) {
-      // Keep pulling back along the turning view until it reaches the map angle.
-      orbitOffset.slerpQuaternions(orbitStart, mapOrientation, align).multiply(inverseMapOrientation);
-      position.sub(pivot).applyQuaternion(orbitOffset).add(pivot);
-    }
-    rotation.slerpQuaternions(startOrientation, mapOrientation, align);
-    forward.set(0, 0, -1).applyQuaternion(rotation);
+    const turn = smoothStep(Math.min(1, time * duration / turnDuration));
+    rotation.identity().slerp(spin, momentum * (1 - turn))
+      .multiply(aim.slerpQuaternions(from, to, turn));
+    forward.set(0, 0, -1).applyQuaternion(rotation).multiplyScalar(logarithmicMix(startScale, endScale, t));
     up.set(0, 1, 0).applyQuaternion(rotation);
     return {
       position: position.toArray(), target: forward.add(position).toArray(), up: up.toArray(),
       near: logarithmicMix(start.near, end.near, t), far: logarithmicMix(start.far, end.far, t),
     };
   }
-
-  return { sample, pullback };
-}
-
-export function createCameraTransfer(
-  start: FlightPose, firstEnd: FlightPose, departureCenter: Vec3 | undefined,
-  obstacles: readonly ApproachObstacle[],
-) {
-  const origin = new Vector3(...start.position);
-  const destination = new Vector3(...firstEnd.position);
-  const center = new Vector3(...(departureCenter ?? start.target));
-  const outward = origin.clone().sub(center);
-  const closeDistance = Math.max(.000001, outward.length());
-  outward.normalize();
-  const startOrientation = cameraOrientation(start);
-  const endOrientation = cameraOrientation(firstEnd);
-  const direction = destination.clone().sub(center);
-  const destinationDistance = direction.length();
-  direction.normalize();
-
-  // If the destination is behind the globe, make enough room for an outward chord.
-  const needsBypass = departureCenter && direction.dot(outward) * destinationDistance < closeDistance
-    && destinationDistance > closeDistance * 4;
-  const exitDistance = needsBypass ? Math.min(closeDistance * 10, destinationDistance * .25) : closeDistance;
-  const turn = needsBypass ? Math.max(0, outward.angleTo(direction) - Math.acos(1.5 * exitDistance / destinationDistance)) : 0;
-  const axis = new Vector3().crossVectors(outward, direction);
-  if (axis.lengthSq() < 1e-12) {
-    axis.set(0, 1, 0).applyQuaternion(startOrientation);
-    axis.addScaledVector(outward, -axis.dot(outward));
-    if (axis.lengthSq() < 1e-12) axis.set(1, 0, 0).applyQuaternion(startOrientation).cross(outward);
-  }
-  axis.normalize();
-  const departure = needsBypass
-    ? outward.clone().applyAxisAngle(axis, turn).multiplyScalar(exitDistance).add(center) : origin;
-  const arcLength = exitDistance - closeDistance;
-  const endDistance = new Vector3(...firstEnd.position).distanceTo(new Vector3(...firstEnd.target));
-  const chord = destination.clone().sub(departure);
-  const chordLength = chord.length();
-  const avoidObstacles = obstacleBypasses(departure, chord.normalize(), 0, chordLength, startOrientation, obstacles);
-
-  const position = new Vector3();
-  const startPosition = new Vector3();
-  const offset = new Vector3();
-  const target = new Vector3();
-  const radialArrival = new Vector3();
-  const forward = new Vector3();
-  const up = new Vector3();
-  const rotation = new Quaternion();
-  const tracking = new Quaternion();
-
-  return (end: FlightPose, time: number, anchorOffset: Vec3): FlightPose => {
-    if (time <= 0) return start;
-    if (time >= 1) return end;
-    const t = smootherStep(time);
-    offset.set(...anchorOffset);
-    startPosition.copy(departure).add(offset);
-    destination.set(...end.position);
-    const span = startPosition.distanceTo(destination);
-    const pathLength = arcLength + span;
-    // Reserve screen time for both close views by interpolating the ratio
-    // of the distances from each end of the flight.
-    const ratio = logarithmicMix(closeDistance / (pathLength + endDistance), (pathLength + closeDistance) / endDistance, t);
-    const travel = (ratio * (pathLength + endDistance) - closeDistance) / (1 + ratio);
-    if (travel < arcLength) {
-      const lift = travel / arcLength;
-      position.copy(outward).applyAxisAngle(axis, turn * smootherStep(lift))
-        .multiplyScalar(closeDistance + travel).add(center).add(offset);
-      if (lift > .65 && span > 0) {
-        // Match the outgoing chord's tangent while there is clearance from the departure body.
-        radialArrival.lerpVectors(startPosition, destination, (travel - arcLength) / span);
-        position.lerp(radialArrival, smootherStep((lift - .65) / .35));
-      }
-    } else {
-      const fraction = span > 0 ? (travel - arcLength) / span : 1;
-      position.lerpVectors(startPosition, destination, fraction);
-      if (fraction > .5) {
-        // Rejoin the final line of sight before the new globe grows in frame.
-        radialArrival.subVectors(destination, target.set(...end.target)).setLength(span * (1 - fraction));
-        radialArrival.add(destination);
-        position.lerp(radialArrival, smootherStep(Math.min(1, (fraction - .5) / .4)));
-      }
-      avoidObstacles(position, fraction * chordLength);
-    }
-
-    // Track the destination from the camera's actual position during arrival.
-    // Using the endpoint orientation alone lets the body drift on a curved path.
-    const aimProgress = smootherStep(Math.max(0, Math.min(1, (time - .2) / .58)));
-    rotation.slerpQuaternions(startOrientation, endOrientation, aimProgress);
-    if (aimProgress > 0) {
-      target.set(...end.target).sub(position).normalize();
-      forward.set(0, 0, -1).applyQuaternion(endOrientation);
-      const alignment = forward.dot(target);
-      if (alignment > 0) {
-        const weight = aimProgress * smootherStep(Math.min(1, alignment * 2));
-        target.lerpVectors(forward, target, weight).normalize();
-        rotation.premultiply(tracking.setFromUnitVectors(forward, target));
-      }
-    }
-    forward.set(0, 0, -1).applyQuaternion(rotation);
-    up.set(0, 1, 0).applyQuaternion(rotation);
-    const lookDistance = Math.max(1, position.distanceTo(target.copy(center).add(offset)));
-    return {
-      position: position.toArray(), target: target.copy(position).addScaledVector(forward, lookDistance).toArray(), up: up.toArray(),
-      near: logarithmicMix(start.near, end.near, t),
-      far: logarithmicMix(start.far, end.far, t),
-    };
-  };
+  return { duration, sample };
 }

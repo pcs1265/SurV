@@ -1,3 +1,4 @@
+import { ExplorerIcon } from './ExplorerIcon';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { GraphicsPanel, PerformanceOverlay } from './GraphicsPanel';
 import { readGraphicsSettings, saveGraphicsSettings } from './graphics-settings';
@@ -165,7 +166,7 @@ function requestedView(route: Route): { system: StarSystem; view: ObservationVie
 }
 
 const systemEntries: TargetEntry[] = systems.map(system => ({
-  id: system.id, name: system.name, description: system.architecture, code: system.code,
+  id: system.id, name: system.name, description: system.architecture, code: system.code, icon: <SystemIcon system={system} />,
   keywords: system.blackHole ? `${system.blackHole.type} ${system.blackHole.catalogName}`
     : [system.star.type, system.binary?.companion.type, system.binary?.companion.name].filter(Boolean).join(' '),
 }));
@@ -181,43 +182,48 @@ function SystemIcon({ system }: { system: StarSystem }) {
     style={{ '--star-color': spectralColor(system) } as CSSProperties} aria-hidden="true" />;
 }
 
-function systemTargets(system: StarSystem): TargetEntry[] {
+function systemTargets(system: StarSystem) {
   const central = system.blackHole ?? system.star;
   const companion = system.binary?.companion;
-  return [
+  const stars: TargetEntry[] = [
     { id: central.id, name: central.name, description: central.type, href: centralHref(system, true), icon: <SystemIcon system={system} /> },
     ...(companion ? [{ id: companion.id, name: companion.name, description: companion.type,
       href: centralHref(system, true, companion.id), icon: <SystemIcon system={system} /> }] : []),
-    ...system.planets.map(planet => ({
-      id: planet.id, name: planet.name, description: planet.type, code: planet.code,
-      href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
-    })),
   ];
+  const planets = system.planets.map(planet => ({
+    id: planet.id, name: planet.name, description: planet.type, code: planet.code,
+    href: systemHref(system, `planet/${planet.id}`), icon: <PlanetPreview planet={planet} />,
+  }));
+  return { planets, all: [...stars, ...planets] };
 }
 
-function targetPanel(route: Route, system: StarSystem): TargetPanel {
-  const bodyId = 'bodyId' in route ? route.bodyId : undefined;
+function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string): TargetPanel {
+  const bodyId = selectedBodyId ?? ('bodyId' in route ? route.bodyId : undefined);
   const central = system.binary && bodyId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
-  const directory = { href: systemHref(system), label: '행성 목록' };
-  const galaxy = { href: '#galaxy', label: '은하 지도' };
-  const map = { href: systemHref(system, 'orbits'), label: '궤도 지도' };
+  const directory = { href: systemHref(system), label: '행성 목록', icon: 'list' } as const;
+  const galaxy = { href: '#galaxy', label: '은하 지도', icon: 'orbit' } as const;
+  const map = { href: systemHref(system, 'orbits'), label: '궤도 지도', icon: 'orbit' } as const;
   const centralDetails = { href: centralHref(system, false, bodyId), label: system.blackHole ? '블랙홀 정보' : '항성 정보' };
-  if (route.page === 'observe') {
-    const { planet } = route;
+  const planet = selectedBodyId ? system.planets.find(planet => planet.id === selectedBodyId)
+    : route.page === 'observe' ? route.planet : undefined;
+  if (planet) {
     return {
-      name: planet.name, code: planet.code, metadata: planet.type, icon: <PlanetPreview planet={planet} />,
-      primary: map, secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
+      name: planet.name, code: planet.code, metadata: planet.type,
+      primary: selectedBodyId ? { href: systemHref(system, `planet/${planet.id}`), label: '행성 관측' } : map,
+      secondary: { href: systemHref(system, `planet/${planet.id}/details`), label: '행성 정보' },
     };
   }
-  if (route.page === 'observe-central') {
+  if (selectedBodyId || route.page === 'observe-central') {
     return {
-      name: central.name, code: system.code, metadata: central.type, icon: <SystemIcon system={system} />,
-      primary: system.blackHole ? galaxy : map, secondary: centralDetails,
+      name: central.name, code: system.code, metadata: central.type,
+      primary: selectedBodyId ? { href: centralHref(system, true, bodyId), label: system.blackHole ? '블랙홀 관측' : '항성 관측' }
+        : system.blackHole ? galaxy : map,
+      secondary: centralDetails,
     };
   }
   const distance = distanceFromOrion(system);
   return {
-    name: system.name, code: system.code, icon: <SystemIcon system={system} />,
+    name: system.name, code: system.code,
     metadata: [
       system.binary ? '쌍성계' : central.type,
       system.blackHole ? null : `행성 ${system.planets.length}개`,
@@ -230,11 +236,6 @@ function targetPanel(route: Route, system: StarSystem): TargetPanel {
   };
 }
 
-function openSystemTarget(system: StarSystem, id: string) {
-  window.location.hash = id === (system.blackHole ?? system.star).id || id === system.binary?.companion.id
-    ? centralHref(system, true, id) : systemHref(system, `planet/${id}`);
-}
-
 function Catalog({ system }: { system: StarSystem }) {
   const { star, planets } = system;
   if (!star) return null;
@@ -242,10 +243,11 @@ function Catalog({ system }: { system: StarSystem }) {
     <div className="content catalog">
       <div className="catalog-header">
         <div>
+          <p className="planet-code">{system.code}</p>
           <h1 data-page-heading tabIndex={-1}>{system.name} 항성계</h1>
           <p className="catalog-intro">{system.architecture} · 행성 {planets.length}개</p>
         </div>
-        <a className="details-link" href={systemHref(system, 'orbits')}>궤도 지도 열기</a>
+        <a className="details-link primary-action" href={systemHref(system, 'orbits')}><ExplorerIcon name="orbit" />궤도 지도 열기</a>
       </div>
       <section aria-labelledby="catalog-title">
         <div className="section-heading">
@@ -254,23 +256,27 @@ function Catalog({ system }: { system: StarSystem }) {
         <ul className="planet-list">
           {planets.map(entry => (
             <li key={entry.id}>
-              <a className={`planet-card planet-card--${entry.appearance.terrain}`} href={systemHref(system, `planet/${entry.id}`)}>
+              <a className="planet-card" href={systemHref(system, `planet/${entry.id}`)}>
                 <div className="card-visual">
-                  <span className="planet-code">{entry.code}</span>
                   <PlanetPreview planet={entry} />
                 </div>
                 <div className="card-label">
+                  <span className="planet-code">{entry.code}</span>
                   <strong>{entry.name}</strong>
                   <small>{entry.type}</small>
                 </div>
+                <span className="catalog-measure"><span>반지름 </span>{number.format(entry.radiusKm)} km</span>
+                <span className="catalog-measure"><span>평균 기온 </span>{number.format(entry.temperatureC)} °C</span>
+                <span className="catalog-measure"><span>궤도 긴반지름 </span>{entry.orbit.semiMajorAxisAu} AU</span>
               </a>
             </li>
           ))}
         </ul>
       </section>
       <a className="star-link" href={systemHref(system, 'star/observe')}>
-        <span className="star-icon" aria-hidden="true" />
+        <SystemIcon system={system} />
         <span><strong>{star.name}</strong><small>중심 항성 · {star.type}</small></span>
+        <span className="star-link-action">항성 관측</span>
       </a>
     </div>
   );
@@ -280,9 +286,9 @@ export function App() {
   const [requestedRoute, setRequestedRoute] = useState(readRoute);
   const [displayedRoute, setDisplayedRoute] = useState(requestedRoute);
   const [selectedSystem, setSelectedSystem] = useState(requestedRoute.page === 'galaxy' ? orionSystem : requestedRoute.system);
+  const [markerSelection, setMarkerSelection] = useState<{ route: Route; id: string }>();
   const [observation, setObservation] = useState(() => requestedView(requestedRoute));
   const canvas = useRef<HTMLCanvasElement>(null);
-  const flightMarker = useRef<HTMLSpanElement>(null);
   const [renderer, setRenderer] = useState<SpaceRenderer>();
   const [startup, setStartup] = useState<StartupProgress>({ label: '렌더링 엔진 초기화' });
   const [bootComplete, setBootComplete] = useState(false);
@@ -318,8 +324,14 @@ export function App() {
   const central = system.binary && centralId === system.binary.companion.id ? system.binary.companion : system.blackHole ?? system.star;
   const scrollPanel = useRef<HTMLDivElement>(null);
   const localEntries = useMemo(() => systemTargets(system), [system]);
+  const activeSelection = markerSelection?.route === route ? markerSelection : undefined;
+  const selectedBodyId = inGalaxy ? undefined : activeSelection?.id;
   const selectedTarget = inGalaxy ? selectedSystem.id
-    : route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined;
+    : selectedBodyId ?? (route.page === 'observe' ? route.planet.id : route.page === 'observe-central' ? central.id : undefined);
+  const selectGalaxyMarker = useCallback((target: StarSystem) => {
+    setSelectedSystem(target);
+    setMarkerSelection({ route, id: target.id });
+  }, [route]);
   const title = inGalaxy ? '은하 지도' : route.page === 'map' ? '궤도 지도'
     : route.page === 'observe' ? '행성 관측' : system.blackHole ? '블랙홀 관측' : '항성 관측';
   const startupVisible = !gpuIssue && !startupDismissed;
@@ -349,15 +361,7 @@ export function App() {
         renderer = createSpaceRenderer(target, {
           onStartup: setStartup,
           onFlight: setTravelling,
-          onFlightMarker: marker => {
-            const element = flightMarker.current;
-            if (!element) return;
-            element.hidden = !marker;
-            if (!marker) return;
-            element.style.transform = `translate(${marker.x}px, ${marker.y}px) translate(-50%, -50%)`;
-            element.style.opacity = String(marker.opacity);
-            element.style.setProperty('--ring-opacity', String(marker.ringOpacity));
-          },
+          onGalaxyFlight: frame => galaxyControls.current?.showFlightFrame(frame),
           onFrame: setPresentedScene,
           onContextLost: ({ status, destination, buffer, textures, geometries, compatibilityMode }) => {
             setPresentedScene(null);
@@ -474,20 +478,20 @@ export function App() {
     <>
       {startupVisible && <StartupScreen progress={startup} exiting={startupExiting} onExited={dismissStartup} />}
       <header className="topbar" hidden={unavailable} inert={recovering || startupVisible}>
-        <a className="brand" href="#galaxy" aria-label="SurV"><span className="brand-mark" aria-hidden="true" /><strong>SurV</strong></a>
+        <a className="brand" href="#galaxy" aria-label="SurV"><ExplorerIcon name="orbit" /><strong>SurV</strong></a>
         <nav className="flight-path" aria-label="탐색 경로">
-          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하</a>
+          <a href="#galaxy" aria-current={inGalaxy ? 'page' : undefined}>은하 지도</a>
           {!inGalaxy && (
             <span className="flight-path-detail">
               <span aria-hidden="true">/</span>
-              <a href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
+              <a className="path-system" href={system.blackHole ? centralHref(system) : systemHref(system, 'orbits')}
                 aria-current={route.page === 'map' || (system.blackHole && route.page === 'central') ? 'page' : undefined}>
                 {system.name}
               </a>
               {route.page !== 'map' && !(system.blackHole && route.page === 'central') && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <a href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
+                  <a className="path-body" href={route.page === 'observe' || route.page === 'details' ? systemHref(system, `planet/${route.planet.id}`)
                     : route.page === 'observe-central' ? centralHref(system, true, centralId)
                     : route.page === 'central' ? centralHref(system, false, centralId) : systemHref(system)}
                     aria-current={route.page === 'details' ? undefined : 'page'}>
@@ -503,7 +507,9 @@ export function App() {
         </nav>
         <div className="header-tools">
           <details className="sky-credit">
-            <summary className="data-credit" aria-label="은하 모델과 관측 데이터 출처">은하 정보</summary>
+            <summary className="data-credit" aria-label="은하 모델과 관측 데이터 출처" title="은하 모델과 관측 데이터 출처">
+              <span className="info-icon" aria-hidden="true">i</span><span className="data-credit-label">은하 정보</span>
+            </summary>
             <div className="sky-credit-panel">
               <p>Hipparcos 별과 별 형성 영역은 관측 시차로 3D 위치를 계산했습니다. 은하 전체의 별빛과 먼지는 공간 밀도와 시선 방향의 흡수로 계산합니다.</p>
               <p>
@@ -520,16 +526,19 @@ export function App() {
       <main ref={main} className="app-main" hidden={unavailable} inert={recovering || startupVisible}>
         <div className="space-background" aria-hidden="true" hidden={!destination}>
           <canvas key={rendererAttempt} id="space-canvas" ref={canvas} data-ready={available} />
-          <span ref={flightMarker} className="scale-flight-marker" hidden />
         </div>
         <ExplorerHud active={inGalaxy || viewing} pending={waitingForObservation && !inGalaxy} busy={busy} title={title}
           subtitle={inGalaxy ? `${systems.length}개 관측 대상` : system.name}
-          scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system)}
-          entries={inGalaxy ? systemEntries : localEntries} selectedId={selectedTarget}
+          scope={inGalaxy ? 'galaxy' : system.id} target={targetPanel(route, system, selectedBodyId)} markerSelection={activeSelection}
+          planets={localEntries.planets}
+          entries={inGalaxy ? systemEntries : localEntries.all} selectedId={selectedTarget}
           onSelect={id => {
             const selected = systems.find(entry => entry.id === id);
             if (selected) galaxyControls.current?.selectSystem(selected);
           }}
+          map={<GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
+            selected={selectedSystem} onSelect={selectGalaxyMarker} onCameraStatus={setGalaxyCamera}
+            renderer={renderer} travelling={travelling} />}
           camera={inGalaxy ? galaxyCamera : localCamera} scale={inGalaxy ? galaxyCamera.scale : undefined}
           onZoom={direction => (inGalaxy ? galaxyControls : observationControls).current?.zoom(direction)}
           onReset={() => (inGalaxy ? galaxyControls : observationControls).current?.reset()}
@@ -567,9 +576,6 @@ export function App() {
             </div>
           )}>
           <div className="flight-status" role="status">{viewportStatus}</div>
-          <GalaxyMap ref={galaxyControls} viewportCanvas={canvas} active={inGalaxy || openingGalaxy} pending={waitingForGalaxy}
-            selected={selectedSystem} onSelect={setSelectedSystem} onCameraStatus={setGalaxyCamera}
-            renderer={renderer} travelling={travelling} />
           {observation && (
             <div className="observation" id="planet-view" hidden={!nextObservation && !viewing}
               data-pending={waitingForObservation} inert={waitingForObservation || travelling}>
@@ -577,7 +583,7 @@ export function App() {
                 canvas={canvas} active={Boolean(nextObservation)} onCameraStatus={setLocalCamera}
                 renderer={renderer} frameReady={presentedScene === observation.system}
                 travelling={travelling} onError={handleRendererError}
-                onSelectBody={id => openSystemTarget(observation.system, id)} />
+                selectedBodyId={selectedBodyId} onSelectBody={id => setMarkerSelection({ route, id })} />
             </div>
           )}
         </ExplorerHud>
@@ -590,10 +596,14 @@ export function App() {
                   <>
                     <div className="dossier-header">
                       <div>
-                        <p className="eyebrow">행성 정보 · {route.planet.code}</p>
+                        <p className="planet-code">{route.planet.code}</p>
                         <h1 data-page-heading tabIndex={-1}>{route.planet.name}</h1>
                         <p className="type-label">{route.planet.type}</p>
                         <p className="summary">{route.planet.description}</p>
+                        <div className="dossier-actions">
+                          <a className="details-link primary-action" href={systemHref(system, `planet/${route.planet.id}`)}><ExplorerIcon name="camera" />행성 관측</a>
+                          <a className="details-link" href={systemHref(system)}><ExplorerIcon name="list" />행성 목록</a>
+                        </div>
                       </div>
                       <PlanetPreview className="dossier-planet" planet={route.planet} />
                     </div>
@@ -609,12 +619,16 @@ export function App() {
                         {system.blackHole && (
                           <>
                             <p className="summary">태양 질량의 {number.format(system.blackHole.massSolar)}배인 가상의 블랙홀입니다. 관측 화면은 비회전 블랙홀과 얇은 강착원반을 모델링합니다.</p>
-                            <a className="details-link" href={centralHref(system, true)}>블랙홀 관측</a>
                           </>
                         )}
+                        <div className="dossier-actions">
+                          <a className="details-link primary-action" href={centralHref(system, true, centralId)}>
+                            <ExplorerIcon name="camera" />{system.blackHole ? '블랙홀 관측' : '항성 관측'}
+                          </a>
+                        </div>
                       </div>
                       {system.blackHole ? <BlackHolePreview className="black-hole-cover" alt="휘어진 별빛과 강착원반 사이에 보이는 블랙홀 그림자" />
-                        : <a className="details-link" href={centralHref(system, true, centralId)}>항성 관측</a>}
+                        : <SystemIcon system={system} />}
                     </div>
                     <CentralDetails system={system} bodyId={centralId} />
                   </>

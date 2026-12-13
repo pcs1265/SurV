@@ -1,3 +1,4 @@
+import { ExplorerIcon } from './ExplorerIcon';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CameraControls } from './CameraControls';
 import { buildInfo, buildLabel, buildTime } from './build-info';
@@ -23,22 +24,21 @@ export interface TargetPanel {
   name: string;
   code: string;
   metadata: string;
-  icon: ReactNode;
-  primary: { href: string; label: string };
-  secondary: { href: string; label: string };
+  primary: { href: string; label: string; icon?: 'orbit' };
+  secondary: { href: string; label: string; icon?: 'list' };
 }
 
 const menus = [
-  { id: 'target', label: '대상', icon: 'target-icon' },
-  { id: 'directory', label: '검색', icon: 'search-icon' },
-  { id: 'camera', label: '시점', icon: 'reset-icon' },
-  { id: 'settings', label: '메뉴', icon: 'menu-icon' },
+  { id: 'target', label: '대상' },
+  { id: 'directory', label: '검색' },
+  { id: 'camera', label: '시점' },
+  { id: 'settings', label: '설정' },
 ] as const;
 
 type ExplorerMenu = typeof menus[number]['id'];
 
-export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, entries, selectedId, onSelect,
-  camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, children }: {
+export function ExplorerHud({ active, pending, busy, title, subtitle, scope, target, planets, entries, selectedId, markerSelection, onSelect,
+  camera, onZoom, onReset, scale, help, timeControl, extra, settingsPanel, overlay, map, children }: {
   active: boolean;
   pending: boolean;
   busy: boolean;
@@ -46,8 +46,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   subtitle: string;
   scope: string;
   target: TargetPanel;
+  planets: readonly TargetEntry[];
   entries: readonly TargetEntry[];
   selectedId?: string;
+  markerSelection?: { id: string };
   onSelect: (id: string) => void;
   camera: CameraStatus;
   onZoom: (direction: -1 | 1) => void;
@@ -58,73 +60,87 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   extra?: ReactNode;
   settingsPanel: ReactNode;
   overlay?: ReactNode;
+  map: ReactNode;
   children: ReactNode;
 }) {
   const [menu, setMenu] = useState<ExplorerMenu | 'graphics' | null>('target');
+  const [immersive, setImmersive] = useState(false);
+  const displayToggle = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState('');
-  const [retainResults, setRetainResults] = useState(false);
   const buttons = useRef<Partial<Record<ExplorerMenu, HTMLButtonElement | null>>>({});
   const input = useRef<HTMLInputElement>(null);
+  const focusSearchOnOpen = useRef(false);
   const resultList = useRef<HTMLUListElement>(null);
   const targetHeading = useRef<HTMLHeadingElement>(null);
   const graphicsEntry = useRef<HTMLButtonElement>(null);
   const graphicsBack = useRef<HTMLButtonElement>(null);
-  const open = (id: ExplorerMenu | 'graphics') => active && menu === id;
+  const open = (id: ExplorerMenu | 'graphics') => active && !immersive && menu === id;
   const graphicsOpen = open('graphics');
   const filtered = useMemo(() => searchTargets(entries, query), [entries, query]);
   const directoryOpen = open('directory');
 
-  // Preserve outgoing results briefly for the exit animation, but disable
-  // all interaction immediately. Cancel cleanup if the menu reopens.
   useEffect(() => {
-    if (directoryOpen) {
-      setRetainResults(true);
-      return;
-    }
-    if (!active || busy || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setRetainResults(false);
-      return;
-    }
-    const timeout = window.setTimeout(() => setRetainResults(false), 200);
-    return () => window.clearTimeout(timeout);
-  }, [active, busy, directoryOpen]);
-  const showResults = directoryOpen || (active && retainResults);
-
-  useEffect(() => {
-    if (active && menu === 'directory' && !busy && window.matchMedia('(pointer: fine)').matches) {
+    if (directoryOpen && !busy && (focusSearchOnOpen.current || window.matchMedia('(pointer: fine)').matches)) {
       input.current?.focus({ preventScroll: true });
     }
-  }, [active, busy, menu]);
+    focusSearchOnOpen.current = false;
+  }, [busy, directoryOpen]);
 
   useEffect(() => {
-    if (!active) return;
-    if (menu === 'settings') graphicsEntry.current?.focus({ preventScroll: true });
-    if (menu === 'graphics') graphicsBack.current?.focus({ preventScroll: true });
-  }, [active, menu]);
+    if (graphicsOpen) graphicsBack.current?.focus({ preventScroll: true });
+  }, [graphicsOpen]);
 
   useEffect(() => {
     setQuery('');
-    setMenu(current => current === 'directory' ? 'target' : current);
+    setMenu('target');
   }, [scope]);
 
   useEffect(() => {
-    if (!active || busy) return;
+    setMenu(current => current ?? 'target');
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (markerSelection) setMenu('target');
+  }, [markerSelection]);
+
+  useEffect(() => {
+    if (!active) {
+      setImmersive(false);
+      return;
+    }
+    if (busy) return;
     function shortcut(event: KeyboardEvent) {
       const element = event.target;
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
-        || event.key !== '/' || (element instanceof HTMLElement
-          && (element.isContentEditable || element.closest('input, textarea, select, button, a')))) return;
+        || event.repeat || (element instanceof HTMLElement
+          && (element.isContentEditable || element.closest('input, textarea, select')))) return;
+      if (event.code === 'KeyH' || event.key.toLowerCase() === 'h' || (immersive && event.key === 'Escape')) {
+        event.preventDefault();
+        setImmersive(current => !current);
+        displayToggle.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key !== '/') return;
       event.preventDefault();
-      if (menu === 'directory') input.current?.focus({ preventScroll: true });
-      else { setQuery(''); setMenu('directory'); }
+      setImmersive(false);
+      if (menu === 'directory' && !immersive) input.current?.focus({ preventScroll: true });
+      else {
+        focusSearchOnOpen.current = true;
+        setMenu('directory');
+      }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [active, busy, menu]);
+  }, [active, busy, menu, immersive]);
 
   function closeMenu(id: ExplorerMenu) {
     setMenu(null);
     buttons.current[id]?.focus({ preventScroll: true });
+  }
+
+  function backToSettings() {
+    setMenu('settings');
+    requestAnimationFrame(() => graphicsEntry.current?.focus({ preventScroll: true }));
   }
 
   function focusResult(index: number) {
@@ -148,19 +164,44 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
   }
 
   return (
-    <section className="viewer explorer" hidden={!active && !pending} data-pending={pending} inert={pending} aria-labelledby="explorer-title"
+    <section className="viewer explorer" hidden={!active && !pending} data-immersive={immersive} data-pending={pending} inert={pending} aria-labelledby="explorer-title"
       onKeyDown={event => {
-        if (event.key !== 'Escape' || !menu) return;
+        if (immersive || event.key !== 'Escape' || !menu) return;
         event.preventDefault();
-        if (menu === 'graphics') setMenu('settings');
+        if (menu === 'graphics') backToSettings();
         else closeMenu(menu);
       }}>
       <div className="scene-heading">
         <h1 key={title} id="explorer-title" data-page-heading tabIndex={-1}>{title}</h1>
         <p key={subtitle}>{subtitle}</p>
       </div>
-      <div className="stage explorer-stage">
-        {children}
+      <button type="button" className="display-toggle" ref={displayToggle}
+        aria-label={immersive ? '표시 복원' : '화면 정리'} aria-keyshortcuts="H"
+        title={immersive ? '화면 표시 복원 (H)' : '화면 정리 (H)'}
+        onClick={() => setImmersive(current => !current)}>
+        <ExplorerIcon name="layers" />
+        <span>{immersive ? '표시 복원' : '화면 정리'}</span>
+        <kbd aria-hidden="true">H</kbd>
+      </button>
+      <div className="explorer-footer">
+        <nav className="explorer-bar" aria-label="탐색 메뉴">
+          {menus.map(({ id, label }) => (
+            <button key={id} type="button" ref={element => { buttons.current[id] = element; }}
+              disabled={id === 'directory' && busy} aria-controls={id === 'settings' && graphicsOpen ? 'explorer-graphics' : `explorer-${id}`}
+              aria-expanded={open(id) || (id === 'settings' && graphicsOpen)}
+              aria-keyshortcuts={id === 'directory' ? '/' : undefined}
+              title={id === 'directory' ? '관측 대상 검색 (/)' : label}
+              onClick={event => {
+                if (directoryOpen) event.currentTarget.focus({ preventScroll: true });
+                if (id === 'directory' && !directoryOpen) focusSearchOnOpen.current = event.detail === 0;
+                setMenu(menu === id || (id === 'settings' && graphicsOpen) ? null : id);
+              }}>
+              <ExplorerIcon name={id} />
+              <span>{label}</span>
+              {id === 'directory' && <kbd aria-hidden="true">/</kbd>}
+            </button>
+          ))}
+        </nav>
       </div>
       {active && overlay}
       <div className="explorer-quick-controls" hidden={!active || open('camera')} inert={!active || open('camera')}>
@@ -171,35 +212,35 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         <CameraControls label="빠른 시점 조작" disabled={busy || !camera.enabled} atMin={camera.atMin} atMax={camera.atMax}
           onZoom={onZoom} onReset={onReset} />
       </div>
-      <div className="explorer-footer">
-        <nav className="explorer-bar" aria-label="탐색 메뉴">
-          {menus.map(({ id, label, icon }) => (
-            <button key={id} type="button" ref={element => { buttons.current[id] = element; }}
-              disabled={id === 'directory' && busy} aria-controls={id === 'settings' && graphicsOpen ? 'explorer-graphics' : `explorer-${id}`}
-              aria-expanded={open(id) || (id === 'settings' && graphicsOpen)}
-              title={id === 'directory' ? '관측 대상 검색 (/)' : label}
-              onClick={() => {
-                if (id === 'directory' && menu !== id) setQuery('');
-                setMenu(menu === id || (id === 'settings' && graphicsOpen) ? null : id);
-              }}>
-              <span className={icon} aria-hidden="true" />{label}
-            </button>
-          ))}
-        </nav>
-      </div>
       <section className="explorer-menu-panel explorer-target hud-panel" id="explorer-target" aria-labelledby="explorer-target-title"
         hidden={!open('target')} inert={!open('target')}>
         <div className="explorer-target-heading" key={scope + ':' + target.code + ':' + target.name}>
-          {target.icon}
           <div>
-            <p className="planet-code">{target.code}</p>
             <h2 id="explorer-target-title" ref={targetHeading} tabIndex={-1}>{target.name}</h2>
+            <span className="planet-code">{target.code}</span>
             <p className="target-meta" title={target.metadata}>{target.metadata}</p>
           </div>
+          <button className="hud-close" type="button" aria-label="대상 정보 닫기" onClick={() => closeMenu('target')}>×</button>
         </div>
+        {open('target') && planets.length > 0 && (
+          <nav className="planet-strip" aria-label="행성 바로 관측" inert={busy}>
+            {planets.map(planet => (
+              <a key={planet.id} href={planet.href} title={planet.name} aria-label={planet.name + ' 관측'}
+                aria-current={planet.id === selectedId ? 'page' : undefined}>
+                {planet.icon}<span>{planet.name}</span>
+              </a>
+            ))}
+          </nav>
+        )}
         <div className="explorer-actions" inert={busy}>
-          <a className="explorer-primary" href={target.primary.href}>{target.primary.label}</a>
-          <a className="details-link" href={target.secondary.href}>{target.secondary.label}</a>
+          <a className="explorer-primary" href={target.primary.href}>
+            <ExplorerIcon name={target.primary.icon ?? 'camera'} />
+            {target.primary.label}
+          </a>
+          <a className="details-link" href={target.secondary.href}>
+            <ExplorerIcon name={target.secondary.icon ?? 'info'} />
+            {target.secondary.label}
+          </a>
         </div>
       </section>
       <section className="explorer-menu-panel explorer-tools hud-panel" id="explorer-camera" aria-label="시점 조작"
@@ -222,8 +263,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
       <section className="explorer-menu-panel explorer-settings hud-panel" id="explorer-settings"
         aria-labelledby="explorer-menu-title" hidden={!open('settings')} inert={!open('settings')}>
         <div className="hud-section-heading">
-          <h2 id="explorer-menu-title">메뉴</h2>
-          <button className="hud-close" type="button" aria-label="메뉴 닫기" onClick={() => closeMenu('settings')}>×</button>
+          <h2 id="explorer-menu-title">설정</h2>
+          <button className="hud-close" type="button" aria-label="설정 닫기" onClick={() => closeMenu('settings')}>×</button>
         </div>
         <button className="hud-submenu-entry" type="button" ref={graphicsEntry} aria-controls="explorer-graphics"
           onClick={() => setMenu('graphics')}>그래픽 설정</button>
@@ -239,8 +280,8 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         aria-labelledby="graphics-settings-title" hidden={!graphicsOpen} inert={!graphicsOpen}>
         <div className="hud-section-heading">
           <button className="hud-close hud-submenu-back" type="button" ref={graphicsBack}
-            aria-controls="explorer-settings" aria-label="메뉴로 돌아가기" title="메뉴로 돌아가기"
-            onClick={() => setMenu('settings')} />
+            aria-controls="explorer-settings" aria-label="설정으로 돌아가기" title="설정으로 돌아가기"
+            onClick={backToSettings} />
           <h2 id="graphics-settings-title">그래픽 설정</h2>
           <button className="hud-close" type="button" aria-label="그래픽 설정 닫기" onClick={() => closeMenu('settings')}>×</button>
         </div>
@@ -269,10 +310,10 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           {query && <button className="hud-close search-clear" type="button" aria-label="검색어 지우기"
             onClick={() => { setQuery(''); input.current?.focus({ preventScroll: true }); }}>×</button>}
         </div>
-        {showResults && <p className="explorer-result-count" role="status">
-          {filtered.length.toLocaleString('ko-KR')} / {entries.length.toLocaleString('ko-KR')}개 대상
+        {directoryOpen && <p className="explorer-result-count" role="status">
+          {query.trim() ? '검색 결과' : '관측 대상'} {filtered.length.toLocaleString('ko-KR')}개
         </p>}
-        {showResults && <ul ref={resultList} className="explorer-results" onKeyDown={event => {
+        {directoryOpen && <ul ref={resultList} className="explorer-results" onKeyDown={event => {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
           const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('a, button'));
           const index = items.indexOf(document.activeElement as HTMLElement);
@@ -299,8 +340,12 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
             </li>;
           })}
         </ul>}
-        {showResults && filtered.length === 0 && <p className="explorer-empty">일치하는 대상이 없습니다. 이름이나 코드를 다시 확인하세요.</p>}
+        {directoryOpen && filtered.length === 0 && <p className="explorer-empty">일치하는 대상이 없습니다. 이름이나 코드를 다시 확인하세요.</p>}
       </section>
+      {map}
+      <div className="stage explorer-stage">
+        {children}
+      </div>
     </section>
   );
 }

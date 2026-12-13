@@ -212,7 +212,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
       : auroraSimulation(layerSeed, layer.spectrum === 'hydrogen', width);
     const history = layer.kind === 'cloud' ? cloudHistorySteps : auroraHistorySteps;
     return {
-      create, model: create(), row, tick: -history, history, textureFrame: NaN,
+      create, model: undefined as LayerSimulation | undefined, row, tick: -history, history, textureFrame: NaN,
       kind: layer.kind,
     };
   });
@@ -221,9 +221,10 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
   return {
     data, width, height, cloudRows: grid.height,
     layerRows: simulations.map(simulation => simulation.row),
-    advance(hours: number) {
+    advance(hours: number, auroraActive = true) {
       let changed = false;
       for (const simulation of simulations) {
+        if (simulation.kind === 'aurora' && !auroraActive) continue;
         const textureFrame = atmosphereFrame(hours, simulation.kind);
         if (textureFrame === simulation.textureFrame) continue;
         const position = textureFrame / textureFramesPerStep;
@@ -231,9 +232,11 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
         const target = whole + 1;
         // A newly opened system can start at an already-running simulation clock.
         if (target < simulation.tick || target - simulation.tick > simulation.history + 1) {
-          simulation.model = simulation.create();
-          simulation.tick = target - simulation.history;
+          // Include both interpolation endpoints, just as at the initial epoch.
+          simulation.tick = whole - simulation.history;
+          simulation.model = undefined;
         }
+        simulation.model ??= simulation.create();
         while (simulation.tick < target) simulation.model.step(++simulation.tick);
         simulation.model.write(data, simulation.row * width * 4, position - whole);
         simulation.textureFrame = textureFrame;

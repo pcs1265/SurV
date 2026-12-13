@@ -7,7 +7,6 @@ import { maxScatteringShells, brunetonLookup } from './bruneton-atmosphere';
 import { gasDeckGeometry, solarOptics } from './solar-transmission';
 import { auroraShader } from './aurora-shader';
 import { referenceSkyIrradiance } from './radiance-policy';
-import { auroraMorphologies } from './aurora-profile';
 import type { AtmosphereLayer } from './space-scene';
 
 // Classify physical media, not named planets or device tiers. The same
@@ -151,6 +150,7 @@ const optics = /* glsl */ `
   uniform vec3 aerosolScattering;
   uniform vec3 aerosolAsymmetry;
   uniform vec3 emission;
+  uniform vec3 diffuseAurora;
   uniform vec2 emissionLayer;
   ${atmosphereColumnLookup}
   ${brunetonLookup}
@@ -173,6 +173,7 @@ const optics = /* glsl */ `
     uniform mat3 bodyToMagnetic;
     uniform mat3 viewToMagnetic;
     uniform bool hydrogenAuroras[ATMOSPHERE_LAYERS];
+    uniform float nitrogenYield[ATMOSPHERE_LAYERS];
     uniform vec3 upperColors[ATMOSPHERE_LAYERS];
     bool isHydrogenAurora(int layer) {
       #if ATMOSPHERE_HYDROGEN == 2
@@ -358,8 +359,6 @@ const optics = /* glsl */ `
         #endif
         #if ATMOSPHERE_AURORAS == 1
           vec3 magnetic=normalize(frame.magneticClosest+z*frame.magneticSlope);
-          float elevation=solarCount>0?normalSun.x:-1.0;
-          if(solarCount>1)elevation=max(elevation,normalSun.y);
         #endif
         vec3 cloudSource[MAX_SOLAR_LIGHTS];
         for(int source=0;source<MAX_SOLAR_LIGHTS;source++)cloudSource[source]=vec3(0.0);
@@ -370,9 +369,8 @@ const optics = /* glsl */ `
           if(r<=p.x||r>=p.x+p.w)continue;
           if(p.y>=0.0){
             #if ATMOSPHERE_AURORAS == 1
-              float night=1.0-smoothstep(-.25,.3,elevation);
-              float visibility=isHydrogenAurora(layer)?1.0:mix(${auroraMorphologies.terrestrial.nightFloor.toFixed(2)},1.0,night);
-              dynamicLight+=auroraEmission(magnetic,r,frame.magneticSlope*ds,layer)*(ds*visibility);
+              // Daylight changes contrast through scattered radiance and exposure.
+              dynamicLight+=auroraEmission(magnetic,r,frame.magneticSlope*ds,layer)*ds;
             #endif
             continue;
           }
@@ -464,6 +462,14 @@ const optics = /* glsl */ `
       bool hasCloud=cloudDepth>0.0;
       vec3 through=hasCloud?clearThrough*exp(-cloudDepth):clearThrough;
       vec3 localEmission=dynamicLight+emission*glow;
+      #ifdef DIFFUSE_AURORA
+      if(glow>0.0 && any(greaterThan(diffuseAurora,vec3(0.0)))) {
+        // Broad irregular precipitation without a dipolar footprint.
+        vec3 n=frame.bodyClosest+.5*(front+end)*frame.bodySlope;
+        float precipitation=smoothstep(-.48,.66,n.x*n.y*3.0+n.z-.35*n.x);
+        localEmission+=diffuseAurora*(glow*precipitation);
+      }
+      #endif
       vec3 weight=vec3(1.0),clearWeight=vec3(1.0);
       if(hasCloud||any(greaterThan(localEmission,vec3(0.0)))){
         weight=sourceWeight(tau+vec3(cloudDepth),through);

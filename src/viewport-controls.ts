@@ -3,18 +3,16 @@ import type { Vec3 } from './space-scene';
 import { clamp, maxZoom, minZoom, planetAppearance, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm } from './stellar-system';
 import { createSystemSimulation } from './system-simulation';
-import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smootherStep, smoothStep } from './camera-motion';
+import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
 import { arrowPan, mapMaxZoom, mapMinZoom, mapPinch, mapPoint, mapWheelFactor, navigationFov, zoomStep, type MapPoint } from './map-motion';
 import type { StarSystem } from './galaxy';
 import { initialOrbitMapView, moveOrbitMapCamera, orbitMapDirection, orbitMapDistance, orbitSystemRadius } from './orbit-map-camera';
 import { createBlackHoleScene, diskInclinations } from './black-hole';
 import {
-  createCameraTransfer, createDirectApproach, createMapReturn,
-  directApproachBlend, framingFromCamera, orbitUp, projectedSlope, type FlightPose,
+  createCameraTransfer, framingFromCamera, orbitUp, type FlightHistory, type FlightPose,
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, zoom: 1 };
-const centered: MapPoint = { x: 0, y: 0 };
 const millisecondsPerHour = 60 * 60 * 1000;
 const realtimePlaybackInterval = 1000 / 8;
 const acceleratedPlaybackInterval = 1000 / 30;
@@ -60,7 +58,7 @@ interface RequestedView {
   view: ObservationView;
   body: ObservationTarget;
   initialFraming: typeof defaultOrbitView;
-  approach?: { target: Vec3; screen: { x: number; y: number } | undefined };
+  approach?: boolean;
 }
 
 function isOcculted(observer: Vec3, body: BodyLocation, locations: readonly BodyLocation[]) {
@@ -138,16 +136,13 @@ export function mountViewport(
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   let currentView: RequestedView | undefined;
   let lastPlanet: Planet | undefined;
+  let selectedBodyId: string | undefined;
   let nextView: RequestedView | undefined;
-  let flight: {
-    sample: ReturnType<typeof createCameraTransfer>;
+  let history: FlightHistory | undefined;
+  let flight: ReturnType<typeof createCameraTransfer> & {
     origin?: { body: ObservationTarget; center: Vec3 };
     elapsed: number;
-    duration: number;
     mapOpacity: number;
-    screenOffset: MapPoint;
-    direct: boolean;
-    mapPullback?: ReturnType<typeof createMapReturn>['pullback'];
   } | undefined;
   let lastPose: FlightPose | undefined;
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
@@ -171,7 +166,6 @@ export function mountViewport(
   let lastMarkers: SkyMarker[] | undefined;
   let lastBlackHolePose: BlackHolePose | undefined;
   let mapOpacity = 0;
-  let lastScreenOffset = centered;
 
   renderer.setSystem(system, {
     planets: catalog.map(planet => ({
@@ -221,6 +215,7 @@ export function mountViewport(
     renderer.cancelSystemUpdate(draw);
     previousTime = undefined;
     previousFrame = undefined;
+    history = undefined;
   }
 
   function clearPointers() {
@@ -331,29 +326,10 @@ export function mountViewport(
   function flightPose(delta: number, end: FlightPose) {
     if (!nextView || !lastPose || !currentView) return end;
     if (!flight) {
-      const span = Math.hypot(
-        end.position[0] - lastPose.position[0],
-        end.position[1] - lastPose.position[1],
-        end.position[2] - lastPose.position[2],
-      );
-      const destination = nextView;
-      const obstacles = targets.filter(body => body !== lastAnchor?.body
-        && (destination.view.kind === 'map' || body !== destination.body))
-        .map(body => ({ position: body.positionAt(elapsedHours), radius: body.radius }));
-      const direct = mapOpacity === 1 ? destination.approach : undefined;
-      const mapReturn = destination.view.kind === 'map'
-        ? createMapReturn(lastPose, end, lastAnchor?.center, obstacles) : undefined;
-      const sample = mapReturn?.sample ?? (direct ? createDirectApproach(lastPose, end, direct.target, obstacles)
-        : createCameraTransfer(lastPose, end, lastAnchor?.center, obstacles));
-      flight = {
-        sample, direct: Boolean(direct), mapPullback: mapReturn?.pullback,
-        origin: lastAnchor, elapsed: 0, mapOpacity, screenOffset: lastScreenOffset,
-        duration: 580 + 1350 * Math.min(1, Math.log1p(span / 20) / Math.log1p(auInSceneUnits / 10)),
-      };
-    } else {
-      // A stalled frame must not skip the close zoom and jump straight to the globe.
-      flight.elapsed += Math.min(65, delta);
+      const transfer = createCameraTransfer(lastPose, end, lastAnchor?.center, locations, history);
+      flight = { ...transfer, origin: lastAnchor, elapsed: 0, mapOpacity };
     }
+    flight.elapsed += clamp(delta, 0, 65);
     const progress = flight.elapsed / flight.duration;
     if (progress >= 1) {
       finishFlight();
@@ -365,7 +341,7 @@ export function mountViewport(
       const point = body.positionAt(elapsedHours);
       offset = [point[0] - center[0], point[1] - center[1], point[2] - center[2]];
     }
-    return flight.sample(end, progress, offset);
+    return flight.sample(end, progress, offset, locations);
   }
 
   function draw(timestamp: number) {
@@ -389,10 +365,11 @@ export function mountViewport(
       locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);
+    history = lastPose && delta > 0 ? { pose: lastPose, delta } : undefined;
     lastPose = pose;
     const mapVisible = currentView.view.kind === 'map' && !nextView;
     if (nextView) {
-      // A redirected flight still needs to depart radially from any nearby body.
+      // Keep following local orbital motion when redirected near a body.
       const nearby = locations.findIndex(body => Math.hypot(
         body.position[0] - pose.position[0], body.position[1] - pose.position[1], body.position[2] - pose.position[2],
       ) < body.radius * 22);
@@ -401,40 +378,19 @@ export function mountViewport(
       lastAnchor = mapVisible ? undefined : { body: currentView.body, center: pose.target };
     }
     mapOpacity = Number(mapVisible);
-    let screenOffset = centered;
     if (nextView && flight) {
-      const enteringMap = nextView.view.kind === 'map';
-      const progress = flight.elapsed / flight.duration;
-      const blend = flight.mapPullback?.(progress) ?? smootherStep(Math.min(1, progress / .68));
-      mapOpacity = flight.mapOpacity + (Number(enteringMap) - flight.mapOpacity) * blend;
-      const remaining = 1 - (enteringMap ? blend : smootherStep(progress));
-      screenOffset = { x: flight.screenOffset.x * remaining, y: flight.screenOffset.y * remaining };
-      const screen = flight.direct ? nextView.approach?.screen : undefined;
-      if (screen) {
-        const slope = projectedSlope(pose, nextView.body.positionAt(elapsedHours));
-        if (slope) {
-          // Keep the marker in view as the camera travels and turns toward the body.
-          const remaining = 1 - directApproachBlend(progress);
-          screenOffset = {
-            x: screen.x * remaining - slope.x * focalLength / layout.stageWidth,
-            y: screen.y * remaining - slope.y * focalLength / layout.stageHeight,
-          };
-        }
-      }
+      const blend = smoothStep(flight.elapsed / flight.duration);
+      mapOpacity = flight.mapOpacity + (Number(nextView.view.kind === 'map') - flight.mapOpacity) * blend;
     }
-    lastScreenOffset = screenOffset;
-    const screenCenter = [
-      center[0] + screenOffset.x * layout.stageWidth / layout.width,
-      center[1] + screenOffset.y * layout.stageHeight / layout.height,
-    ] as const;
-    renderer.showOrbits((lastPlanet ?? planets[0])?.id, mapOpacity);
-    renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center: screenCenter, ...pose }, elapsedHours);
+    renderer.showOrbits(selectedBodyId ?? (lastPlanet ?? planets[0])?.id, mapOpacity);
+    renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center, ...pose }, elapsedHours);
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
     const selectedId = currentView.view.kind === 'map' ? undefined : currentView.body.id;
     drawMarkers(locations, selectedId, pose.position, currentView.body.positionAt(elapsedHours));
     if (nextView || cameraMoving()) invalidate();
     else {
       previousFrame = undefined;
+      history = undefined;
       if (playing) {
         // At real-time orbital and rotation speeds, the image barely changes between frames.
         const slowPlayback = timeScale === 1;
@@ -710,15 +666,9 @@ export function mountViewport(
       reframe = undefined;
       if (isMap() && !nextView) Object.assign(mapGoal, mapCamera);
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
-      let approach: RequestedView['approach'];
-      const fromMap = currentView?.view.kind === 'map' && !nextView;
-      if (view.kind !== 'map' && lastPose) {
+      const approach = view.kind !== 'map' && Boolean(lastPose);
+      if (approach && lastPose) {
         const target = body.positionAt(elapsedHours);
-        const point = fromMap ? projectToStage(target) : undefined;
-        const visible = point && point.x >= 0 && point.x <= layout.stageWidth && point.y >= 0 && point.y <= layout.stageHeight;
-        approach = { target, screen: visible ? {
-          x: point.x / layout.stageWidth - .5, y: point.y / layout.stageHeight - .5,
-        } : undefined };
         initialFraming = {
           ...initialFraming, ...framingFromCamera(lastPose, target),
           zoom: view.kind === 'central' ? centralCamera.zoom : lastPlanet === view.planet ? planetCamera.zoom : initialFraming.zoom,
@@ -740,6 +690,11 @@ export function mountViewport(
         suspend();
         finishFlight();
       }
+    },
+    setSelectedBody(id: string | undefined) {
+      if (selectedBodyId === id) return;
+      selectedBodyId = id;
+      if (isMap()) invalidate();
     },
     setTravelling(next: boolean) {
       travelling = next;

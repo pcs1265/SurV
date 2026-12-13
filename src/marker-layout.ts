@@ -52,9 +52,8 @@ class RectIndex<T extends Rect> {
   }
 }
 
-// Keep selection and central objects readable. Try the preferred side first,
-// then the opposite side and small vertical offsets; suppress low-priority
-// labels if no valid rectangle fits. Their original marker stays clickable.
+// Place persistent labels before temporary labels. Try both sides and small
+// vertical offsets; hide labels with no available space and keep their markers clickable.
 export function placeMarkerLabels(candidates: readonly LabelCandidate[], width: number, height: number) {
   const placed = new Map<string, Rect>();
   const ordered = [...candidates].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
@@ -69,13 +68,14 @@ export function placeMarkerLabels(candidates: readonly LabelCandidate[], width: 
     const { x, y, width: w, height: h } = candidate;
     if (w <= 0 || h <= 0 || w + 12 > width || h + 12 > height) continue;
     const sides = candidate.preferLeft ? [-1, 1] : [1, -1];
-    const offsets = [0, -h - 5, h + 5, -2 * (h + 5), 2 * (h + 5)];
+    const offsets = [-h / 2 - 16, -h / 2 - 8, h / 2 + 8, 0];
     let found = false;
     for (const dy of offsets) {
       for (const side of sides) {
-        const left = Math.max(6, Math.min(width - w - 6, x + (side < 0 ? -w - 13 : 13)));
+        const left = Math.max(6, Math.min(width - w - 6, x + (side < 0 ? -w - 24 : 24)));
         const top = Math.max(6, Math.min(height - h - 6, y + dy - h / 2));
         const box = { left, top, right: left + w, bottom: top + h };
+        if (side < 0 ? box.right > x - 8 : box.left < x + 8) continue;
         if (labelIndex.some(box, () => true)) continue;
         if (markerIndex.some(box, other => other.id !== candidate.id && other.priority >= candidate.priority)) continue;
         placed.set(candidate.id, box);
@@ -108,8 +108,14 @@ export function layoutMarkerLabels(entries: readonly MarkerLabelElement[], width
     if (!rect) continue;
     const left = `${rect.left - x + anchorOffset}px`, top = `${rect.top - y + anchorOffset}px`;
     if (element.style.left !== left) element.style.left = left;
-    if (element.style.right !== 'auto') element.style.right = 'auto';
     if (element.style.top !== top) element.style.top = top;
-    if (element.style.transform !== 'none') element.style.transform = 'none';
+    const labelOnLeft = rect.right < x;
+    const dx = x - (labelOnLeft ? rect.right : rect.left);
+    const dy = y - rect.bottom + 1;
+    const distance = Math.hypot(dx, dy);
+    const markerGap = Math.min(anchorOffset || 5, distance / 2);
+    element.style.setProperty('--callout-origin', labelOnLeft ? '100%' : '0%');
+    element.style.setProperty('--callout-angle', `${Math.atan2(dy, dx)}rad`);
+    element.style.setProperty('--callout-length', `${distance - markerGap}px`);
   }
 }

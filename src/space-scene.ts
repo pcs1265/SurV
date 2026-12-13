@@ -7,7 +7,7 @@ export const rgbWavelengths = [680, 550, 440] as const;
 // Layer altitude is measured in planet radii and color is linear RGB.
 export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
   { kind: 'cloud'; thickness?: number; coverage: number; opacity: number; circulation?: 'fronts' | 'jets' | 'sheets' }
-  | { kind: 'aurora'; latitude: number; intensity: number; thickness?: number; upperColor?: Vec3; spectrum?: 'hydrogen' }
+  | { kind: 'aurora'; latitude: number; intensity: number; peakIntensity?: number; nitrogen?: number; thickness?: number; upperColor?: Vec3; spectrum?: 'hydrogen' }
 );
 
 // Altitude is the base of each layer. Thickness uses the same radius units.
@@ -17,6 +17,7 @@ export function atmosphereLayerThickness(layer: AtmosphereLayer) {
 
 export interface AtmosphereOptics {
   // Altitudes and density scale heights are fractions of the planet radius.
+  weather?: { field: number; internal: number; diffuseEmission?: Vec3 };
   height: number;
   molecules: { scaleHeight: number; opticalDepth550: number };
   aerosols: {
@@ -75,6 +76,7 @@ export interface SceneLight {
   // Linear RGB and irradiance measured at one scene unit from the source.
   color: Vec3;
   irradiance: number;
+  wind?: { period: number; seed: number; activity: number };
   photosphere?: {
     spin: CelestialRotation;
     limbDarkening: number;

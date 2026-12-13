@@ -47,6 +47,33 @@ test('production application navigation and rendering', {timeout:900000}, async(
       await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(e.disabled)throw Error('disabled control');e.scrollIntoView({block:'nearest'});e.click();})()`);
     }
     async function go(hash){await evaluate('location.hash='+JSON.stringify(hash));}
+    async function checkGalaxyFlight(hash, returning=false){
+      await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+      const moved=await evaluate(`new Promise(resolve=>{
+        const deadline=performance.now()+120000;
+        const direction=${returning ? 1 : -1};
+        let first;
+        location.hash=${JSON.stringify(hash)};
+        function sample(){
+          const layer=document.querySelector('.galaxy-markers');
+          const marker=layer?.querySelector('.galaxy-marker[data-flight-destination]:not([hidden])');
+          if(marker&&!layer.closest('[hidden]')&&getComputedStyle(layer).visibility==='visible'){
+            const opacity=Number(layer.style.getPropertyValue('--galaxy-marker-opacity'));
+            const pose=marker.style.transform;
+            first??={opacity,pose};
+            if(opacity>0&&opacity<1&&(opacity-first.opacity)*direction>0&&pose!==first.pose){
+              resolve(true);
+              return;
+            }
+          }
+          if(performance.now()>=deadline)resolve(false);
+          else requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+      })`,130000);
+      await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+      assert.ok(moved,'the destination marker moves and catalog markers fade in the flight direction');
+    }
     async function openMenu(name){
       const selector='button[aria-controls="explorer-'+name+'"]';
       if(!await evaluate(visible('#explorer-'+name)))await click(selector);
@@ -61,7 +88,7 @@ test('production application navigation and rendering', {timeout:900000}, async(
     async function screenshot(name,canvasOnly=false){
       let clip;
       if(canvasOnly){
-        clip=await evaluate(`(()=>{const c=document.querySelector('#space-canvas'),r=c.getBoundingClientRect();const style=document.createElement('style');style.id='surv-test-capture';style.textContent='.explorer,.topbar,.scale-flight-marker{visibility:hidden!important}';document.head.append(style);return {x:Math.max(0,r.x),y:Math.max(0,r.y),width:Math.min(r.width,innerWidth-r.x),height:Math.min(r.height,innerHeight-r.y),scale:1};})()`);
+        clip=await evaluate(`(()=>{const c=document.querySelector('#space-canvas'),r=c.getBoundingClientRect();const style=document.createElement('style');style.id='surv-test-capture';style.textContent='.explorer,.topbar{visibility:hidden!important}';document.head.append(style);return {x:Math.max(0,r.x),y:Math.max(0,r.y),width:Math.min(r.width,innerWidth-r.x),height:Math.min(r.height,innerHeight-r.y),scale:1};})()`);
       }
       try{
         await sleep(200);
@@ -116,7 +143,23 @@ test('production application navigation and rendering', {timeout:900000}, async(
     stage='galaxy startup';
     await sceneReady('은하 지도');
     report.startupMs=performance.now()-started;
+    assert.equal(await evaluate(`(()=>{
+      const field=document.querySelector('.galaxy-field').getBoundingClientRect();
+      const canvas=document.querySelector('#space-canvas').getBoundingClientRect();
+      const stage=document.querySelector('.explorer-stage').getBoundingClientRect();
+      return field.top===canvas.top&&field.bottom===canvas.bottom&&field.top<stage.top&&field.bottom>stage.bottom;
+    })()`),true,'galaxy markers extend through the HUD to the canvas bounds');
     const initial=await record('galaxy');
+    stage='observation display toggle';
+    await click('.display-toggle');
+    await waitFor(visible('.explorer[data-immersive="true"]'),'immersive mode');
+    assert.equal(await evaluate(visible('.galaxy-marker[aria-pressed="true"] .marker-callout')),false);
+    assert.equal(await evaluate(visible('.explorer-bar')),false);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await waitFor(visible('.explorer-bar'),'restore controls');
+    await waitFor(visible('.galaxy-marker[aria-pressed="true"] .marker-callout'),'restore labels');
+    report.checks.push('immersive mode and Escape');
     stage='galaxy zoom and reset';
     await openMenu('camera');
     await click('#explorer-camera button[aria-label="확대"]');
@@ -176,6 +219,14 @@ test('production application navigation and rendering', {timeout:900000}, async(
     await waitFor(visible('#explorer-settings'),'Escape returns to menu');
     report.checks.push('graphics submenu, manual presets, custom quality and exposure persistence');
 
+    stage='scale flight markers';
+    await call('Emulation.setDeviceMetricsOverride',{width:360,height:320,deviceScaleFactor:1,mobile:false});
+    await checkGalaxyFlight('#system/orion/orbits');
+    await sceneReady('궤도 지도');
+    await checkGalaxyFlight('#galaxy',true);
+    await call('Emulation.setDeviceMetricsOverride',{width:640,height:480,deviceScaleFactor:1,mobile:false});
+    await sceneReady('은하 지도');
+    report.checks.push('marker motion and opacity during departure and return');
     stage='search and catalog';
     await openMenu('directory');
     await evaluate(`(()=>{const e=document.querySelector('#explorer-directory input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'ORI');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);

@@ -205,19 +205,22 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         buffer: halfFloat ? 'RGBA16F' : 'RGBA8',
       };
     },
-    configure(settings: GraphicsSettings, time: number, cameraMoving = false) {
+    configure(settings: GraphicsSettings, time: number, cameraMoving = false, galaxyView = 0) {
       if (effectiveMode !== settings.exposureMode) captureEV = undefined;
       effectiveMode = settings.exposureMode;
       visualAdaptation.value = effectiveMode === 'auto';
       const ev = meter.advance(settings.exposureMode, time, cameraMoving);
-      const displayEV = settings.exposureMode === 'auto' ? ev : settings.exposureMode === 'manual' ? settings.exposureEV : 0;
+      // The exterior atlas uses a longer photographic exposure than the
+      // eye-adapted system view. Blend it during the scale flight.
+      const displayEV = settings.exposureMode === 'auto' ? ev + 2.6 * galaxyView
+        : settings.exposureMode === 'manual' ? settings.exposureEV : 0;
       captureEV = captureExposureEV(displayEV, captureEV, halfFloat && effectiveMode === 'auto');
       captureExposure.value = 2 ** captureEV;
       postExposure.value = 2 ** (displayEV - captureEV);
       radianceScale.value = captureExposure.value / radianceRange.value;
       sceneLuminanceScale.value = 40000 / Math.max(1e-8, captureExposure.value * postExposure.value);
       const t = Math.max(0, Math.min(1, (displayEV - 7) / 10));
-      coneAdapted.value = 1 - t * t * (3 - 2 * t);
+      coneAdapted.value = 1 - (1 - galaxyView) * t * t * (3 - 2 * t);
     },
     prepareCaptureShaders(prepare: () => Promise<unknown>) {
       const previous = renderer.getRenderTarget();
