@@ -1,13 +1,20 @@
 import { eclipseShader } from './eclipse';
 import {
-  BackSide, BoxGeometry, CustomBlending, DataTexture, LinearFilter, LinearMipmapLinearFilter,
+  BackSide, BoxGeometry, CustomBlending, DataArrayTexture, DataTexture, RedFormat, LinearFilter, LinearMipmapLinearFilter,
   Mesh, OneFactor, OneMinusSrcAlphaFactor, ShaderMaterial, Vector3, ZeroFactor, type IUniform,
 } from 'three';
-import { ringProfile, ringResolution } from './ring-profile';
+import { ringProfile, ringResolution, ringTransmissions, transmissionLayers } from './ring-profile';
 import type { ScenePlanet } from './space-scene';
 
 export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics: Record<string, IUniform>) {
-  const profile = new DataTexture(ringProfile(ring.seed, ring.opticalDepth), ringResolution, 1);
+  const strip = ringProfile(ring.seed, ring.opticalDepth);
+  const profile = new DataTexture(strip, ringResolution, 1);
+  const transmission = new DataArrayTexture(ringTransmissions(strip), ringResolution, 1, transmissionLayers);
+  transmission.format = RedFormat;
+  transmission.generateMipmaps = true;
+  transmission.magFilter = LinearFilter;
+  transmission.minFilter = LinearMipmapLinearFilter;
+  transmission.needsUpdate = true;
   profile.generateMipmaps = true;
   profile.magFilter = LinearFilter;
   profile.minFilter = LinearMipmapLinearFilter;
@@ -40,7 +47,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
       uniform mat4 projectionMatrix;
       uniform bool perspective;
       uniform vec3 sunDirection[2], sunlight[2], ringBounds;
-      uniform float solarAngularRadius[2], bodyRadius, pixelSize;
+      uniform float bodyRadius, pixelSize;
       uniform int solarCount;
       ${eclipseShader}
       uniform float radianceScale, planetGain;
@@ -138,11 +145,13 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
             vec3 sun = viewToBody * sunDirection[i];
             float cosine = clamp(-dot(sun,eye), -1., 1.);
             float mu0 = max(.0001, abs(sun.y));
-            float distanceToShadow = max(0., -dot(p,sun));
-            float penumbra = solarAngularRadius[i] * distanceToShadow;
-            vec3 impact = p + sun * distanceToShadow;
+            vec3 toStar = sun - p * eclipseStar[i].x;
+            float invDistance = inversesqrt(dot(toStar,toStar));
+            vec3 ray = toStar * invDistance;
+            float depth = max(0., -dot(p,ray));
+            vec3 impact = p + ray * depth;
             float lit = eclipseVisibility(p, sun, i, pixelSize)
-              * visibleDisk(dot(impact,impact), 1., sqrt(penumbra*penumbra + pixelSize*pixelSize/3.));
+              * filteredDisk(dot(impact,impact), 1., depth * eclipseStar[i].y * invDistance, pixelSize);
             // Optical paths from the sun-facing boundary to both ends of this sample.
             float y = .5 - sign(sun.y) * p.y / height;
             float dy = .5 * sign(sun.y) * eye.y * ds / height;
@@ -171,7 +180,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
   const mesh = new Mesh(geometry, material);
   mesh.renderOrder = 1;
   return {
-    mesh, outer: ring.outer, bounds, profile,
+    mesh, outer: ring.outer, bounds, profile, transmission,
     prepare(screenRadius: number) {
       pixelSize.value = 1 / Math.max(1, screenRadius);
       mesh.visible = screenRadius * ring.outer >= .5;
@@ -179,6 +188,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
     dispose() {
       mesh.removeFromParent();
       profile.dispose();
+      transmission.dispose();
       geometry.dispose();
       material.dispose();
     },

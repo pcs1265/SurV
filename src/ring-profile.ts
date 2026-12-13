@@ -56,3 +56,24 @@ export function ringProfile(seed: number, depth: number) {
   }
   return data;
 }
+
+// Filter transmitted light, not optical depth. Log spacing resolves the
+// rapid change at grazing incidence. Below 1/512 even the smallest nonzero
+// byte of optical depth transmits less than one byte of light.
+export const stepsPerOctave = 4;
+export const transmissionLayers = 9 * stepsPerOctave + 1;
+
+export function ringTransmissions(profile: Uint8Array) {
+  const data = new Uint8Array(ringResolution * transmissionLayers);
+  const lookup = new Uint8Array(256);
+  for (let layer = 0; layer < transmissionLayers; layer++) {
+    const path = 2 ** (layer / stepsPerOctave);
+    for (let i = 0; i < lookup.length; i++) {
+      lookup[i] = Math.round(255 * Math.exp(-3 * i * path / 255));
+    }
+    for (let i = 0; i < ringResolution; i++) {
+      data[layer * ringResolution + i] = lookup[profile[i * 4]];
+    }
+  }
+  return data;
+}

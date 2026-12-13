@@ -169,7 +169,7 @@ function createPlanetMesh(
   const optics = {
     ...eclipses.uniforms,
     ...opticalUniforms(),
-    ringProfileMap: { value: null as Texture | null },
+    ringTransmissionMap: { value: null as Texture | null },
     ringBounds: { value: new Vector3() },
     shadowPixelSize: { value: 0 },
     atmospherePrimaryAtlas: { value: null as Texture | null },
@@ -269,7 +269,7 @@ function createPlanetMesh(
   function releaseGraphics(preserveColumn = false) {
     ring?.dispose();
     ring = undefined;
-    optics.ringProfileMap.value = null;
+    optics.ringTransmissionMap.value = null;
     optics.ringBounds.value.setScalar(0);
     releaseHorizon();
     releaseScattering();
@@ -366,7 +366,7 @@ function createPlanetMesh(
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
       ring?.dispose();
       ring = planet.ring && createPlanetRing(planet.ring, optics);
-      optics.ringProfileMap.value = ring?.profile ?? null;
+      optics.ringTransmissionMap.value = ring?.transmission ?? null;
       if (ring) {
         optics.ringBounds.value.copy(ring.bounds);
         group.add(ring.mesh);
