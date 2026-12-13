@@ -1,3 +1,4 @@
+import type { SimulationClock } from './simulation-clock';
 import { moonBasis, type Moon } from './satellites';
 import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
@@ -14,7 +15,6 @@ import {
 } from './camera-flight';
 
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, zoom: 1 };
-const millisecondsPerHour = 60 * 60 * 1000;
 const realtimePlaybackInterval = 1000 / 8;
 const acceleratedPlaybackInterval = 1000 / 30;
 const markerHandoffRadius = 1.25;
@@ -84,6 +84,7 @@ export function mountViewport(
   canvas: HTMLCanvasElement,
   input: HTMLDivElement,
   system: StarSystem,
+  clock: SimulationClock,
   onZoomLimit: (limit: ZoomLimit) => void,
   onMarkers: (markers: SkyMarker[]) => void,
   onViewChange: (view: ObservationView) => void,
@@ -98,12 +99,13 @@ export function mountViewport(
   const centerBody = blackHole ?? star;
   const compactObject = blackHole && createBlackHoleScene(blackHole);
   const systemCenter: Vec3 = compactObject?.position ?? [0, 0, 0];
+  let elapsedHours = clock.hours();
   const simulation = createSystemSimulation(system);
   const positionOf = (id: string) => (hours: number) => simulation.stateAt(hours).get(id)!.position;
   const stars = star ? binary ? [star, binary.companion] : [star] : [];
   const lights = stars.map(body => {
     const positionAt = positionOf(body.id);
-    return { ...createStellarLight(body, positionAt(0)), positionAt };
+    return { ...createStellarLight(body, positionAt(elapsedHours)), positionAt };
   });
   const systemRadius = compactObject ? compactObject.horizonRadius * 100
     : orbitSystemRadius(system);
@@ -156,14 +158,10 @@ export function mountViewport(
   let lastPose: FlightPose | undefined;
   let lastAnchor: { body: ObservationTarget; center: Vec3 } | undefined;
   let active = true;
-  let playing = false;
-  let timeScale = 1;
   let travelling = false;
   let contextLost = false;
-  let previousTime: number | undefined;
   let playbackTimer: number | undefined;
   let previousFrame: number | undefined;
-  let elapsedHours = 0;
   let locationHours = NaN;
   let locations: BodyLocation[] = [];
   let layoutDirty = true;
@@ -178,7 +176,7 @@ export function mountViewport(
 
   renderer.setSystem(system, {
     planets: orbiters.map(planet => ({
-      id: planet.id, appearance: 'parent' in planet ? planet.appearance : planetAppearance(planet), position: planet.positionAt(0),
+      id: planet.id, appearance: 'parent' in planet ? planet.appearance : planetAppearance(planet), position: planet.positionAt(elapsedHours),
       radius: planet.radius,
       ring: 'parent' in planet ? undefined : planet.ring,
       spin: 'parent' in planet ? {
@@ -230,7 +228,6 @@ export function mountViewport(
   function suspend() {
     window.clearTimeout(playbackTimer);
     renderer.cancelSystemUpdate(draw);
-    previousTime = undefined;
     previousFrame = undefined;
     history = undefined;
   }
@@ -366,12 +363,7 @@ export function mountViewport(
 
   function draw(timestamp: number) {
     if (!currentView) return;
-    if (playing && previousTime !== undefined) {
-      const rate = travelling || nextView ? 1 : timeScale;
-      const elapsed = timestamp - previousTime;
-      elapsedHours += (rate === 1 ? elapsed : Math.min(250, elapsed)) * rate / millisecondsPerHour;
-    }
-    previousTime = playing ? timestamp : undefined;
+    elapsedHours = clock.hours();
     const delta = timestamp - (previousFrame ?? timestamp - 1000 / 60);
     previousFrame = timestamp;
     if (layoutDirty) {
@@ -411,9 +403,9 @@ export function mountViewport(
     else {
       previousFrame = undefined;
       history = undefined;
-      if (playing) {
+      if (clock.playback().playing) {
         // At real-time orbital and rotation speeds, the image barely changes between frames.
-        const slowPlayback = timeScale === 1;
+        const slowPlayback = clock.playback().rate === 1;
         const interval = slowPlayback ? realtimePlaybackInterval : acceleratedPlaybackInterval;
         const delay = Math.max(0, interval - 8 - (performance.now() - timestamp));
         playbackTimer = window.setTimeout(() => requestUpdate(slowPlayback), delay);
@@ -674,6 +666,7 @@ export function mountViewport(
     layoutDirty = true;
     invalidate();
   }
+  const unsubscribe = clock.subscribe(invalidate);
   const observer = new ResizeObserver(updateLayout);
   observer.observe(canvas);
   observer.observe(stage);
@@ -728,13 +721,6 @@ export function mountViewport(
         grabCamera();
       }
     },
-    setClock(next: boolean, rate: number) {
-      if (playing === next && timeScale === rate) return;
-      playing = next;
-      timeScale = rate;
-      previousTime = undefined;
-      invalidate();
-    },
     adjustZoom,
     setDiskInclination(inclination: number) {
       if (!compactObject || currentView?.view.kind !== 'central' || nextView) return;
@@ -747,6 +733,7 @@ export function mountViewport(
     },
     reset,
     dispose() {
+      unsubscribe();
       listeners.abort();
       clearPointers();
       observer.disconnect();

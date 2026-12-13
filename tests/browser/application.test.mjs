@@ -269,6 +269,33 @@ test('production application navigation and rendering', {timeout:900000}, async(
     await go('#galaxy');await sceneReady('은하 지도');await record('galaxy-return');
     assert.equal(await evaluate("!!document.querySelector('.error-page')"),false);
     report.checks.push('all scene transitions');
+
+    stage='universe clock';
+    await openMenu('camera');
+    const timer="document.querySelector('#explorer-camera [role=timer]').textContent";
+    const rate='#explorer-camera .time-rate select';
+    assert.equal(await evaluate(timer),'D+0 00:00:00');
+    await select(rate,'604800');
+    await click('#explorer-camera button[aria-label="시간 재생"]');
+    await waitFor(`!${timer}.startsWith('D+0 ')`,'accelerated day');
+    await click('#explorer-camera button[aria-label="시간 일시정지"]');
+    const paused=await evaluate(timer);
+    await go('#system/s064/orbits');
+    await sceneReady('궤도 지도');
+    await openMenu('camera');
+    assert.equal(await evaluate(timer),paused);
+    await click('#explorer-camera button[aria-label="확대"]');
+    await sleep(500);
+    assert.equal(await evaluate(timer),paused);
+    await evaluate('window.beforeClockReload=true');
+    await call('Page.reload');
+    await waitFor('!window.beforeClockReload','new document');
+    await sceneReady('궤도 지도');
+    await openMenu('camera');
+    assert.equal(await evaluate(timer),paused);
+    assert.equal(await evaluate(selected(rate)),'604800');
+    await screenshot('simulation-time');
+    report.checks.push('time acceleration, paused camera, system transition and reload');
   }catch(error){
     report.failure={stage,message:error.stack??String(error)};
     console.error('FAILED STAGE',stage,error.message);

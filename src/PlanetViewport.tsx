@@ -1,3 +1,4 @@
+import type { SimulationClock } from './simulation-clock';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type RefObject } from 'react';
 import { layoutMarkerLabels } from './marker-layout';
 import type { StarSystem } from './galaxy';
@@ -8,20 +9,16 @@ import type { BlackHolePose, mountViewport, ObservationView, SkyMarker, ZoomLimi
 export interface ViewportActions {
   zoom: (direction: -1 | 1) => void;
   reset: () => void;
-  togglePlaying: () => void;
-  toggleTimeAcceleration: () => void;
   setDiskInclination: (inclination: number) => void;
 }
 
 export interface ViewportStatus extends CameraStatus {
-  timeEnabled: boolean;
-  playing: boolean;
-  timeAccelerated: boolean;
   flying: boolean;
   blackHolePose?: BlackHolePose;
 }
 
-export function PlanetViewport({ ref, system, view, canvas, active, renderer, frameReady, travelling, selectedBodyId, onSelectBody, onError, onCameraStatus }: {
+export function PlanetViewport({ clock, ref, system, view, canvas, active, renderer, frameReady, travelling, selectedBodyId, onSelectBody, onError, onCameraStatus }: {
+  clock: SimulationClock;
   ref: Ref<ViewportActions>;
   onCameraStatus: (status: ViewportStatus) => void;
   system: StarSystem;
@@ -46,8 +43,6 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
   const [flight, setFlight] = useState<ObservationView | null>(null);
   const [blackHolePose, setBlackHolePose] = useState<BlackHolePose>();
   const [markers, setMarkers] = useState<SkyMarker[]>([]);
-  const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [timeAccelerated, setTimeAccelerated] = useState(false);
   const controlsEnabled = mounted && frameReady && (!blackHole || blackHolePose !== undefined);
   const mapVisible = shown.kind === 'map' && controlsEnabled;
   const orbitEnabled = controlsEnabled && !flight && !travelling;
@@ -60,15 +55,10 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
     const target = canvas.current!;
     const listeners = new AbortController();
     const { signal } = listeners;
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    motion.addEventListener('change', event => {
-      if (event.matches) setPlaying(false);
-    }, { signal });
-
     target.addEventListener('webglcontextlost', () => setBlackHolePose(undefined), { signal });
     void import('./viewport-controls').then(({ mountViewport }) => {
       if (signal.aborted || !renderer) return;
-      viewport.current = mountViewport(renderer, target, input.current!, system, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose);
+      viewport.current = mountViewport(renderer, target, input.current!, system, clock, setZoomLimit, setMarkers, setShown, setFlight, setBlackHolePose);
       setMounted(true);
     }).catch(error => {
       if (!signal.aborted) onError(error);
@@ -78,7 +68,7 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, [renderer, canvas, system, onError]);
+  }, [clock, renderer, canvas, system, onError]);
 
   useEffect(() => {
     if (mounted) viewport.current?.requestView(view);
@@ -96,24 +86,18 @@ export function PlanetViewport({ ref, system, view, canvas, active, renderer, fr
     if (mounted) viewport.current?.setTravelling(travelling);
   }, [mounted, travelling]);
 
-  useEffect(() => {
-    if (mounted) viewport.current?.setClock(playing, timeAccelerated ? 86_400 : 1);
-  }, [mounted, playing, timeAccelerated]);
-
   useImperativeHandle(ref, () => ({
     zoom: direction => viewport.current?.adjustZoom(direction),
     reset: () => viewport.current?.reset(),
-    togglePlaying: () => setPlaying(value => !value),
-    toggleTimeAcceleration: () => setTimeAccelerated(value => !value),
     setDiskInclination: inclination => viewport.current?.setDiskInclination(inclination),
   }), []);
 
   useEffect(() => {
     onCameraStatus({
       enabled: orbitEnabled, atMin: zoomLimit === 'minimum', atMax: zoomLimit === 'maximum',
-      timeEnabled: controlsEnabled, playing, timeAccelerated, flying, blackHolePose,
+      flying, blackHolePose,
     });
-  }, [blackHolePose, controlsEnabled, flying, onCameraStatus, orbitEnabled, playing, timeAccelerated, zoomLimit]);
+  }, [blackHolePose, flying, onCameraStatus, orbitEnabled, zoomLimit]);
 
   useLayoutEffect(() => {
     const layer = markerLayer.current;

@@ -208,7 +208,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
         {scale && <div className="galaxy-scale" aria-label={scale.label}>
           <span style={{ width: scale.width }} />{scale.label}
         </div>}
-        {timeControl}
+        {active && !open('camera') && timeControl}
         <CameraControls label="빠른 시점 조작" disabled={busy || !camera.enabled} atMin={camera.atMin} atMax={camera.atMax}
           onZoom={onZoom} onReset={onReset} />
       </div>
@@ -253,7 +253,7 @@ export function ExplorerHud({ active, pending, busy, title, subtitle, scope, tar
           {scale && <div className="galaxy-scale" aria-label={scale.label}>
             <span style={{ width: scale.width }} />{scale.label}
           </div>}
-          {timeControl}
+          {open('camera') && timeControl}
           <CameraControls label="시점 조작" disabled={busy || !camera.enabled} atMin={camera.atMin} atMax={camera.atMax}
             onZoom={onZoom} onReset={onReset} />
         </div>
