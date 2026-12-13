@@ -1,3 +1,4 @@
+import { eclipseShader } from './eclipse';
 import {
   BackSide, BoxGeometry, CustomBlending, DataTexture, LinearFilter, LinearMipmapLinearFilter,
   Mesh, OneFactor, OneMinusSrcAlphaFactor, ShaderMaterial, Vector3, ZeroFactor, type IUniform,
@@ -41,6 +42,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
       uniform vec3 sunDirection[2], sunlight[2], ringBounds;
       uniform float solarAngularRadius[2], bodyRadius, pixelSize;
       uniform int solarCount;
+      ${eclipseShader}
       uniform float radianceScale, planetGain;
       uniform sampler2D ringProfileMap;
 
@@ -139,7 +141,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
             float distanceToShadow = max(0., -dot(p,sun));
             float penumbra = max(.5 * pixelSize, solarAngularRadius[i] * distanceToShadow);
             float impact = length(p + sun * distanceToShadow);
-            float lit = smoothstep(1.-penumbra, 1.+penumbra, impact);
+            float lit = eclipseVisibility(p, sun, i) * smoothstep(1.-penumbra, 1.+penumbra, impact);
             // Optical paths from the sun-facing boundary to both ends of this sample.
             float y = .5 - sign(sun.y) * p.y / height;
             float dy = .5 * sign(sun.y) * eye.y * ds / height;
