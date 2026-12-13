@@ -72,3 +72,31 @@ test('S093-C1 has an irregular solid waist and distinct dust and cliff regions',
   assert.ok(waist > .8 * Math.min(section(-.5), section(.3)));
   assert.ok(Math.min(...surface) < .4 && Math.max(...surface) > 1.3);
 });
+
+test('rock detail does not produce frequent needle peaks on comet and asteroid profiles', () => {
+  for (const [kind, seed, radiusKm] of [
+    ['comet', 24032299, 15], ['comet', 33621993, 13],
+    ['asteroid', 79640831, 144], ['asteroid', 27790976, 134],
+  ]) {
+    const terrain = minorTerrain({ kind, seed, radiusKm });
+    // Sample about one mesh edge apart. Compare both sides so a broad
+    // cliff face alone does not count as a spike.
+    const count = 320;
+    let peaks = 0;
+    for (let i = 0; i < 48; i++) {
+      const a = i * Math.PI / 48;
+      const profile = Array.from({ length: count }, (_, j) => {
+        const b = j * 2 * Math.PI / count;
+        const p = terrain(Math.cos(b), Math.sin(b) * Math.cos(a), Math.sin(b) * Math.sin(a));
+        return Math.hypot(p.x, p.y, p.z);
+      });
+      for (let j = 0; j < count; j++) {
+        const higher = Math.max(profile[(j + count - 1) % count], profile[(j + 1) % count]);
+        const rise = profile[j] - higher;
+        assert.ok(rise < .02, `peak height ${rise} for seed ${seed}`);
+        if (rise > .01) peaks++;
+      }
+    }
+    assert.ok(peaks < 12, `${peaks} narrow peaks for seed ${seed}`);
+  }
+});
