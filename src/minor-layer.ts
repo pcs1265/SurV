@@ -1,7 +1,8 @@
 import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeometry, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, Points, Scene, ShaderMaterial, SrcAlphaFactor, Vector3,
-  ZeroFactor, type Camera, type WebGLRenderer } from 'three';
+  OneFactor, OneMinusSrcAlphaFactor, Points, Quaternion, Scene, ShaderMaterial, SrcAlphaFactor, Vector3,
+  ZeroFactor, Sphere, type Camera, type Frustum, type WebGLRenderer } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shadow';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import type { SceneLight } from './space-scene';
@@ -73,11 +74,14 @@ function nucleusGeometry(body: MinorBody) {
 function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
   const comet = body.kind === 'comet';
   const geometry = nucleusGeometry(body);
+  const shadows = [createMinorShadow(geometry), createMinorShadow(geometry)];
+  const [a, b] = shadows;
   const material = new ShaderMaterial({
     uniforms: {
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
-      directions: { value: [new Vector3(), new Vector3()] },
+      depthA: a.map, depthB: b.map, countA: a.count, countB: b.count,
+      lightViews: { value: [...a.views, ...b.views] },
       flux: { value: [new Vector3(), new Vector3()] },
     },
     vertexShader: /* glsl */ `
@@ -93,10 +97,10 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
       }`,
     fragmentShader: /* glsl */ `
       uniform float radianceScale, planetGain;
-      uniform vec3 albedo, directions[2], flux[2];
+      uniform vec3 albedo, flux[2];
       varying float rockShade, strength;
       varying vec3 n, local;
-      uniform mat3 normalMatrix;
+      ${minorShadowShader}
       float hashRock(vec3 p) {
         p = fract(p * .1031);
         p += dot(p, p.yzx + 33.33);
@@ -132,19 +136,17 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
         }
         float dust = 1. + strength * .19 * detail.w;
         vec3 slope = detail.xyz - N * dot(N, detail.xyz);
-        vec3 base = normalize(normalMatrix * N);
-        vec3 micro = normalize(normalMatrix * (N - .26 * strength * slope));
+        vec3 face = normalize(cross(dFdx(local), dFdy(local)));
+        vec3 micro = normalize(N - .26 * strength * slope);
         vec3 light = vec3(${referenceSkyIrradiance.toExponential(8)});
-        for (int i=0; i<2; i++) {
-          float incidence = dot(base, directions[i]);
-          light += flux[i] * max(0., dot(micro, directions[i])) * smoothstep(-.06, .22, incidence);
-        }
+        light += flux[0] * directLight(depthA, 0, countA, face, micro);
+        light += flux[1] * directLight(depthB, ${diskSamples}, countB, face, micro);
         gl_FragColor = vec4(min(vec3(65000.), light * albedo * rockShade * dust * planetGain * radianceScale), 0.);
       }`,
   });
   const mesh = new Mesh(geometry, material);
   mesh.scale.setScalar(body.radiusKm / earthRadiusKm);
-  return mesh;
+  return Object.assign(mesh, { shadows });
 }
 
 export function createMinorLayer(scene: Scene, radianceScale: { value: number }, planetGain: { value: number }) {
@@ -181,12 +183,15 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   guide.add(points);
   const tailCount = 80;
   const delta = new Vector3();
+  const inverse = new Quaternion();
+  const bounds = new Sphere();
   let lastHours = NaN;
   function release() {
     geometry.dispose();
     material.dispose();
     for (const rock of rocks) {
       if (!rock) continue;
+      for (const shadow of rock.shadows) shadow.dispose();
       rock.geometry.dispose();
       rock.material.dispose();
     }
@@ -214,7 +219,8 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       }
       geometry.setAttribute('style', style);
     },
-    update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number) {
+    update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number,
+      renderer: WebGLRenderer, frustum?: Frustum) {
       if (!model) return;
       for (const [index, body] of model.targets.entries()) {
         const position = body.positionAt(hours);
@@ -222,8 +228,13 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         const projection = camera.projectionMatrix.elements;
         const diameter = body.radiusKm / earthRadiusKm * height * projection[5] / (projection[15] === 0 ? depth : 1);
         let rock = rocks[index];
-        if (diameter < .5) {
-          if (rock) rock.visible = false;
+        bounds.center.set(...position);
+        bounds.radius = body.radiusKm / earthRadiusKm;
+        if (diameter < .5 || (frustum && !frustum.intersectsSphere(bounds))) {
+          if (rock?.visible) {
+            rock.visible = false;
+            for (const shadow of rock.shadows) shadow.reset();
+          }
           continue;
         }
         if (!rock) {
@@ -233,11 +244,20 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         rock.visible = true;
         rock.position.set(...position);
         rock.rotation.set(.37, TAU * (hours % body.periodHours) / body.periodHours, .24);
-        const { directions, flux } = rock.material.uniforms;
-        for (const [i, light] of lights.entries()) {
-          const direction = directions.value[i].set(...light.position).sub(rock.position);
-          flux.value[i].set(...light.color).multiplyScalar(light.irradiance / direction.lengthSq());
-          direction.transformDirection(camera.matrixWorldInverse);
+        inverse.copy(rock.quaternion).invert();
+        const { flux } = rock.material.uniforms;
+        for (const [i, shadow] of rock.shadows.entries()) {
+          const light = lights[i];
+          if (!light || light.irradiance <= 0) {
+            flux.value[i].setScalar(0);
+            shadow.reset();
+            continue;
+          }
+          const direction = delta.set(...light.position).sub(rock.position);
+          const distance = direction.length();
+          flux.value[i].set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
+          direction.normalize().applyQuaternion(inverse);
+          shadow.update(renderer, direction, Math.min(1, light.radius / distance), diameter);
         }
       }
     },

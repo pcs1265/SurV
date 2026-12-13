@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Minor body shadow test</title></head>
+<body><pre id="result">PENDING</pre>
+<script type="module">
+import { BoxGeometry, Mesh, OrthographicCamera, PlaneGeometry, ShaderMaterial, Vector3,
+  WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createMinorShadow, minorShadowShader } from '/src/minor-shadow.ts';
+
+// A blocker with known edges above a horizontal receiver. Read a strip
+// across both edges, independent of tone mapping and surface albedo.
+const result = document.getElementById('result');
+const renderer = new WebGLRenderer();
+const blocker = new BoxGeometry(.4, .4, .1).translate(0, 0, .45);
+const shadow = createMinorShadow(blocker);
+const target = new WebGLRenderTarget(101, 1);
+const camera = new OrthographicCamera(-.5, .5, .5, -.5, 0, 2);
+camera.position.z = 1;
+const plane = new PlaneGeometry();
+const material = new ShaderMaterial({
+  uniforms: {
+    lightViews: { value: [...shadow.views, ...shadow.views] },
+    depthA: shadow.map, countA: shadow.count,
+  },
+  vertexShader: `
+    varying vec3 local;
+    void main() {
+      local = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+    }`,
+  fragmentShader: `
+    varying vec3 local;
+    ${minorShadowShader}
+    void main() {
+      vec3 n = vec3(0., 0., 1.);
+      float light = directLight(depthA, 0, countA, n, n);
+      gl_FragColor = vec4(light, light, light, 1.);
+    }`,
+});
+const receiver = new Mesh(plane, material);
+function profile(sine) {
+  shadow.update(renderer, new Vector3(0, 0, 1), sine, 400);
+  renderer.render(receiver, camera);
+  const pixels = new Uint8Array(101 * 4);
+  renderer.readRenderTargetPixels(target, 0, 0, 101, 1, pixels);
+  const values = pixels.filter((_, i) => i % 4 === 0);
+  if (values[50] || values[0] < 245 || values[100] < 245) throw Error('Unexpected shadow or clear region');
+  return values.filter(v => v > 5 && v < 240).length;
+}
+try {
+  renderer.setRenderTarget(target);
+  const widths = [0, .06, .16].map(profile);
+  if (!(widths[0] < widths[1] && widths[1] < widths[2])) throw Error('Penumbra widths ' + widths);
+  result.textContent = 'PASS ' + widths.join(', ');
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+} finally {
+  renderer.setRenderTarget(null);
+  shadow.dispose();
+  blocker.dispose();
+  plane.dispose();
+  material.dispose();
+  target.dispose();
+  renderer.dispose();
+}
+</script></body></html>

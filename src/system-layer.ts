@@ -1093,10 +1093,10 @@ export function createSystemLayer(
       if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
         for (const body of deckBodies) body.setDeckBatched(true);
       }
+      minors.update(camera, elapsedHours, frameLights, deckViewport.y, renderer, viewFrustum);
       begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
-      minors.update(camera, elapsedHours, frameLights, deckViewport.y);
       renderer.render(scene, camera);
       upgradeVisibleTexture(camera);
     },
