@@ -4,7 +4,7 @@ import { orionSystem, systems } from '../../src/galaxy.ts';
 import { companionsOf, createSystemSimulation } from '../../src/system-simulation.ts';
 import { earthRadiusKm } from '../../src/stellar-system.ts';
 import { moonBasis, satellites } from '../../src/satellites.ts';
-import { ringProfile, ringResolution } from '../../src/ring-profile.ts';
+import { ringProfile, ringResolution, ringTransmissions, stepsPerOctave, transmissionLayers } from '../../src/ring-profile.ts';
 import { readRoute } from '../../src/navigation.ts';
 
 test('satellites clear their parent, rings and neighbouring orbits throughout the catalogue', () => {
@@ -71,11 +71,11 @@ test('ring disposal detaches the mesh and releases its GPU resources', async () 
   assert.equal(ring.mesh.material.uniforms.pixelSize.value, .005);
   assert.equal(ring.mesh.material.uniforms.ringProfileMap.value, ring.profile);
   let releases = 0;
-  for (const resource of [ring.mesh.geometry, ring.mesh.material, ring.profile]) {
+  for (const resource of [ring.mesh.geometry, ring.mesh.material, ring.profile, ring.transmission]) {
     resource.addEventListener('dispose', () => releases++);
   }
   ring.dispose();
-  assert.equal(releases, 3);
+  assert.equal(releases, 4);
   assert.equal(group.children.length, 0);
 });
 
@@ -98,4 +98,21 @@ test('ring profiles have repeatable, distinct bands with open gaps and transpare
   assert.throws(() => ringProfile(NaN, 1), RangeError);
   assert.throws(() => ringProfile(77, -1), RangeError);
   assert.throws(() => ringProfile(77, Infinity), RangeError);
+});
+
+test('ring shadow filtering preserves transparent gaps and tracks oblique optical paths', () => {
+  const strip = ringProfile(77, 1.1);
+  const data = ringTransmissions(strip);
+  assert.equal(data.length, ringResolution * transmissionLayers);
+  for (const mu of [1, .71, .2, .051, .013, .001]) {
+    const layer = Math.min(transmissionLayers - 1, -Math.log2(mu) * stepsPerOctave);
+    const lo = Math.floor(layer), hi = Math.ceil(layer);
+    for (let i = 0; i < ringResolution; i++) {
+      const a = data[lo * ringResolution + i], b = data[hi * ringResolution + i];
+      const actual = (a + (b - a) * (layer - lo)) / 255;
+      const depth = strip[4 * i] * 3 / 255;
+      assert.ok(Math.abs(actual - Math.exp(-depth / mu)) < .004);
+      if (!depth) assert.equal(actual, 1);
+    }
+  }
 });

@@ -1,5 +1,5 @@
 import { eclipseShader } from './eclipse';
-import { ringResolution } from './ring-profile';
+import { ringResolution, stepsPerOctave, transmissionLayers } from './ring-profile';
 import { terrainRelief } from './terrain';
 import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
@@ -160,15 +160,18 @@ const optics = /* glsl */ `
   uniform sampler2D terrain;
   uniform highp sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
-  uniform sampler2D ringProfileMap;
+  uniform highp sampler2DArray ringTransmissionMap;
   uniform vec3 ringBounds;
   uniform float shadowPixelSize;
   // Project a ray toward the star onto the equator. Filter the same density
   // strip as the visible rings over the projected width of the stellar disk.
   float ringTransmission(vec3 p, int source) {
     if (ringBounds.y <= 0.) return 1.;
-    vec3 sun = bodySunDirection[source];
-    float angle = solarAngularRadius[source];
+    vec3 toStar = bodySunDirection[source] - p * eclipseStar[source].x;
+    float invDistance = inversesqrt(dot(toStar,toStar));
+    vec3 sun = toStar * invDistance;
+    float sine = eclipseStar[source].y * invDistance;
+    float angle = sine * inversesqrt(max(1.e-8, 1. - sine*sine));
     // Even the limb of this source cannot cross the ring plane in range.
     float margin = shadowPixelSize + ringBounds.z;
     if (abs(p.y) > (ringBounds.y + length(p.xz)) * (abs(sun.y) + angle) + margin) return 1.;
@@ -181,9 +184,13 @@ const optics = /* glsl */ `
     vec3 gradient = vec3(hit.x, -dot(hit,sun.xz) / signedMu, hit.y);
     vec3 axis = gradient / max(length(gradient), 1.e-6);
     float transmission = 0.;
-    for (int j = -2; j <= 2; j++) {
-      float weight = j == 0 ? .28 : abs(j) == 1 ? .23 : .13;
-      vec3 ray = sun + axis * (float(j) * .4 * angle);
+    // Gauss-Chebyshev quadrature of the second kind integrates stellar
+    // chords with weight sqrt(1-x*x) across a uniformly bright disk.
+    const float nodes[7] = float[7](-.92387953,-.70710678,-.38268343,0.,.38268343,.70710678,.92387953);
+    for (int j = 0; j < 7; j++) {
+      float x = nodes[j];
+      float weight = .25 * (1. - x*x);
+      vec3 ray = normalize(sun + axis * (x * angle));
       if (p.y * ray.y >= 0.) { transmission += weight; continue; }
       float mu = max(.00001, abs(ray.y));
       float distanceToPlane = abs(p.y) / mu;
@@ -192,16 +199,20 @@ const optics = /* glsl */ `
       float u = (radius - ringBounds.x) / width;
       if (radius < 1.e-6) { transmission += weight; continue; }
       float slope = abs(dot(point,ray.xz)) / (radius * mu);
-      float footprint = ((shadowPixelSize + angle * distanceToPlane * .4) * sqrt(1. + slope*slope)
-        + ringBounds.z * slope) / width;
+      float chordStep = angle * distanceToPlane * .39269908 * sqrt(1. - x*x);
+      float footprint = sqrt((shadowPixelSize*shadowPixelSize + chordStep*chordStep) * (1. + slope*slope)
+        + ringBounds.z*ringBounds.z * slope*slope) / width;
       // Integrate coverage separately from optical depth. A clamped mip
       // sample at a grazing angle would turn the strip edges into hard steps.
       float span = max(footprint, 1.e-6);
       float coverage = (min(1., u + .5*span) - max(0., u - .5*span)) / span;
       if (coverage <= 0.) { transmission += weight; continue; }
       float lod = log2(max(1., min(1., footprint) * float(${ringResolution}) * .65));
-      float tau = 3. * textureLod(ringProfileMap, vec2(u,.5), lod).r;
-      transmission += weight * mix(1., exp(-tau / mu), clamp(coverage, 0., 1.));
+      float layer = clamp(-log2(mu) * float(${stepsPerOctave}), 0., float(${transmissionLayers - 1}));
+      float center = .5 * (max(0., u - .5*span) + min(1., u + .5*span));
+      float low = textureLod(ringTransmissionMap, vec3(center,.5,floor(layer)), lod).r;
+      float high = textureLod(ringTransmissionMap, vec3(center,.5,ceil(layer)), lod).r;
+      transmission += weight * mix(1., mix(low, high, fract(layer)), clamp(coverage, 0., 1.));
     }
     return transmission;
   }
@@ -622,8 +633,10 @@ const atmosphereAtlasSampling = /* glsl */ `
     // boundary used to terminate integration lies several scale heights below.
     vec3 p = viewToBody * (ray.closestPoint + sqrt(max(0., 1. - ray.radialSquared)) * ray.towardCamera);
     for (int i = 0; i < solarCount; i++) {
-      float direct = eclipseVisibility(p, bodySunDirection[i], i, shadowPixelSize) * ringTransmission(p, i);
-      result.light += mix(.10, 1., direct) * max(vec3(0.), stellar[i]);
+      float visible = eclipseVisibility(p, bodySunDirection[i], i, shadowPixelSize);
+      // Approximate diffuse fill beneath the narrow ring bands. A full
+      // eclipse still removes the entire contribution of this star.
+      result.light += visible * mix(.10, 1., ringTransmission(p, i)) * max(vec3(0.), stellar[i]);
     }
     return result;
   }

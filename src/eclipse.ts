@@ -73,6 +73,13 @@ export const eclipseShader = /* glsl */ `
     return clamp(1. - area / (3.14159265*s*s), 0., 1.);
   }
 
+  // Projected stellar radius grows with the separation from the blocker.
+  // Match the variance of a pixel box with a circular filter, keeping the
+  // physical blocker size unchanged even for subpixel moons.
+  float filteredDisk(float d2, float r, float projectedStar, float pixelSize) {
+    return visibleDisk(d2, r, sqrt(projectedStar*projectedStar + pixelSize*pixelSize/3.));
+  }
+
   float eclipseVisibility(vec3 p, vec3 sun, int source, float pixelSize) {
     int count = int(eclipseCount[source]);
     if (count == 0) return 1.;
@@ -87,10 +94,7 @@ export const eclipseShader = /* glsl */ `
       float depth = dot(delta,ray);
       if (depth <= 0.) continue;
       vec3 impact = cross(delta,ray);
-      // Match the variance of a pixel box with a circular filter. Keeping
-      // the blocker radius fixed preserves partial coverage of small moons.
-      float s = depth * star.y * invLength;
-      visible *= visibleDisk(dot(impact,impact), disk.w, sqrt(s*s + pixelSize*pixelSize/3.));
+      visible *= filteredDisk(dot(impact,impact), disk.w, depth * star.y * invLength, pixelSize);
       if (visible <= 0.) break;
     }
     return visible;
