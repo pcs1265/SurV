@@ -1,3 +1,4 @@
+import { atmosphereGrid } from './atmosphere-grid';
 import { createEclipseFrame } from './eclipse';
 import { createPlanetRing } from './planet-ring';
 import {
@@ -482,7 +483,7 @@ function createPlanetMesh(
     },
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
-      elapsedHours: number, quality: number, screenRadius: number, displayRadius: number, cloudDetail: boolean,
+      elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean, allowHorizonBake: () => boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
       version: number, bodies: Iterable<{ group: Group }>,
@@ -568,14 +569,7 @@ function createPlanetMesh(
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
       if (optics.scatteringShellCount.value > 0) {
-        // Clouds and auroras share one display-space ray density. The
-        // selected quality and apparent size determine both grids.
-        const fidelity = (optics.sampleQuality.value - .55) / .45;
-        const radialDensity = .76 + 1.44 * fidelity;
-        const maximum = 8 * Math.round((288 + 480 * fidelity) / 8);
-        const angular = Math.max(8, Math.min(maximum, 8 * Math.ceil(displayRadius * radialDensity / 8)));
-        const disk = Math.max(4, angular / 4);
-        const limb = Math.max(4, Math.min(Math.round(24 + 12 * fidelity), angular / 8));
+        const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value);
         atlas ??= new WebGLRenderTarget(1, 1, {
           count: 4, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
@@ -1083,7 +1077,7 @@ export function createSystemLayer(
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
-              screenRadius, displayRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport,
+              screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport,
               eclipseVersion, bodies.values());
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
