@@ -1,0 +1,107 @@
+import { seededRandom, type StarSystem } from './galaxy';
+import { binaryStabilityLimits } from './binary-stability';
+import { auInSceneUnits, orbitalPeriodHours, orbitBasis, planetPosition, type Orbit } from './stellar-system';
+import type { Vec3 } from './space-scene';
+
+export interface MinorBody {
+  id: string;
+  name: string;
+  code: string;
+  kind: 'asteroid' | 'comet';
+  type: string;
+  seed: number;
+  radiusKm: number;
+  periodHours: number;
+  orbit: Orbit;
+}
+
+function generate(system: StarSystem) {
+  if (!system.star || !system.planets.length) return;
+  const random = seededRandom((system.generation?.seed ?? 2711) ^ 0xabe1);
+  const binary = system.binary;
+  const primary = !!binary && system.planets.every(p => p.orbitCenter === 'primary');
+  const mass = system.star.massSolar + (primary ? 0 : binary?.companion.massSolar ?? 0);
+  const planets = system.planets.filter(p => !!p.orbitCenter === primary);
+  const plane = binary?.orbit;
+  const limits = binary && binaryStabilityLimits(binary.orbit, system.star.massSolar, binary.companion.massSolar);
+  // Prefer the broadest clear annulus between adjacent radial excursions.
+  let inner = 0, outer = 0;
+  let previous = limits && !primary ? limits.circumbinaryInnerAu : 0;
+  for (const { orbit } of planets) {
+    const near = orbit.semiMajorAxisAu * (1 - orbit.eccentricity);
+    if (previous && near - previous > outer - inner && near > previous * 1.12) {
+      inner = previous;
+      outer = near;
+    }
+    previous = Math.max(previous, orbit.semiMajorAxisAu * (1 + orbit.eccentricity));
+  }
+  if (!outer) {
+    inner = previous;
+    outer = Math.min(previous * 1.28, primary ? limits!.primaryOuterAu : Infinity);
+  }
+  const axis = (inner + outer) / 2;
+  const width = Math.min(.14 * axis, (outer - inner) * .32);
+  const inclination = plane?.inclinationDegrees ?? 0;
+  const node = plane?.ascendingNodeDegrees ?? 0;
+  const bodies: MinorBody[] = [];
+  for (let i = 0; i < 3; i++) {
+    const comet = i === 2;
+    const code = system.code + ['-A1', '-A2', '-C1'][i];
+    const type = comet ? '혜성' : '소행성';
+    const far = previous * .94;
+    const near = Math.max(far * .14, limits && !primary ? limits.circumbinaryInnerAu * 1.08 : 0);
+    bodies.push({
+      id: ['asteroid-1', 'asteroid-2', 'comet-1'][i], kind: comet ? 'comet' : 'asteroid',
+      name: system.id === 'orion' ? ['라온', '누리', '미리내'][i] : code, code, type,
+      seed: Math.floor(random() * 1e8), radiusKm: Math.round(comet ? 4 + random() * 14 : 50 + random() * 170),
+      periodHours: 5 + random() * 30,
+      orbit: {
+        semiMajorAxisAu: comet ? (near + far) / 2 : axis + (i ? .55 : -.55) * width,
+        eccentricity: comet ? (far - near) / (far + near) : .22 * width / axis,
+        inclinationDegrees: inclination + (comet ? 38 : i ? 3 : -3),
+        ascendingNodeDegrees: node, periapsisDegrees: random() * 360,
+        epochMeanAnomalyDegrees: comet ? 12 : i * 165 + random() * 60,
+      },
+    });
+  }
+  // Orion opens with the plume clear of the belt on the sky.
+  if (system.id === 'orion') Object.assign(bodies[2].orbit, {
+    ascendingNodeDegrees: 165, periapsisDegrees: 350, epochMeanAnomalyDegrees: 20,
+  });
+  return { bodies, mass, primary, axis, width, inclination, node };
+}
+
+const cache = new WeakMap<StarSystem, ReturnType<typeof generate>>();
+export function minorSystem(system: StarSystem) {
+  if (!cache.has(system)) cache.set(system, generate(system));
+  return cache.get(system);
+}
+
+export function minorScene(system: StarSystem, primaryAt: (hours: number) => Vec3) {
+  const model = minorSystem(system);
+  if (!model) return;
+  const { bodies, mass, primary, axis, width, inclination, node } = model;
+  const origin: Vec3 = [0, 0, 0];
+  const centerAt = primary ? primaryAt : () => origin;
+  const targets = bodies.map(body => ({
+    ...body,
+    positionAt(hours: number): Vec3 {
+      const p = planetPosition(body.orbit, hours, mass), c = centerAt(hours);
+      return [c[0] + p[0], c[1] + p[1], c[2] + p[2]];
+    },
+    basisAt: (hours: number) => orbitBasis(body.orbit, hours, mass),
+  }));
+  // Each circular orbit needs only a phase advance and two precomputed axes.
+  const random = seededRandom(bodies[0].seed);
+  const belt = Array.from({ length: 1600 }, () => {
+    const orbit = {
+      semiMajorAxisAu: axis + (random() * 2 - 1) * width, eccentricity: 0,
+      inclinationDegrees: inclination + (random() - random()) * 5,
+      ascendingNodeDegrees: node + (random() - random()) * 4,
+      periapsisDegrees: 0, epochMeanAnomalyDegrees: random() * 360,
+    };
+    return { basis: orbitBasis(orbit, 0, mass), period: orbitalPeriodHours(orbit, mass) };
+  });
+  return { targets, centerAt, belt, axis: axis * auInSceneUnits };
+}
+export type MinorScene = NonNullable<ReturnType<typeof minorScene>>;

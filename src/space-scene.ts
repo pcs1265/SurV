@@ -86,11 +86,12 @@ export interface SceneLight {
 }
 
 export interface SpaceScene {
+  minors?: import('./minor-bodies').MinorScene;
   planets: readonly ScenePlanet[];
   lights?: readonly SceneLight[];
   blackHole?: SceneBlackHole;
   // Relative orbit = C*(cos(d)-1)+S*sin(d) at the body's current anomaly.
-  orbits?: readonly { bodyId: string; positionAt: (hours: number) => Vec3; basisAt: (hours: number) => readonly [Vec3, Vec3] }[];
+  orbits?: readonly { bodyId: string; selectedOnly?: boolean; positionAt: (hours: number) => Vec3; basisAt: (hours: number) => readonly [Vec3, Vec3] }[];
 }
 
 export interface SceneBlackHole {

@@ -88,7 +88,7 @@ export function createOrbitBatch() {
   const normal=batch(mapColors.orbit,0), highlighted=batch(mapColors.selectedOrbit,1);
   let orbits: readonly Orbit[]=[];
   let selected: string|undefined, opacity=0, hours=NaN;
-  let states: {id:string;center:Vec3;basis:readonly [Vec3,Vec3]}[]=[];
+  let states: {id:string;selectedOnly?:boolean;center:Vec3;basis:readonly [Vec3,Vec3]}[]=[];
   let dirty=true;
   const lastCamera=new Float64Array(19).fill(NaN);
   return {
@@ -107,7 +107,7 @@ export function createOrbitBatch() {
     draw(renderer:WebGLRenderer,camera:Camera,elapsedHours:number){
       if(!this.visible)return;
       if(hours!==elapsedHours){
-        states=orbits.map(o=>({id:o.bodyId,center:o.positionAt(elapsedHours),basis:o.basisAt(elapsedHours)}));
+        states=orbits.map(o=>({id:o.bodyId,selectedOnly:o.selectedOnly,center:o.positionAt(elapsedHours),basis:o.basisAt(elapsedHours)}));
         hours=elapsedHours;dirty=true;
       }
       // View-relative translation is computed in double precision. No
@@ -120,7 +120,7 @@ export function createOrbitBatch() {
         let n=0,h=0;
         for(const state of states){
           if(state.id===selected)highlighted.put(h++,state.center,state.basis,camera);
-          else normal.put(n++,state.center,state.basis,camera);
+          else if(!state.selectedOnly)normal.put(n++,state.center,state.basis,camera);
         }
         normal.finish(n);highlighted.finish(h);
         lastCamera[0]=p.x;lastCamera[1]=p.y;lastCamera[2]=p.z;

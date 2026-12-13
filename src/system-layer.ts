@@ -29,6 +29,7 @@ import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
 import { createBrunetonBaker, maxScatteringShells, scatteringShellRadii } from './bruneton-atmosphere';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
+import { createMinorLayer } from './minor-layer';
 import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
@@ -625,6 +626,8 @@ export function createSystemLayer(
       renderer.setRenderTarget(previous, face, level);
     }
   }
+  const minors = createMinorLayer(scene, radianceScale, policy.planetGain);
+  let mapOpacity = 0;
   const orbitBatch = createOrbitBatch();
   const gasDeckBatch = createGasDeckBatch();
   scene.add(gasDeckBatch.mesh);
@@ -823,6 +826,7 @@ export function createSystemLayer(
       warmScene.clear();
       for (const { globe } of textures.values()) disposeGlobe(globe);
       orbitBatch.releaseGraphics();
+      minors.release();
       gasDeckBatch.releaseGraphics();
       geometry.dispose();
       atlasGeometry.dispose();
@@ -864,6 +868,7 @@ export function createSystemLayer(
       lightHours = NaN;
       blackHoleModel = world.blackHole;
       // Retain the precompiled black-hole renderer between destinations.
+      minors.set(world.minors);
       orbitBatch.setOrbits(world.orbits ?? []);
       bodyTextures.clear();
       const inUse = new Set<string>();
@@ -929,6 +934,7 @@ export function createSystemLayer(
       return true;
     },
     showOrbits(selectedId: string | undefined, opacity: number) {
+      mapOpacity = opacity;
       orbitBatch.show(selectedId, opacity);
     },
     project(position: Vec3) {
@@ -1090,6 +1096,7 @@ export function createSystemLayer(
       begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
+      minors.update(camera, elapsedHours, frameLights, deckViewport.y);
       renderer.render(scene, camera);
       upgradeVisibleTexture(camera);
     },
@@ -1097,6 +1104,7 @@ export function createSystemLayer(
       if (!orbitBatch.visible) return;
       // These paths are navigation guides; deliberately overlay the image.
       renderer.setRenderTarget(null);
+      minors.draw(renderer, prepareCamera(view), annotationHours, mapOpacity);
       orbitBatch.draw(renderer, prepareCamera(view), annotationHours);
     },
     dispose() {
@@ -1113,6 +1121,7 @@ export function createSystemLayer(
       mediumGeometry.dispose();
       largeGeometry.dispose();
       orbitBatch.dispose();
+      minors.clear();
       gasDeckBatch.dispose();
       for (const star of stars) star.dispose();
       stellarSurfaceMap.releaseGraphics();

@@ -12,7 +12,7 @@ interface OrbitMapProjection {
 }
 
 export function initialOrbitMapView(system: StarSystem, pivot: Vec3) {
-  return { longitude: Math.atan2(-system.position[0], system.position[2]), latitude: .18, roll: 0, zoom: 1, pivot };
+  return { longitude: Math.atan2(-system.position[0], system.position[2]), latitude: .58, roll: 0, zoom: 1, pivot };
 }
 
 export function orbitSystemRadius(system: StarSystem) {
