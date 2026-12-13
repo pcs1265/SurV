@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { Vector3 } from 'three';
 import { createCameraTransfer, framingFromCamera, orbitUp } from '../../src/camera-flight.ts';
 import { sampleScaleFlight } from '../../src/scale-flight.ts';
+import { minorScene } from '../../src/minor-bodies.ts';
+import { initialOrbitMapView, orbitMapDirection } from '../../src/orbit-map-camera.ts';
 import { systems } from '../../src/galaxy.ts';
 import { createSystemSimulation } from '../../src/system-simulation.ts';
 import { createStellarLight, earthRadiusKm } from '../../src/stellar-system.ts';
@@ -81,6 +83,14 @@ test('galaxy flight preserves the horizon across opposite views and moves the ma
   }
 });
 
+test('orbit map opens at the original low viewing angle', () => {
+  for (const system of systems) {
+    const { longitude, latitude } = initialOrbitMapView(system, zero);
+    const { forward } = orbitMapDirection(longitude, latitude);
+    assert.ok(Math.abs(forward[1] + Math.sin(.18)) < 1e-12);
+  }
+});
+
 test('all catalog body pairs and map returns at the reference epoch', t => {
   let routes = 0;
   for (const system of systems) {
@@ -90,6 +100,10 @@ test('all catalog body pairs and map returns at the reference epoch', t => {
       const hole = createBlackHoleScene(system.blackHole);
       bodies.push({ position: hole.position, radius: hole.horizonRadius * hole.diskOuterRadius });
     } else {
+      const minors = minorScene(system, () => state.get(system.star.id).position);
+      for (const body of minors.targets) {
+        bodies.push({ position: body.positionAt(0), radius: body.radiusKm / earthRadiusKm });
+      }
       for (const star of [system.star, system.binary?.companion].filter(Boolean)) {
         bodies.push({ position: state.get(star.id).position, radius: createStellarLight(star).radius });
       }

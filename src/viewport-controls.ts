@@ -699,7 +699,7 @@ export function mountViewport(
       if (isMap() && !nextView) Object.assign(mapGoal, mapCamera);
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;
       const approach = view.kind !== 'map' && Boolean(lastPose);
-      if (approach && lastPose && !(view.kind === 'planet' && 'kind' in view.planet)) {
+      if (approach && lastPose) {
         const target = body.positionAt(elapsedHours);
         initialFraming = {
           ...initialFraming, ...framingFromCamera(lastPose, target),
