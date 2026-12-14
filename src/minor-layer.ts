@@ -233,7 +233,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       lastHours = NaN;
       if (!next) return;
 
-      const count = next.belt.length + tailCount;
+      const count = next.belt.length + (next.targets.some(body => body.kind === 'comet') ? tailCount : 0);
       geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
       const style = new BufferAttribute(new Float32Array(count * 2), 2);
       for (let i = 0; i < next.belt.length; i++) {
@@ -286,7 +286,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       }
     },
     draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number) {
-      if (!model || !opacity) return;
+      if (!model || !opacity || (!model.belt.length && !model.targets.some(body => body.kind === 'comet'))) return;
       if (hours !== lastHours) {
         lastHours = hours;
         const { belt, targets, axis } = model;
@@ -300,17 +300,22 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           positions.setXYZ(i, a[0]*c+b[0]*s, a[1]*c+b[1]*s, a[2]*c+b[2]*s);
         }
         // A schematic anti-stellar plume, most active near periapsis.
-        const comet = targets.find(body => body.kind === 'comet')!;
-        delta.set(...comet.positionAt(hours)).sub(points.position);
-        const distance = delta.length();
-        const activity = Math.min(1, (axis / distance) ** 2);
-        for (let i = 0; i < tailCount; i++) {
-          const t = i / tailCount;
-          const f = 1 + .68 * activity * axis * t / distance;
-          positions.setXYZ(belt.length+i, delta.x*f, delta.y*f, delta.z*f);
-          style.setXY(belt.length+i, 6 + t * 16, activity * .54 * (1-t) ** 2);
+        const comet = targets.find(body => body.kind === 'comet');
+        if (comet) {
+          delta.set(...comet.positionAt(hours)).sub(points.position);
+          const distance = delta.length();
+          const activity = Math.min(1, (axis / distance) ** 2);
+          for (let i = 0; i < tailCount; i++) {
+            const t = i / tailCount;
+            const f = 1 + .68 * activity * axis * t / distance;
+            positions.setXYZ(belt.length+i, delta.x*f, delta.y*f, delta.z*f);
+            style.setXY(belt.length+i, 6 + t * 16, activity * .54 * (1-t) ** 2);
+          }
+          style.clearUpdateRanges();
+          style.addUpdateRange(belt.length * 2, tailCount * 2);
+          style.needsUpdate = true;
         }
-        positions.needsUpdate = style.needsUpdate = true;
+        positions.needsUpdate = true;
       }
       material.uniforms.opacity.value = opacity;
       material.uniforms.ratio.value = renderer.getPixelRatio();

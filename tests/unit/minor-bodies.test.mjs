@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { systems, orionSystem } from '../../src/galaxy.ts';
 import { minorScene, minorSystem } from '../../src/minor-bodies.ts';
+import { exclusionZone } from '../../src/orbital-stability.ts';
+import { binaryStabilityLimits } from '../../src/binary-stability.ts';
 import { orbitalPeriodHours, auInSceneUnits } from '../../src/stellar-system.ts';
 import { readRoute, systemHref } from '../../src/navigation.ts';
 
@@ -13,8 +15,20 @@ test('minor bodies have stable, bounded orbits and leave the planet catalog alon
       continue;
     }
     assert.deepEqual(minorSystem({ ...system }), model);
-    assert.ok(model.width > 0 && model.width < model.axis);
-    assert.deepEqual(model.bodies.map(b => b.kind), ['asteroid', 'asteroid', 'comet']);
+    assert.ok(model.width >= 0 && model.width < model.axis);
+    assert.equal(model.bodies.filter(b => b.kind === 'asteroid').length, model.width > 0 ? 2 : 0);
+    assert.ok(model.bodies.filter(b => b.kind === 'comet').length <= 1);
+    if (model.width > 0) {
+      for (const planet of system.planets.filter(p => !!p.orbitCenter === model.primary)) {
+        const zone = exclusionZone(planet, model.mass);
+        assert.ok(model.axis + model.width < zone.inner || model.axis - model.width > zone.outer, system.code);
+      }
+      if (system.binary) {
+        const limits = binaryStabilityLimits(system.binary.orbit, system.star.massSolar, system.binary.companion.massSolar);
+        assert.ok(model.primary ? model.axis + model.width < .8 * limits.primaryOuterAu
+          : model.axis - model.width > 1.25 * limits.circumbinaryInnerAu);
+      }
+    }
     for (const body of model.bodies) {
       assert.ok(!system.planets.some(p => p.id === body.id));
       const { eccentricity: e, semiMajorAxisAu: a } = body.orbit;
@@ -34,6 +48,7 @@ test('moving primary translates the belt and the closed orbits together', () => 
     const scene = minorScene(s, origin);
     const model = minorSystem(s);
     assert.deepEqual(scene.centerAt(12), s === system ? origin(12) : [0, 0, 0]);
+    assert.equal(scene.belt.length, model.width > 0 ? 1600 : 0);
     for (const { basis: [a, b], period } of scene.belt) {
       assert.ok(period > 0);
       const radius = Math.hypot(...a);
