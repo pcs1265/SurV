@@ -123,3 +123,39 @@ test('occlusion tree rejects empty or incomplete faces', () => {
     assert.throws(() => createOcclusionTree(geometry), /triangle mesh/);
   }
 });
+
+test('a narrow disk shares depth without losing rays or accumulating stale rotation', () => {
+  const geometry = new IcosahedronGeometry();
+  const shadow = createMinorShadow(geometry);
+  let draws = 0;
+  const renderer = {
+    capabilities: { maxTextureSize: 4096 },
+    getRenderTarget: () => null,
+    getActiveCubeFace: () => 0,
+    getActiveMipmapLevel: () => 0,
+    setRenderTarget() {},
+    clearDepth() {},
+    render(scene, camera) {
+      camera.updateMatrixWorld();
+      draws++;
+    },
+  };
+  const axis = new Vector3(0, 0, 1);
+  const sine = .002;
+  shadow.update(renderer, axis, sine, 800);
+  assert.equal(shadow.count.value, diskSamples);
+  assert.equal(draws, 1);
+  const rays = diskDirections(axis, sine, diskSamples);
+  for (const [i, ray] of rays.entries()) {
+    assert.ok(ray.clone().applyMatrix3(shadow.views[i]).z > 1 - 1e-12);
+  }
+  assert.ok(Math.abs(shadow.disk.value.z - rays.reduce((a, r) => a + r.z, 0) / diskSamples) < 1e-12);
+  shadow.update(renderer, new Vector3(.00008, 0, 1).normalize(), sine, 800);
+  assert.equal(draws, 1);
+  shadow.update(renderer, new Vector3(.00016, 0, 1).normalize(), sine, 800);
+  assert.equal(draws, 2);
+  shadow.update(renderer, axis, .02, 800);
+  assert.equal(draws, 2 + diskSamples);
+  shadow.dispose();
+  geometry.dispose();
+});

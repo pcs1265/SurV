@@ -59,28 +59,58 @@ export const minorOcclusionShader = /* glsl */ `
     return texelFetch(occlusionTree, ivec2(i % width, i / width), 0);
   }
 
-  bool blockedByTriangle(int i, vec3 origin, vec3 ray) {
-    vec3 a = treeEntry(i).xyz;
-    vec3 b = treeEntry(i + 1).xyz - a;
-    vec3 c = treeEntry(i + 2).xyz - a;
-    vec3 h = cross(ray, c);
-    float det = dot(b, h);
-    if (abs(det) < 1e-12) return false;
-    vec3 d = origin - a;
-    vec3 q = cross(d, b);
-    vec3 hit = vec3(dot(d, h), dot(ray, q), dot(c, q)) / det;
-    // Ignore contact with the receiving triangle itself, in body radii.
-    return hit.x >= 0. && hit.y >= 0. && hit.x + hit.y <= 1. && hit.z > .00001;
+  // Resolve all ambiguous disk rays together. The triangle and ray
+  // origin are common, so only the edge-plane tests vary across rays.
+  int rejectBlocked(int i, vec3 origin, int offset, int count, int mask, vec3 axis, float chord) {
+    vec3 a = treeEntry(i).xyz - origin;
+    vec3 b = treeEntry(i + 1).xyz - origin;
+    vec3 c = treeEntry(i + 2).xyz - origin;
+    vec3 ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
+    float height = dot(a, cross(b-a, c-a));
+    mat3 edges = transpose(mat3(ab, bc, ca)) * sign(height);
+    // Reject the whole stellar disk when it lies beyond any triangle edge.
+    vec3 center = edges * axis;
+    vec3 radius = chord * vec3(length(ab), length(bc), length(ca));
+    if (any(lessThan(center, -radius))) return mask;
+    vec3 lower = center - radius;
+    // The hit distance is the triple product divided by the sum of the
+    // three projected edge weights. Exclude the receiving face itself.
+    const float minHit = .00001;
+    float distanceBound = abs(height) / minHit;
+    if (distanceBound <= lower.x + lower.y + lower.z) return mask;
+    if (all(greaterThanEqual(lower, vec3(0.))) &&
+        distanceBound > dot(center + radius, vec3(1.))) return 0;
+    for (int j = 0; j < count; j++) {
+      int bit = 1 << j;
+      if ((mask & bit) == 0) continue;
+      vec3 w = edges * transpose(lightViews[offset+j])[2];
+      if (min(w.x, min(w.y, w.z)) >= 0. && distanceBound > w.x + w.y + w.z)
+        mask ^= bit;
+    }
+    return mask;
   }
 
-  float rayVisibility(vec3 origin, vec3 ray) {
+  int visibleRays(vec3 origin, int offset, int count, float spread, int mask) {
+    vec3 ray = transpose(lightViews[offset])[2];
+    // A single ambiguous direction needs no cone expansion.
+    if ((mask & (mask - 1)) == 0) {
+      for (int i = 0; i < count; i++) {
+        if ((mask & (1 << i)) != 0) ray = transpose(lightViews[offset+i])[2];
+      }
+      spread = 0.;
+    }
+    // Bound changes in projected edge weights by the chord to the limb.
+    float chord = spread * sqrt(2. / (1. + sqrt(max(0., 1. - spread * spread))));
     vec3 inv = 1. / mix(vec3(1e-12), ray, greaterThan(abs(ray), vec3(1e-12)));
     int end = int(treeEntry(0).w);
     int node = 0;
     while (node < end) {
       vec4 lo = treeEntry(node), hi = treeEntry(node + 1);
-      vec3 a = (lo.xyz - origin - 1e-6) * inv;
-      vec3 b = (hi.xyz - origin + 1e-6) * inv;
+      // A box at distance d can be reached by any of the remaining
+      // rays only if it is within d * sin(angular radius) of the axis.
+      float margin = spread * length(max(abs(lo.xyz - origin), abs(hi.xyz - origin))) + 1e-6;
+      vec3 a = (lo.xyz - origin - margin) * inv;
+      vec3 b = (hi.xyz - origin + margin) * inv;
       vec3 nearT = min(a, b), farT = max(a, b);
       float enter = max(0., max(nearT.x, max(nearT.y, nearT.z)));
       float leave = min(farT.x, min(farT.y, farT.z));
@@ -90,11 +120,12 @@ export const minorOcclusionShader = /* glsl */ `
           continue;
         }
         for (int i = 0; i < int(hi.w); i++) {
-          if (blockedByTriangle(node + 2 + i * 3, origin, ray)) return 0.;
+          mask = rejectBlocked(node + 2 + i * 3, origin, offset, count, mask, ray, chord);
+          if (mask == 0) return 0;
         }
       }
       node = int(lo.w);
     }
-    return 1.;
+    return mask;
   }
 `;

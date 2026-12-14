@@ -33,6 +33,8 @@ export function createMinorShadow(geometry: BufferGeometry) {
   const camera = new OrthographicCamera(-extent, extent, extent, -extent, extent, 3 * extent);
   const views = Array.from({ length: diskSamples }, () => new Matrix3());
   const map = { value: null as DepthTexture | null };
+  // Angular sine, tiles per axis and mean axial component of the disk rays.
+  const disk = { value: new Vector3() };
   const count = { value: 0 };
   let atlas: WebGLRenderTarget | undefined;
   let lastSine = NaN;
@@ -54,9 +56,11 @@ export function createMinorShadow(geometry: BufferGeometry) {
     const resolution = diameter > 600 ? 1024 : diameter > 180 ? 512 : 256;
     const limit = renderer.capabilities.maxTextureSize;
     // Collapse an unresolved stellar disk only below half a pixel or depth texel.
-    const side = sine * Math.min(resolution, diameter) < .5 ? 1 : 3;
-    // A single view lacks the spatial averaging of the disk rays.
-    const size = Math.min(side === 1 ? 2 * resolution : resolution, Math.floor(limit / side));
+    const samples = sine * Math.min(resolution, diameter) < .5 ? 1 : diskSamples;
+    // Narrow disks share a central depth view for the broad phase.
+    // All disk directions still participate in the edge intersection test.
+    const side = samples === 1 || sine * resolution < 2.5 ? 1 : 3;
+    const size = Math.min(samples === 1 ? 2 * resolution : resolution, Math.floor(limit / side));
     const width = side * size;
     if (atlas?.width !== width) {
       atlas?.dispose();
@@ -64,8 +68,12 @@ export function createMinorShadow(geometry: BufferGeometry) {
         format: RedFormat, depthTexture: new DepthTexture(width, width),
       });
       map.value = atlas.depthTexture;
-    } else if (count.value > 0 && lastDirection.equals(direction) && lastSine === sine) {
-      return;
+    } else if (count.value === samples && disk.value.y === side) {
+      // Bound motion from the last bake (not the last frame), in both
+      // screen and shadow pixels. The disk basis changes near the poles.
+      const sameBasis = (Math.abs(lastDirection.y) < .95) === (Math.abs(direction.y) < .95);
+      const shift = lastDirection.distanceTo(direction) + Math.abs(sine - lastSine);
+      if (sameBasis && shift * Math.max(size, diameter) < .125) return;
     }
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
@@ -75,15 +83,21 @@ export function createMinorShadow(geometry: BufferGeometry) {
       renderer.autoClear = false;
       renderer.setRenderTarget(atlas);
       renderer.clearDepth();
-      const rays = diskDirections(direction, sine, side * side);
+      const rays = diskDirections(direction, sine, samples);
+      const axial = rays.reduce((sum, ray) => sum + direction.dot(ray), 0) / samples;
+      disk.value.set(samples === 1 ? 0 : sine, side, axial);
       for (const [i, ray] of rays.entries()) {
         camera.position.copy(ray).multiplyScalar(2 * extent);
         camera.up.set(0, 1, 0);
         if (Math.abs(ray.y) > .95) camera.up.set(1, 0, 0);
         camera.lookAt(0, 0, 0);
-        atlas.viewport.set(i % side * size, Math.floor(i / side) * size, size, size);
-        renderer.setRenderTarget(atlas);
-        renderer.render(scene, camera);
+        if (i < side * side) {
+          atlas.viewport.set(i % side * size, Math.floor(i / side) * size, size, size);
+          renderer.setRenderTarget(atlas);
+          renderer.render(scene, camera);
+        } else {
+          camera.updateMatrixWorld();
+        }
         views[i].setFromMatrix4(camera.matrixWorldInverse);
       }
       count.value = rays.length;
@@ -94,17 +108,17 @@ export function createMinorShadow(geometry: BufferGeometry) {
       renderer.setRenderTarget(previous, face, level);
     }
   }
-  return { update, reset, dispose, views, map, count };
+  return { update, reset, dispose, views, map, count, disk };
 }
 
 export const minorShadowShader = /* glsl */ `
-  ${minorOcclusionShader}
   uniform mat3 lightViews[${2 * diskSamples}];
+  ${minorOcclusionShader}
+  uniform vec3 diskA, diskB;
   uniform int countA, countB;
   uniform highp sampler2D depthA, depthB;
 
-  float visibility(sampler2D atlas, vec3 point, vec3 face, int index, int count) {
-    int side = count == 1 ? 1 : 3;
+  float visibility(sampler2D atlas, vec3 point, vec3 face, int index, int side) {
     int size = textureSize(atlas, 0).x / side;
     vec3 uvz = .5 + point * vec3(1., 1., -1.) / ${2 * extent};
     vec2 p = uvz.xy * float(size) - .5;
@@ -127,16 +141,38 @@ export const minorShadowShader = /* glsl */ `
   }
 
   float directLight(sampler2D atlas, int offset, int count, vec3 face, vec3 micro) {
+    if (count == 0) return 0.;
+    vec3 disk = offset == 0 ? diskA : diskB;
+    float spread = disk.x;
+    mat3 center = lightViews[offset];
+    vec3 plane = center * face;
+    float cosine = (center * micro).z;
+    if (min(plane.z, cosine) <= -spread) return 0.;
+    int side = int(disk.y);
+    float centerVisibility = -1.;
+    if (side == 1 && plane.z > spread) {
+      centerVisibility = visibility(atlas, center * local, plane, 0, side);
+      if (centerVisibility == 0.) return 0.;
+      if (centerVisibility == 1. && min(plane.z, cosine) >= spread)
+        return cosine * disk.z;
+    }
+    int mask = 0;
     float sum = 0.;
     for (int i = 0; i < count; i++) {
       mat3 view = lightViews[offset + i];
-      vec3 plane = view * face;
       float incidence = (view * micro).z;
-      if (plane.z <= 0. || incidence <= 0.) continue;
-      float visible = visibility(atlas, view * local, plane, i, count);
-      if (visible < 0.) visible = rayVisibility(local, transpose(view)[2]);
-      sum += incidence * visible;
+      if ((view * face).z <= 0. || incidence <= 0.) continue;
+      float visible = centerVisibility;
+      if (side != 1) visible = visibility(atlas, view * local, view * face, i, side);
+      if (visible < 0.) mask |= 1 << i;
+      else sum += incidence * visible;
     }
-    return sum / float(max(count, 1));
+    if (mask != 0) {
+      int clear = visibleRays(local, offset, count, spread, mask);
+      for (int i = 0; i < count; i++) {
+        if ((clear & (1 << i)) != 0) sum += (lightViews[offset+i] * micro).z;
+      }
+    }
+    return sum / float(count);
   }
 `;
