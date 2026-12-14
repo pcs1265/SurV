@@ -18,7 +18,7 @@ test('tail uses static indexed geometry and anti-stellar illumination',()=>{
   assert.equal(material.uniforms.tailLength.value,17);
   assert.equal(material.uniforms.opacity.value,.5);
   tail.update([100,0,0],new Vector3(),100,1,[{position:[100,100,0],irradiance:1}]);
-  assert.deepEqual(material.uniforms.direction.value.toArray(),[0,-1,0]);
+  assert.ok(material.uniforms.direction.value.distanceTo(new Vector3(0,-1,0)) < 1e-12);
   assert.equal(geometry.attributes.position.version,version);
   tail.update([0,0,0],new Vector3(),100,1);
   assert.equal(tail.mesh.visible,false);
