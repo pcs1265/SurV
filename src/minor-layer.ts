@@ -9,6 +9,7 @@ import type { MinorBody, MinorScene } from './minor-bodies';
 import { writeBeltPosition, type BeltParticle } from './asteroid-population';
 import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand, pointGuideBlend, fieldGuideBlend, guideFadeStep, approachGuideFade, guidePointOpacity } from './asteroid-lod';
 import { createAsteroidDensityField } from './asteroid-density-field';
+import { createCometTail } from './comet-tail';
 import type { SceneLight } from './space-scene';
 import { auInSceneUnits, earthRadiusKm } from './stellar-system';
 import { TAU } from './spherical-noise';
@@ -209,7 +210,9 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       field: undefined as ReturnType<typeof createAsteroidDensityField> | undefined };
   });
   batches[1].points.visible = false;
-  const tailCount = 80;
+  // One comet per current catalog; never reserve point slots for its tail.
+  const tail=createCometTail();
+  guide.add(tail.mesh);
   const delta = new Vector3();
   const inverse = new Quaternion();
   const bounds = new Sphere();
@@ -234,6 +237,8 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       }
     }
     material.dispose();
+    tail.dispose();
+    tail.mesh.visible=false;
     for (const rock of rocks) {
       if (!rock) continue;
       releaseRock(rock);
@@ -262,8 +267,11 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       const points = batches[0].points;
       const visible = points.visible;
       points.visible = true;
+      const tailVisible=tail.mesh.visible;
+      tail.mesh.visible=true;
       const result = renderer.compileAsync(guide, camera);
       points.visible = visible;
+      tail.mesh.visible=tailVisible;
       return result;
     },
     set(next?: MinorScene) {
@@ -328,7 +336,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         }
       }
     },
-    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false, nowMs = performance.now()) {
+    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false, nowMs = performance.now(), lights: readonly SceneLight[] = []) {
       if (!model || !opacity || !model.groups.length) { lastGuideMs=NaN; return false; }
       const fadeStep=guideFadeStep(lastGuideMs,nowMs);
       lastGuideMs=nowMs;
@@ -363,11 +371,13 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       let active=0;
       for(const batch of batches) for(const list of batch.samples) active+=list.length;
       let growth=guideSampleGrowthLimit, pending=false;
+      tail.mesh.visible=false;
       slot = 0;
       for (let index = 0; index < model.groups.length; index++) {
         const group = model.groups[index], batch = batches[index];
         const { geometry, points, samples, fades } = batch;
-        let changed = false, styleChanged = false, fieldVisible=false, count = group.comet ? tailCount : 0;
+        let changed = false, styleChanged = false, fieldVisible=false, count = 0;
+        if(group.comet) tail.update(group.comet.positionAt(hours),points.position,group.tailAxis,opacity,lights);
         const firstSlot=slot;
         for (let j = 0; j < samples.length; j++) {
           const current=slot++;
@@ -431,17 +441,6 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           const style = geometry.getAttribute('style') as BufferAttribute;
           const array = positions.array as Float32Array;
           let offset = 0;
-          const { comet, tailAxis: axis } = group;
-          if (comet) {
-            delta.set(...comet.positionAt(hours)).sub(points.position);
-            const distance = Math.max(1e-9, delta.length());
-            const activity = Math.min(1,(axis/distance)**2);
-            for (let k=0;k<tailCount;k++) {
-              const t = k/tailCount, f = 1+.68*activity*axis*t/distance;
-              positions.setXYZ(offset,delta.x*f,delta.y*f,delta.z*f);
-              style.setXY(offset++,6+t*16,activity*.54*(1-t)**2);
-            }
-          }
           for (let j=0;j<samples.length;j++) {
             const list=samples[j], blend=pointBlend[firstSlot+j];
             for (let k=0;k<list.length;k++) {
@@ -458,9 +457,9 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
             positions.addUpdateRange(0,count*3);
             positions.needsUpdate = true;
           }
-          if (changed || count !== batch.count || styleChanged || comet) {
+          if (changed || count !== batch.count || styleChanged) {
             style.clearUpdateRanges();
-            style.addUpdateRange(0,(changed || count !== batch.count || styleChanged ? count : tailCount)*2);
+            style.addUpdateRange(0,count*2);
             style.needsUpdate = true;
           }
           geometry.setDrawRange(0,count);
