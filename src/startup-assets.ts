@@ -2,7 +2,7 @@ import type { PlanetAppearance } from './space-scene';
 import type { createGlobeTexture } from './terrain';
 import type { InitialDetail, StartupRequest, StartupResponse } from './startup-assets-worker';
 
-export type StartupProgress = { label: string; completed?: number; total?: number; ready?: boolean };
+export type StartupProgress = { label: string; shaderTask?: string; completed?: number; total?: number; ready?: boolean };
 export const surfaceAssetKey = (appearance: PlanetAppearance) =>
   JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0]);
 

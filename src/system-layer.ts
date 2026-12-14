@@ -29,7 +29,9 @@ import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
 import { createBrunetonBaker, maxScatteringShells, scatteringShellRadii } from './bruneton-atmosphere';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
-import { createMinorLayer } from './minor-layer';
+import { createMinorLayer, minorSurfaceShaders } from './minor-layer';
+import { shadowProjection } from './minor-shadow';
+import type { ShaderJob } from './startup-scheduler';
 import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
@@ -944,8 +946,7 @@ export function createSystemLayer(
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
     },
     prepareCamera,
-    async prepareCatalogueShaders(appearances: readonly PlanetAppearance[],
-      run: (work: () => Promise<unknown>) => Promise<unknown>) {
+    catalogueShaderJobs(appearances: readonly PlanetAppearance[]): ShaderJob[] {
       // Keep one real material for every program variant alive for this
       // renderer's lifetime. Disposing the final material would evict its
       // program from Three.js's reference-counted program cache.
@@ -959,6 +960,7 @@ export function createSystemLayer(
             ...(atmosphere ? { transparent: true, depthWrite: false, blending: CustomBlending,
               blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: ZeroFactor,
               blendDstAlpha: OneMinusSrcAlphaFactor } : {}) });
+          material.name = bake ? '대기 산란' : atmosphere ? '대기' : fragmentShader === gasDeckShader ? '가스 행성' : '행성 표면';
           warmMaterials.push(material);
           const mesh = new Mesh(geometry, material);
           mesh.frustumCulled = false;
@@ -988,21 +990,30 @@ export function createSystemLayer(
         }
         add(gasDeckShader, {});
         add(gasDeckShader, {}, false, true);
+        for (const [name, shaders] of [['소천체 그림자', shadowProjection], ['소천체 표면', minorSurfaceShaders]] as const) {
+          const material = new ShaderMaterial(shaders);
+          material.name = name;
+          warmMaterials.push(material);
+          warmScene.add(new Mesh(geometry, material));
+        }
       }
-      // Compile a single variant per step, using the original scene as the
-      // compilation target so its lighting and environment stay unchanged.
-      for (const mesh of warmScene.children) {
-        await run(() => renderer.compileAsync(mesh, perspectiveCamera, warmScene));
-      }
-      await run(() => renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene));
-      await run(() => {
-        getBlackHoleSky();
-        return blackHole!.prepareShaders(perspectiveCamera);
-      });
-      await run(() => blackHoleSky!.prepareShaders(skyCamera));
-      await run(() => solarBaker.prepareShaders());
-      await run(() => scatteringBaker.prepareShaders());
-      await run(() => horizonBaker.prepareShaders());
+      const jobs: ShaderJob[] = warmScene.children.map((mesh, i) => ({
+        name: warmMaterials[i].name,
+        compile: () => renderer.compileAsync(mesh, perspectiveCamera, warmScene),
+      }));
+      return [
+        ...jobs,
+        { name: '소천체 궤도', compile: () => minors.prepareGuide(renderer, perspectiveCamera) },
+        { name: '항성', compile: () => renderer.compileAsync(stars[0].mesh, perspectiveCamera, scene) },
+        { name: '블랙홀', compile: () => {
+          getBlackHoleSky();
+          return blackHole!.prepareShaders(perspectiveCamera);
+        } },
+        { name: '블랙홀 배경', compile: () => blackHoleSky!.prepareShaders(skyCamera) },
+        { name: '항성광 투과', compile: () => solarBaker.prepareShaders() },
+        { name: '다중 산란', compile: () => scatteringBaker.prepareShaders() },
+        { name: '지형 지평선', compile: () => horizonBaker.prepareShaders() },
+      ];
     },
     async prepareSharedResources(blackHolePosition: Vec3 | undefined,
       run: (work: () => void) => Promise<void>) {

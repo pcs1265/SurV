@@ -22,7 +22,16 @@ export function surfaceTable(geometry: BufferGeometry) {
     data[12*i+7] = b.y;
     data[12*i+11] = b.z;
   }
-  const texture = new DataTexture(data, tableWidth*3, rows, RGBAFormat, FloatType);
+  // A single immutable plane basis per caster, shared across all lights.
+  // Subtract in the local frame to retain precision near shared edges.
+  const planes = data.slice();
+  for (let i = 0; i < count*12; i += 12) {
+    for (let j = 0; j < 3; j++) {
+      planes[i+4+j] -= data[i+j];
+      planes[i+8+j] -= data[i+j];
+    }
+  }
+  const texture = new DataTexture(planes, tableWidth*3, rows, RGBAFormat, FloatType);
   texture.needsUpdate = true;
   return { data, count, rows, texture };
 }
@@ -179,5 +188,37 @@ export function createFootprints(receivers: Triangles, casters: Triangles) {
     lastChord = chord;
     return { pairs, ranges, count };
   }
-  return { build };
+  // For widely separated disk samples the cone between them is mostly
+  // empty. Union just the swept footprints of the actual sample rays.
+  function buildSamples(directions: readonly Vector3[], guard: number, first: number, end: number) {
+    const runs = directions.map(ray => {
+      const run = build(ray, guard, first, end);
+      return { pairs: run.pairs.slice(0, run.count*2), ranges: run.ranges.slice(0, (end-first)*2) };
+    });
+    seen.fill(-1);
+    let count = 0;
+    for (let face = first; face < end; face++) {
+      const offset = 2*(face-first);
+      ranges[offset] = count;
+      for (const run of runs) {
+        const start = run.ranges[offset], stop = start + run.ranges[offset+1];
+        for (let i = start; i < stop; i++) {
+          const blocker = run.pairs[2*i+1];
+          if (seen[blocker] === face) continue;
+          seen[blocker] = face;
+          if (2*count === pairs.length) {
+            const next = new Uint32Array(2*pairs.length);
+            next.set(pairs);
+            pairs = next;
+          }
+          pairs[2*count] = face;
+          pairs[2*count+1] = blocker;
+          count++;
+        }
+      }
+      ranges[offset+1] = count - ranges[offset];
+    }
+    return { pairs, ranges, count };
+  }
+  return { build, buildSamples };
 }

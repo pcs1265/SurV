@@ -78,6 +78,70 @@ function nucleusGeometry(body: MinorBody) {
   return geometry;
 }
 
+export const minorSurfaceShaders = {
+  vertexShader: /* glsl */ `
+    flat out int surface;
+    attribute float shade, textureStrength;
+    varying float rockShade, strength;
+    varying vec3 n, local;
+    void main() {
+      surface = gl_VertexID / 3;
+      rockShade = shade;
+      strength = textureStrength;
+      local = position;
+      n = normal;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float radianceScale, planetGain;
+    uniform vec3 albedo, flux[2];
+    varying float rockShade, strength;
+    varying vec3 n, local;
+    ${minorShadowShader}
+    float hashRock(vec3 p) {
+      p = fract(p * .1031);
+      p += dot(p, p.yzx + 33.33);
+      return fract((p.x + p.y) * p.z);
+    }
+    // Value noise and its analytic gradient. Differencing adjacent
+    // fragments here would make close-up relief break into 2x2 blocks.
+    vec4 stone(vec3 p) {
+      vec3 i = floor(p), f = fract(p);
+      vec3 t = f*f*(3. - 2.*f);
+      vec3 a = vec3(1.,0.,0.);
+      vec4 lo = vec4(hashRock(i), hashRock(i+a.yxy), hashRock(i+a.yyx), hashRock(i+a.yxx));
+      vec4 hi = vec4(hashRock(i+a), hashRock(i+a.xxy), hashRock(i+a.xyx), hashRock(i+1.));
+      vec4 x = mix(lo, hi, t.x);
+      vec2 xy = mix(x.xz, x.yw, t.y);
+      vec4 delta = hi - lo;
+      vec3 gradient = vec3(
+        mix(mix(delta.x, delta.y, t.y), mix(delta.z, delta.w, t.y), t.z),
+        mix(x.y - x.x, x.w - x.z, t.z), xy.y - xy.x
+      );
+      return vec4(gradient * 6. * f * (1. - f), mix(xy.x, xy.y, t.z) - .5);
+    }
+    void main() {
+      vec3 N = normalize(n);
+      float footprint = max(length(dFdx(local)), length(dFdy(local)));
+      vec4 detail = vec4(0.);
+      float scale = 29.;
+      for (int k=0; k<5; k++) {
+        float weight = 1. - smoothstep(.35, 1.25, footprint * scale);
+        if (weight <= 0.) break;
+        detail += weight * stone(local * scale);
+        scale *= 2.17;
+      }
+      float dust = 1. + strength * .19 * detail.w;
+      vec3 slope = detail.xyz - N * dot(N, detail.xyz);
+      vec3 face = normalize(cross(dFdx(local), dFdy(local)));
+      vec3 micro = normalize(N - .26 * strength * slope);
+      vec3 light = vec3(${referenceSkyIrradiance.toExponential(8)});
+      light += flux[0] * directLight(rangesA, edgesA, 0, countA, face, micro);
+      light += flux[1] * directLight(rangesB, edgesB, ${diskSamples}, countB, face, micro);
+      gl_FragColor = vec4(min(vec3(65000.), light * albedo * rockShade * dust * planetGain * radianceScale), 0.);
+    }`,
+};
+
 function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
   const comet = body.kind === 'comet';
   const geometry = nucleusGeometry(body);
@@ -88,76 +152,14 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
     uniforms: {
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
+      planes: { value: receivers.texture },
       edgesA: a.edges, edgesB: b.edges,
       diskA: a.disk, diskB: b.disk,
       rangesA: a.ranges, rangesB: b.ranges, countA: a.count, countB: b.count,
       rays: { value: [...a.rays, ...b.rays] },
       flux: { value: [new Vector3(), new Vector3()] },
     },
-    vertexShader: /* glsl */ `
-      flat out int surface;
-      varying vec3 weights;
-      attribute float shade, textureStrength;
-      varying float rockShade, strength;
-      varying vec3 n, local;
-      void main() {
-        surface = gl_VertexID / 3;
-        weights = vec3(0.);
-        weights[gl_VertexID % 3] = 1.;
-        rockShade = shade;
-        strength = textureStrength;
-        local = position;
-        n = normal;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform float radianceScale, planetGain;
-      uniform vec3 albedo, flux[2];
-      varying float rockShade, strength;
-      varying vec3 n, local;
-      ${minorShadowShader}
-      float hashRock(vec3 p) {
-        p = fract(p * .1031);
-        p += dot(p, p.yzx + 33.33);
-        return fract((p.x + p.y) * p.z);
-      }
-      // Value noise and its analytic gradient. Differencing adjacent
-      // fragments here would make close-up relief break into 2x2 blocks.
-      vec4 stone(vec3 p) {
-        vec3 i = floor(p), f = fract(p);
-        vec3 t = f*f*(3. - 2.*f);
-        vec3 a = vec3(1.,0.,0.);
-        vec4 lo = vec4(hashRock(i), hashRock(i+a.yxy), hashRock(i+a.yyx), hashRock(i+a.yxx));
-        vec4 hi = vec4(hashRock(i+a), hashRock(i+a.xxy), hashRock(i+a.xyx), hashRock(i+1.));
-        vec4 x = mix(lo, hi, t.x);
-        vec2 xy = mix(x.xz, x.yw, t.y);
-        vec4 delta = hi - lo;
-        vec3 gradient = vec3(
-          mix(mix(delta.x, delta.y, t.y), mix(delta.z, delta.w, t.y), t.z),
-          mix(x.y - x.x, x.w - x.z, t.z), xy.y - xy.x
-        );
-        return vec4(gradient * 6. * f * (1. - f), mix(xy.x, xy.y, t.z) - .5);
-      }
-      void main() {
-        vec3 N = normalize(n);
-        float footprint = max(length(dFdx(local)), length(dFdy(local)));
-        vec4 detail = vec4(0.);
-        float scale = 29.;
-        for (int k=0; k<5; k++) {
-          float weight = 1. - smoothstep(.35, 1.25, footprint * scale);
-          if (weight <= 0.) break;
-          detail += weight * stone(local * scale);
-          scale *= 2.17;
-        }
-        float dust = 1. + strength * .19 * detail.w;
-        vec3 slope = detail.xyz - N * dot(N, detail.xyz);
-        vec3 face = normalize(cross(dFdx(local), dFdy(local)));
-        vec3 micro = normalize(N - .26 * strength * slope);
-        vec3 light = vec3(${referenceSkyIrradiance.toExponential(8)});
-        light += flux[0] * directLight(rangesA, edgesA, 0, countA, face, micro);
-        light += flux[1] * directLight(rangesB, edgesB, ${diskSamples}, countB, face, micro);
-        gl_FragColor = vec4(min(vec3(65000.), light * albedo * rockShade * dust * planetGain * radianceScale), 0.);
-      }`,
+    ...minorSurfaceShaders,
   });
   const mesh = new Mesh(geometry.toNonIndexed(), material);
   geometry.dispose();
@@ -202,15 +204,18 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const inverse = new Quaternion();
   const bounds = new Sphere();
   let lastHours = NaN;
+  function releaseRock(rock: ReturnType<typeof nucleus>) {
+    for (const shadow of rock.shadows) shadow.dispose();
+    rock.receivers.texture.dispose();
+    rock.geometry.dispose();
+    rock.material.dispose();
+  }
   function release() {
     geometry.dispose();
     material.dispose();
     for (const rock of rocks) {
       if (!rock) continue;
-      for (const shadow of rock.shadows) shadow.dispose();
-      rock.receivers.texture.dispose();
-      rock.geometry.dispose();
-      rock.material.dispose();
+      releaseRock(rock);
     }
   }
   function clear() {
@@ -221,6 +226,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   }
   return {
     release, clear,
+    prepareGuide: (renderer: WebGLRenderer, camera: Camera) => renderer.compileAsync(guide, camera),
     set(next?: MinorScene) {
       clear();
       model = next;
@@ -249,8 +255,9 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         bounds.radius = body.radiusKm / earthRadiusKm;
         if (diameter < .5 || (frustum && !frustum.intersectsSphere(bounds))) {
           if (rock?.visible) {
-            rock.visible = false;
-            for (const shadow of rock.shadows) shadow.reset();
+            scene.remove(rock);
+            releaseRock(rock);
+            rocks[index] = undefined;
           }
           continue;
         }

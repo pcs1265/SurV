@@ -102,17 +102,21 @@ test('cone updates preserve HDR state, stagger dirty bands and release both targ
   assert.equal(renderer.autoClear, true);
   assert.equal(shadow.count.value, diskSamples);
   const before = draws;
+  const target = shadow.edges.value.renderTarget;
+  assert.equal(target.textures.length, 1);
+  assert.equal(target.width, tableWidth);
+  assert.equal(target.depthBuffer, false);
   shadow.update(renderer, axis, .002);
   shadow.update(renderer, new Vector3(.004, 0, 1).normalize(), .002);
   assert.equal(draws, before);
   const next = new Vector3(.009, 0, 1).normalize();
   shadow.update(renderer, next, .002);
-  assert.equal(draws, before+2);
+  assert.equal(draws, before+1);
   assert.deepEqual(shadow.rays, diskDirections(next, .002, diskSamples));
   shadow.update(renderer, next, 0);
   assert.equal(shadow.count.value, 1);
-  for (const texture of [shadow.ranges.value, shadow.edges.value[0]]) {
-    texture.renderTarget.addEventListener('dispose', () => disposed++);
+  for (const resource of [shadow.ranges.value, shadow.edges.value.renderTarget]) {
+    resource.addEventListener('dispose', () => disposed++);
   }
   const fail = { ...renderer, render() { throw Error('interrupted'); } };
   assert.throws(() => shadow.update(fail, axis, .16), /interrupted/);
@@ -171,5 +175,27 @@ test('a reversed rotation discards predicted records and a worker failure forces
     shadow.dispose();
     if (previous === undefined) delete globalThis.Worker;
     else globalThis.Worker = previous;
+  }
+});
+
+test('wide stellar disks retain every sampled footprint once without filling the gaps between rays', () => {
+  const plane = surfaceTable(new PlaneGeometry(1, 1, 16, 16));
+  const box = surfaceTable(new BoxGeometry(.55, .5, .12, 12, 12, 3).translate(0, 0, .4));
+  const grid = createFootprints(plane, box);
+  const axis = new Vector3(0, 0, 1);
+  const directions = diskDirections(axis, .53, diskSamples);
+  const first = 64, end = 400;
+  const expected = Array.from({ length: end - first }, () => new Set());
+  for (const ray of directions) {
+    const { pairs, count } = grid.build(ray, .02, first, end);
+    for (let i = 0; i < count; i++) expected[pairs[2*i] - first].add(pairs[2*i+1]);
+  }
+  const broad = grid.build(axis, .58, first, end).count;
+  const { pairs, ranges, count } = grid.buildSamples(directions, .02, first, end);
+  assert.ok(count > 0 && count < broad);
+  for (const [i, hits] of expected.entries()) {
+    const start = ranges[2*i];
+    assert.equal(ranges[2*i+1], hits.size);
+    assert.deepEqual(new Set(Array.from({ length: hits.size }, (_, k) => pairs[2*(start+k)+1])), hits);
   }
 });

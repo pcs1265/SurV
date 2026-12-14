@@ -59,6 +59,10 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   mesh.receivers.texture.addEventListener('dispose', () => disposed++);
   layer.update(camera, 0, [], 800);
   assert.equal(scene.children[0], mesh);
+  camera.position.set(0, 0, 0);
+  camera.updateMatrixWorld();
+  layer.update(camera, 0, [], 800);
+  assert.equal(disposed, 3);
   layer.clear();
   assert.equal(scene.children.length, 0);
   assert.equal(disposed, 3);

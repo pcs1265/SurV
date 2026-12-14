@@ -23,20 +23,21 @@ camera.position.z = 1;
 
 const material = new ShaderMaterial({
   uniforms: {
+    planes: { value: casters.texture },
     rays: { value: [...shadow.rays, ...companion.rays] },
     rangesA: shadow.ranges, edgesA: shadow.edges, diskA: shadow.disk, countA: shadow.count,
     rangesB: companion.ranges, edgesB: companion.edges, diskB: companion.disk, countB: companion.count,
   },
   vertexShader: `
     flat out int surface;
-    varying vec3 weights;
+    varying vec3 local;
     void main() {
       surface = gl_VertexID / 3;
-      weights = vec3(0.);
-      weights[gl_VertexID % 3] = 1.;
+      local = position;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
     }`,
   fragmentShader: `
+    varying vec3 local;
     ${minorShadowShader}
     void main() {
       vec3 n = vec3(0., 0., 1.);

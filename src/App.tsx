@@ -689,6 +689,8 @@ export function App() {
             : recovering ? '연결이 복구되면 관측을 이어갑니다.'
               : '다시 시도하면 현재 페이지에서 그래픽 연결을 새로 시작합니다.'}
           detail={gpuIssue.detail} recovering={recovering} onRetry={() => {
+            // A lost context cannot be replaced by calling getContext on the same canvas.
+            if (recovering) { window.location.reload(); return; }
             setPresentedScene(null);
             setRenderer(undefined);
             setStartup({ label: '렌더링 엔진 초기화' });

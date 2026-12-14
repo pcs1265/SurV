@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStartupStep, waitForStartupGpu } from '../../src/startup-scheduler.ts';
+import { createStartupStep, prepareShaderJobs, waitForStartupGpu } from '../../src/startup-scheduler.ts';
 
 test('startup steps yield before work and preserve its result', async () => {
   const order = [];
@@ -56,4 +56,25 @@ test('a missing or failed GPU fence is not a completed frame', async () => {
     TIMEOUT_EXPIRED: 2, CONDITION_SATISFIED: 3, ALREADY_SIGNALED: 4,
     isContextLost: () => false, deleteSync() {} };
   assert.equal(await waitForStartupGpu(failing, () => true, async () => {}), false);
+});
+
+test('shader progress waits for each job, counts cached jobs and names failures', async () => {
+  const progress = [];
+  const report = (...values) => progress.push(values);
+  const step = compile => compile();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const jobs = [
+    { name: 'HDR', compile: () => pending },
+    { name: '표면', compile: async () => {} },
+  ];
+  const compilation = prepareShaderJobs(jobs, step, report);
+  assert.deepEqual(progress, [[0, 2, 'HDR']]);
+  release();
+  await compilation;
+  assert.deepEqual(progress, [[0, 2, 'HDR'], [1, 2, '표면'], [2, 2, '']]);
+  jobs[1].compile = async () => { throw Error('link failure'); };
+  progress.length = 0;
+  await assert.rejects(prepareShaderJobs(jobs, step, report), /2\/2.*표면.*\n.*link failure/);
+  assert.deepEqual(progress.at(-1), [1, 2, '표면']);
 });

@@ -10,7 +10,7 @@ import { systems, type StarSystem } from './galaxy';
 import { clamp, planetAppearance, type Planet } from './planets';
 import { textureWidth } from './terrain';
 import { createStartupAssets, type StartupProgress } from './startup-assets';
-import { createStartupStep, nextStartupPaint, waitForStartupGpu } from './startup-scheduler';
+import { createStartupStep, nextStartupPaint, prepareShaderJobs, waitForStartupGpu } from './startup-scheduler';
 import { defaultGraphicsSettings, type GraphicsQualityOptions, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
@@ -239,7 +239,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function resizeBuffer(renderScale = settings.quality.renderScale) {
     nativeDensity = window.devicePixelRatio || 1;
     const requestedDensity = nativeDensity * renderScale / 100;
-    const nextDensity = Math.min(requestedDensity, bufferLimits.width / width, bufferLimits.height / height);
+    const recoveryLimit = constrained ? Math.sqrt(1_000_000 / (width * height)) : Infinity;
+    const nextDensity = Math.min(requestedDensity, recoveryLimit, bufferLimits.width / width, bufferLimits.height / height);
     const bufferWidth = Math.max(1, Math.floor(width * nextDensity));
     const bufferHeight = Math.max(1, Math.floor(height * nextDensity));
     if (density === nextDensity && canvas.width === bufferWidth && canvas.height === bufferHeight) return;
@@ -330,16 +331,20 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const step = createStartupStep(nextStartupPaint, isCurrent);
     // Set the HDR capture target only while each compilation is submitted.
     // Never keep a temporary renderer state across a browser paint.
-    const captureStep = (work: () => Promise<unknown>) => step(() => hdr.prepareCaptureShaders(work));
+    const captureJobs = [...galaxyLayer.shaderJobs(), ...systemLayer.catalogueShaderJobs(appearances)];
+    const jobs = [
+      { name: 'HDR', compile: () => hdr.prepareShaders() },
+      ...captureJobs.map(job => ({ name: job.name, compile: () => hdr.prepareCaptureShaders(job.compile) })),
+    ];
     const gpuStep = (work: () => void) => step(async () => {
       work();
       await waitForStartupGpu(gl, isCurrent);
     });
-    events.onStartup({ label: '공통 셰이더 사전 컴파일' });
     void (async () => {
-      await step(() => hdr.prepareShaders());
-      await galaxyLayer.prepareShaders(captureStep);
-      await systemLayer.prepareCatalogueShaders(appearances, captureStep);
+      await prepareShaderJobs(jobs, step, (completed, total, shaderTask) => {
+        if (isCurrent()) events.onStartup({ label: '공통 셰이더 사전 컴파일', completed, total, shaderTask });
+      });
+      await nextStartupPaint();
       if (!isCurrent()) return;
       events.onStartup({ label: '공통 GPU 리소스 생성' });
       await step(() => { resizeViewport(); resizeBuffer(); });

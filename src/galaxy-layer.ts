@@ -874,21 +874,22 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   return {
     lensedStars,
     prepareResources: bakeReferenceTransmission,
-    async prepareShaders(run: (work: () => Promise<unknown>) => Promise<unknown>) {
-      for (const material of volumeMaterials) {
-        await run(() => {
+    shaderJobs() {
+      const jobs = volumeMaterials.map(material => ({
+        name: '은하 성간 물질',
+        compile: () => {
           volume.material = material;
-          try {
-            return renderer.compileAsync(volumeScene, camera);
-          } finally {
-            volume.material = volumeMaterial;
-          }
-        });
-      }
-      await run(() => renderer.compileAsync(scene, camera));
-      await run(() => renderer.compileAsync(referenceScene, referenceCamera));
-      await run(() => renderer.compileAsync(catalogScene, referenceCamera));
-      if (observerCache.length) await run(() => renderer.compileAsync(observerScene, referenceCamera));
+          try { return renderer.compileAsync(volumeScene, camera); }
+          finally { volume.material = volumeMaterial; }
+        },
+      }));
+      jobs.push(
+        { name: '은하', compile: () => renderer.compileAsync(scene, camera) },
+        { name: '은하 기준 좌표', compile: () => renderer.compileAsync(referenceScene, referenceCamera) },
+        { name: '항성 목록', compile: () => renderer.compileAsync(catalogScene, referenceCamera) },
+      );
+      if (observerCache.length) jobs.push({ name: '관측 위치', compile: () => renderer.compileAsync(observerScene, referenceCamera) });
+      return jobs;
     },
     get volumeTargetBytes() { return (volumeTarget.width * volumeTarget.height
       + (scratchAllocated ? spareVolumeTarget.width * spareVolumeTarget.height : 0)) * (halfFloat ? 8 : 4); },

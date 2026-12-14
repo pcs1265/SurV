@@ -51,3 +51,21 @@ export async function waitForStartupGpu(gl: WebGL2RenderingContext, isCurrent: (
     if (!gl.isContextLost()) gl.deleteSync(fence);
   }
 }
+
+// Count scheduled passes, not driver programs. A pass may reuse a cached
+// program or compile a group. Advance only after the entire pass resolves.
+export type ShaderJob = { name: string; compile: () => Promise<unknown> };
+
+export async function prepareShaderJobs(jobs: readonly ShaderJob[],
+  step: (compile: () => Promise<unknown>) => Promise<unknown>,
+  progress: (completed: number, total: number, name: string) => void) {
+  for (const [index, job] of jobs.entries()) {
+    progress(index, jobs.length, job.name);
+    try {
+      await step(job.compile);
+    } catch (error) {
+      throw new Error(`셰이더 준비 실패 (${index+1}/${jobs.length}) — ${job.name}\n${String(error)}`, { cause: error });
+    }
+  }
+  progress(jobs.length, jobs.length, '');
+}
