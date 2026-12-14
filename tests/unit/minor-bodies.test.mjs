@@ -49,11 +49,15 @@ test('moving primary translates the belt and the closed orbits together', () => 
     const model = minorSystem(s);
     assert.deepEqual(scene.centerAt(12), s === system ? origin(12) : [0, 0, 0]);
     assert.equal(scene.belt.length, model.width > 0 ? 1600 : 0);
-    for (const { basis: [a, b], period } of scene.belt) {
+    for (const { basis: [a, b], period, eccentricity, phase } of scene.belt) {
       assert.ok(period > 0);
       const radius = Math.hypot(...a);
       assert.ok(Math.abs(radius - scene.axis) <= model.width * auInSceneUnits);
-      assert.ok(Math.abs(radius - Math.hypot(...b)) < 1e-8);
+      assert.ok(eccentricity >= 0 && eccentricity <= .04);
+      assert.ok(phase >= 0 && phase < 2 * Math.PI);
+      assert.ok(radius * (1 - eccentricity) >= scene.axis - model.width * auInSceneUnits - 1e-8);
+      assert.ok(radius * (1 + eccentricity) <= scene.axis + model.width * auInSceneUnits + 1e-8);
+      assert.ok(Math.abs(radius * Math.sqrt(1 - eccentricity ** 2) - Math.hypot(...b)) < 1e-8);
     }
     for (const target of scene.targets) {
       const period = orbitalPeriodHours(target.orbit, model.mass);

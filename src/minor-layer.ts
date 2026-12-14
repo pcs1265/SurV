@@ -6,6 +6,7 @@ import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shado
 import { surfaceTable } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
+import { writeBeltPosition } from './asteroid-population';
 import type { SceneLight } from './space-scene';
 import { earthRadiusKm } from './stellar-system';
 import { TAU } from './spherical-noise';
@@ -292,13 +293,11 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         const { belt, targets, axis } = model;
         const center = model.centerAt(hours);
         points.position.set(...center);
-        const positions = geometry.getAttribute('position'), style = geometry.getAttribute('style');
-        for (let i = 0; i < belt.length; i++) {
-          const { basis: [a, b], period } = belt[i];
-          const angle = TAU * (hours % period) / period;
-          const c = Math.cos(angle), s = Math.sin(angle);
-          positions.setXYZ(i, a[0]*c+b[0]*s, a[1]*c+b[1]*s, a[2]*c+b[2]*s);
-        }
+        // set() installs ordinary, non-interleaved Float32 BufferAttributes.
+        const positions = geometry.getAttribute('position') as BufferAttribute;
+        const style = geometry.getAttribute('style') as BufferAttribute;
+        const array = positions.array as Float32Array;
+        for (let i = 0; i < belt.length; i++) writeBeltPosition(belt[i], hours, array, i * 3);
         // A schematic anti-stellar plume, most active near periapsis.
         const comet = targets.find(body => body.kind === 'comet');
         if (comet) {

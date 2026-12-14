@@ -1,6 +1,7 @@
 import { seededRandom, type StarSystem } from './galaxy';
 import { binaryStabilityLimits } from './binary-stability';
 import { interplanetaryGaps } from './orbital-stability';
+import { beltParticleLimit, radialDistribution, sampleAxis, sampleEccentricity } from './asteroid-population';
 import { auInSceneUnits, orbitalPeriodHours, orbitBasis, planetPosition, solarRadiusAu, type Orbit } from './stellar-system';
 import type { Vec3 } from './space-scene';
 
@@ -89,17 +90,24 @@ export function minorScene(system: StarSystem, primaryAt: (hours: number) => Vec
     },
     basisAt: (hours: number) => orbitBasis(body.orbit, hours, mass),
   }));
-  // Each circular orbit needs only a phase advance and two precomputed axes.
-  const random = seededRandom(bodies[0]?.seed ?? 0);
-  const belt = Array.from({ length: width > 0 ? 1600 : 0 }, () => {
+  // The density table and orbital basis are built only on entering a system.
+  // Separate stream: modifying guide sampling never changes catalog targets.
+  const random = seededRandom((bodies[0]?.seed ?? 0) ^ 0x54a216);
+  const interval = { inner: axis - width, outer: axis + width };
+  const profile = width > 0 ? radialDistribution(interval,
+    system.planets.filter(p => !!p.orbitCenter === primary), mass, random) : undefined;
+  const belt = profile ? Array.from({ length: beltParticleLimit }, () => {
+    const semiMajorAxisAu = sampleAxis(profile, random);
+    const eccentricity = sampleEccentricity(semiMajorAxisAu, interval, random);
     const orbit = {
-      semiMajorAxisAu: axis + (random() * 2 - 1) * width, eccentricity: 0,
+      semiMajorAxisAu, eccentricity,
       inclinationDegrees: inclination + (random() - random()) * 5,
       ascendingNodeDegrees: node + (random() - random()) * 4,
-      periapsisDegrees: 0, epochMeanAnomalyDegrees: random() * 360,
+      periapsisDegrees: random() * 360, epochMeanAnomalyDegrees: 0,
     };
-    return { basis: orbitBasis(orbit, 0, mass), period: orbitalPeriodHours(orbit, mass) };
-  });
+    return { basis: orbitBasis(orbit, 0, mass), period: orbitalPeriodHours(orbit, mass),
+      eccentricity, phase: random() * 2 * Math.PI };
+  }) : [];
   return { targets, centerAt, belt, axis: axis * auInSceneUnits };
 }
 export type MinorScene = NonNullable<ReturnType<typeof minorScene>>;
