@@ -47,11 +47,12 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   let disposed = 0;
   mesh.geometry.addEventListener('dispose', () => disposed++);
   mesh.material.addEventListener('dispose', () => disposed++);
+  mesh.material.uniforms.occlusionTree.value.addEventListener('dispose', () => disposed++);
   layer.update(camera, 0, [], 800);
   assert.equal(scene.children[0], mesh);
   layer.clear();
   assert.equal(scene.children.length, 0);
-  assert.equal(disposed, 2);
+  assert.equal(disposed, 3);
 });
 
 test('S093-C1 has an irregular solid waist and distinct dust and cliff regions', () => {

@@ -1,5 +1,6 @@
 import { BackSide, DepthTexture, Matrix3, Mesh, MeshBasicMaterial, OrthographicCamera, RedFormat,
   Scene, Vector3, WebGLRenderTarget, type BufferGeometry, type WebGLRenderer } from 'three';
+import { minorOcclusionShader } from './minor-occlusion';
 
 // Orthographic views in body radii avoid losing depth precision to the
 // much larger orbital coordinates. Leave a border for the filter taps.
@@ -97,6 +98,7 @@ export function createMinorShadow(geometry: BufferGeometry) {
 }
 
 export const minorShadowShader = /* glsl */ `
+  ${minorOcclusionShader}
   uniform mat3 lightViews[${2 * diskSamples}];
   uniform int countA, countB;
   uniform highp sampler2D depthA, depthB;
@@ -111,16 +113,17 @@ export const minorShadowShader = /* glsl */ `
     // normal offset would detach shadows on steep, grazing slopes.
     vec2 gradient = face.xy / (max(face.z, .001) * float(size));
     vec2 f = fract(p);
-    float result = 0.;
+    float clear = 0.;
     for (int i = 0; i < 4; i++) {
       ivec2 tap = ivec2(i % 2, i / 2);
       vec2 delta = vec2(tap) - f;
       float receiver = uvz.z + dot(gradient, delta);
       float depth = texelFetch(atlas, texel + tap, 0).r;
-      vec2 w = 1. - abs(delta);
-      result += w.x * w.y * step(receiver - .000015, depth);
+      clear += step(receiver - .000015, depth);
     }
-    return result;
+    // Uniform neighborhoods need no geometry query. Mixed neighborhoods
+    // are resolved at the actual receiver, independently for each disk ray.
+    return clear == 0. ? 0. : clear == 4. ? 1. : -1.;
   }
 
   float directLight(sampler2D atlas, int offset, int count, vec3 face, vec3 micro) {
@@ -130,7 +133,9 @@ export const minorShadowShader = /* glsl */ `
       vec3 plane = view * face;
       float incidence = (view * micro).z;
       if (plane.z <= 0. || incidence <= 0.) continue;
-      sum += incidence * visibility(atlas, view * local, plane, i, count);
+      float visible = visibility(atlas, view * local, plane, i, count);
+      if (visible < 0.) visible = rayVisibility(local, transpose(view)[2]);
+      sum += incidence * visible;
     }
     return sum / float(max(count, 1));
   }

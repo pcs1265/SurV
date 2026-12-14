@@ -5,6 +5,7 @@
 <script type="module">
 import { BoxGeometry, Mesh, OrthographicCamera, PlaneGeometry, ShaderMaterial, Vector3,
   WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createOcclusionTree } from '/src/minor-occlusion.ts';
 import { createMinorShadow, minorShadowShader } from '/src/minor-shadow.ts';
 
 // A blocker with known edges above a horizontal receiver. Read a strip
@@ -19,6 +20,7 @@ camera.position.z = 1;
 const plane = new PlaneGeometry();
 const material = new ShaderMaterial({
   uniforms: {
+    occlusionTree: { value: createOcclusionTree(blocker) },
     lightViews: { value: [...shadow.views, ...shadow.views] },
     depthA: shadow.map, countA: shadow.count,
   },
@@ -45,6 +47,21 @@ function profile(sine) {
   renderer.readRenderTargetPixels(target, 0, 0, 101, 1, pixels);
   const values = pixels.filter((_, i) => i % 4 === 0);
   if (values[50] || values[0] < 245 || values[100] < 245) throw Error('Unexpected shadow or clear region');
+  if (sine === 0) {
+    // Zoom in across the edge. Even fractions of a shadow texel on
+    // opposite sides must give opposite answers for a point source.
+    camera.left = .19;
+    camera.right = .21;
+    camera.updateProjectionMatrix();
+    renderer.render(receiver, camera);
+    renderer.readRenderTargetPixels(target, 0, 0, 101, 1, pixels);
+    camera.left = -.5;
+    camera.right = .5;
+    camera.updateProjectionMatrix();
+    for (let x = 0; x < 101; x++) {
+      if (x !== 50 && pixels[4*x] !== (x < 50 ? 0 : 255)) throw Error('Light leak at pixel ' + x);
+    }
+  }
   return values.filter(v => v > 5 && v < 240).length;
 }
 try {
@@ -60,6 +77,7 @@ try {
   shadow.dispose();
   blocker.dispose();
   plane.dispose();
+  material.uniforms.occlusionTree.value.dispose();
   material.dispose();
   target.dispose();
   renderer.dispose();

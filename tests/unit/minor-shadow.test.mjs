@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { IcosahedronGeometry, Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Vector3 } from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createOcclusionTree } from '../../src/minor-occlusion.ts';
 import { createMinorShadow, diskDirections, diskSamples } from '../../src/minor-shadow.ts';
 
 test('stellar disk rays stay inside the apparent limb and balance about the center', () => {
@@ -70,4 +72,54 @@ test('shadow atlas caches body-space lighting, restores HDR state and releases t
   assert.equal(disposed, 2);
   assert.equal(shadow.map.value, null);
   geometry.dispose();
+});
+
+test('occlusion tree encloses every face and skips whole subtrees in texture order', () => {
+  const source = new IcosahedronGeometry(1, 8);
+  const indexed = mergeVertices(source);
+  for (const geometry of [source, indexed]) {
+    const tree = createOcclusionTree(geometry);
+    const { data, width } = tree.image;
+    const position = geometry.getAttribute('position');
+    let vertex = 0;
+    function check(node) {
+      const start = node * 4;
+      const end = data[start + 3];
+      const faces = data[start + 7];
+      assert.ok(end > node && end * 4 <= data.length);
+      let next = node + 2;
+      if (!faces) {
+        for (let child = 0; child < 2; child++) {
+          for (let axis = 0; axis < 3; axis++) {
+            assert.ok(data[start + axis] <= data[4 * next + axis]);
+            assert.ok(data[start + 4 + axis] >= data[4 * next + 4 + axis]);
+          }
+          next = check(next);
+        }
+      } else {
+        assert.ok(faces <= 4);
+        for (let i = 0; i < faces * 3; i++, vertex++, next++) {
+          for (let axis = 0; axis < 3; axis++) {
+            const value = data[4 * next + axis];
+            assert.equal(value, position.getComponent(geometry.index?.getX(vertex) ?? vertex, axis));
+            assert.ok(data[start + axis] <= value && value <= data[start + 4 + axis]);
+          }
+        }
+      }
+      assert.equal(next, end);
+      return end;
+    }
+    assert.ok(check(0) > width);
+    assert.equal(vertex, geometry.index?.count ?? position.count);
+    tree.dispose();
+    geometry.dispose();
+  }
+});
+
+test('occlusion tree rejects empty or incomplete faces', () => {
+  const geometry = new BufferGeometry();
+  for (const vertices of [0, 2]) {
+    geometry.setAttribute('position', new Float32BufferAttribute(new Float32Array(vertices * 3), 3));
+    assert.throws(() => createOcclusionTree(geometry), /triangle mesh/);
+  }
 });
