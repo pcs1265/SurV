@@ -21,16 +21,23 @@ const verticesPerAnnulus = (segments + 1) * 2;
 // CDF bins integrate numbers over annular area. Divide by area before
 // converting to optical guide alpha: equal radial counts are not equal
 // surface density. This is a display transfer function, not optical depth.
-export function densityGuideRow(profile: DensityProfile): Uint8Array {
-  const count = profile.cdf.length - 1;
-  const row = new Uint8Array(count);
-  for (let i = 0; i < count; i++) {
-    const inner = profile.inner + i * profile.step;
-    const outer = inner + profile.step;
-    const area = Math.PI * (outer-inner) * (outer+inner);
-    const density = area > 0 ? Math.max(0, (profile.cdf[i+1]-profile.cdf[i])/area) : 0;
-    row[i] = Math.round(255 * density / (density + 100000));
-  }
+function binDensity(profile: DensityProfile, i: number) {
+  const inner = profile.inner + i * profile.step;
+  const outer = inner + profile.step;
+  const area = Math.PI * (outer-inner) * (outer+inner);
+  return area > 0 ? Math.max(0,(profile.cdf[i+1]-profile.cdf[i])/area) : 0;
+}
+function peakDensity(profile: DensityProfile) {
+  let peak=0;
+  for(let i=0;i<profile.cdf.length-1;i++) peak=Math.max(peak,binDensity(profile,i));
+  return peak;
+}
+export function densityGuideRow(profile: DensityProfile, reference = peakDensity(profile)): Uint8Array {
+  const row=new Uint8Array(profile.cdf.length-1);
+  // A shared reference preserves density contrast between dense annuli;
+  // the offset keeps genuinely sparse belts faint.
+  for(let i=0;i<row.length;i++)
+    row[i]=Math.round(255*Math.min(1,binDensity(profile,i)/(reference+100000)));
   return row;
 }
 
@@ -48,9 +55,10 @@ export function createAsteroidDensityField(annuli: readonly Annulus[], basis: re
   const indices: number[] = [];
   const [a,b] = basis;
   const unitA = Math.hypot(...a), unitB = Math.hypot(...b);
+  const reference=annuli.reduce((max,annulus)=>Math.max(max,peakDensity(annulus.profile)),0);
   for (let j=0;j<rows;j++) {
     const {axis,width,profile} = annuli[j];
-    texels.set(densityGuideRow(profile), j*bins);
+    texels.set(densityGuideRow(profile,reference), j*bins);
     const inner = (axis-width)*auInSceneUnits, outer = (axis+width)*auInSceneUnits;
     // Expand polygonal outer edge so the fragment shader can clip to a circle.
     const expanded = outer / Math.cos(Math.PI/segments);
@@ -103,11 +111,11 @@ export function createAsteroidDensityField(annuli: readonly Annulus[], basis: re
       void main(){
         float radius=length(polar.xy);
         float u=(radius-polar.z)/max(1.e-6,1.-polar.z);
-        float edge=max(fwidth(u),.015);
+        float edge=max(fwidth(u),.22);
         float coverage=smoothstep(0.,edge,u)*(1.-smoothstep(1.-edge,1.,u));
         if(coverage<=0. || fade<=0.) discard;
         float density=texture2D(profile,vec2(clamp(u,0.,1.),polar.w)).r;
-        gl_FragColor=vec4(color,opacity*fade*coverage*density*.38);
+        gl_FragColor=vec4(color,opacity*fade*coverage*density*.12);
         #include <colorspace_fragment>
       }`,
   });

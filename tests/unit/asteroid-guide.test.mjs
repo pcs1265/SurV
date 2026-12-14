@@ -10,7 +10,8 @@ test('guide grows lazily, reuses deterministic prefixes, and shrinks with projec
   const layer = createMinorLayer(scene, {value:1}, {value:1});
   const camera = new PerspectiveCamera(50,1,1,1e13);
   const centerAt = () => [0,0,0];
-  let generated = 0, points, field;
+  let generated = 0, points, field, now=0;
+  const draw=()=>layer.draw(renderer,camera,0,1,false,now+=16);
   const annulus = {
     axis: 1.5, width: .5, profile: {population:1e9,inner:1,step:.5,cdf:new Float64Array([0,4e8,1e9])},
     sampleAt(i) {
@@ -32,29 +33,42 @@ test('guide grows lazily, reuses deterministic prefixes, and shrinks with projec
   layer.set({targets:[],groups:[{host:'barycenter',centerAt,annuli:[annulus],planeBasis:[[1,0,0],[0,0,1]],tailAxis:0}]});
   assert.equal(generated,0);
   move(10*auInSceneUnits);
-  assert.equal(layer.draw(renderer,camera,0,1),true);
+  assert.equal(draw(),true);
   assert.equal(generated,guideSampleGrowthLimit);
   assert.equal(points.geometry.drawRange.count,guideSampleGrowthLimit);
+  assert.equal(points.geometry.attributes.style.getY(0),0);
+  draw();
+  assert.ok(points.geometry.attributes.style.getY(0)>0 && points.geometry.attributes.style.getY(0)<.37);
   let pending=true;
-  for(let i=0;i<32&&pending;i++) pending=layer.draw(renderer,camera,0,1);
+  for(let i=0;i<32&&pending;i++) pending=draw();
   assert.equal(pending,false);
   const count=points.geometry.drawRange.count;
   assert.ok(count>guideSampleGrowthLimit && count<=guideSampleBudget(800,800));
+  assert.equal(field,undefined,'no solid band after capped allocation settles');
+  assert.ok(Math.abs(points.geometry.attributes.style.getY(0)-.37)<1e-6);
   const prefix=Array.from(points.geometry.attributes.position.array.slice(0,12));
   const before=generated;
-  layer.draw(renderer,camera,0,1);
+  draw();
   assert.equal(generated,before);
+  // Reduce framebuffer budget without changing time or point LOD.
+  renderer.getDrawingBufferSize=v=>v.set(400,400);
+  draw();
+  assert.equal(points.geometry.drawRange.count,count);
+  assert.ok(points.geometry.attributes.style.getY(count-1)>0,'retiring points fade before removal');
+  for(let i=0;i<20;i++) draw();
+  assert.ok(points.geometry.drawRange.count<=guideSampleBudget(400,400));
+  renderer.getDrawingBufferSize=v=>v.set(800,800);
   move(500*auInSceneUnits);
-  layer.draw(renderer,camera,0,1);
+  draw();
   assert.equal(points,undefined);
   assert.ok(field);
   assert.equal(field.geometry.index.count,64*6);
   move(1e6*auInSceneUnits);
-  layer.draw(renderer,camera,0,1);
+  draw();
   assert.equal(points,undefined);
   assert.equal(field,undefined);
   move(10*auInSceneUnits);
-  layer.draw(renderer,camera,0,1);
+  draw();
   assert.deepEqual(Array.from(points.geometry.attributes.position.array.slice(0,12)),prefix);
   layer.clear();
 });
