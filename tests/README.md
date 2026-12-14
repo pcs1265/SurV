@@ -43,3 +43,17 @@ Visual comparison thresholds and diagnostic counter thresholds are in `tests/bro
 - Deployment payload: report raw, estimated per-file gzip, and JavaScript gzip totals and changes without a size gate. All build files are included. These are estimates, not actual HTTP transfer metrics or first-load bytes. External hosting limits still apply.
 
 CPU/GPU timing and cold startup duration are recorded but not hard-gated on noisy shared runners. Tests use the low preset and one desktop viewport; this is not full quality/device coverage. Intentional visual changes (including UI and rendering algorithm changes) are allowed without an exception flag or baseline refresh; review the images and difference reports on their merits. Resource growth and deployment size are diagnostic, allowing deliberate changes such as precomputed data without relaxing physical correctness tests. If the baseline app cannot run the current scenarios after an intentional UI change, the comparison is reported as unavailable without failing candidate E2E. Added, removed, or incompatible checkpoints are explicitly reported. Keep candidate functional tests current and preserve numerical correctness and non-blank rendering checks. No fixtures or reports are shipped to users.
+
+## Frame integration and local profiling
+
+With a Vite **development** server running, set `CHROME_BIN` to Chromium and optionally set `SURV_TEST_URL` to its origin (default `http://127.0.0.1:5173/`). Run `node tests/browser/frame-contract.mjs` to verify idle scheduling, visible/occulted/offscreen stellar composition, bloom-only changes, DPR changes on a fixed CSS canvas and context loss/restoration. The test uses the WebGL lose-context extension. It saves screenshots under `test-results/frame/` by default.
+
+For a local experiment outside CI, run the same driver against each revision in isolation. Use distinct output paths and a fresh browser for each process.
+
+```sh
+mkdir -p test-results
+SURV_REPEATS=10 node scripts/measure-frame.mjs test-results/frame.log > test-results/frame.json
+node scripts/summarize-frame.mjs test-results/frame.json
+```
+
+Each cycle discards 13 warm-up requests and records 64 camera steps followed by 16 identical requests. Each numeric time array contains P50, P95 and P99 in ms using nearest ranks. GPU timestamps are asynchronous. The summary joins unique query results to submission times and excludes queries from warm-up. See [rendering decisions and results](../docs/rendering.md).
