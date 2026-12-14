@@ -21,14 +21,11 @@ export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number
     ] : system,
     forward: direction.toArray(), up: up.toArray(),
     verticalFov: view.projection === 'perspective' ? view.verticalFov : 48,
-    center: view.projection === 'perspective' ? view.center : undefined,
+    center: view.projection === 'perspective' ? view.center : [
+      -view.bounds.left / (view.bounds.right - view.bounds.left),
+      view.bounds.top / (view.bounds.top - view.bounds.bottom),
+    ],
   };
-}
-
-function projectSystem(view: SpaceCamera, width: number, height: number) {
-  // Project in local units so the center stays precise even at observation distances.
-  const frame = systemGalaxyFrame(view, [0, 0, 0], width, height);
-  return galaxyProjection({ ...frame, position: view.position })([0, 0, 0]);
 }
 
 export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCamera, progress: number) {
@@ -67,11 +64,16 @@ export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCa
     up: upright.clone().applyQuaternion(look).toArray(),
     verticalFov: start.verticalFov + (end.verticalFov - start.verticalFov) * turn,
     center,
-    near: end.near + offset, far: end.far + offset,
+    // A translated destination near plane cuts away everything between
+    // the arriving observer and a close target. Enclose the system on
+    // both sides, tightening near again outside its depth range.
+    near: Math.max(end.near, offset - end.far, offset * .001), far: end.far + offset,
   };
   const { width, height } = start;
-  const marker = projectSystem(view, width, height);
+  const sky = systemGalaxyFrame(view, system, width, height);
+  // Keep the marker in local units, sharing the resolved sky orientation.
+  const marker = galaxyProjection({ ...sky, position: view.position })([0, 0, 0]);
   const focal = galaxyFocalLength(height, view.verticalFov);
   const drawSystem = turn === 1 && distance < end.far * 75;
-  return { view, drawSystem, marker, focal };
+  return { view, drawSystem, marker, focal, sky };
 }
