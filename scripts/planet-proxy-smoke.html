@@ -6,6 +6,7 @@ import { createGasDeckBatch } from '/src/gas-deck-batch.ts';
 import { createStellarSurfaceMap } from '/src/emissive-star.ts';
 import { createAuroraIntegralTable } from '/src/aurora-integral.ts';
 import { createPlanetOpticalFrame } from '/src/planet-optical-frame.ts';
+import { createEclipseFrame } from '/src/eclipse.ts';
 import { sameSpaceCamera, snapshotSpaceCamera } from '/src/space-camera-cache.ts';
 const result=document.getElementById('result');
 let renderer,target,quad;
@@ -83,7 +84,7 @@ try{
   const camera=cameras[0];camera.position.set(0,0,0);camera.updateMatrixWorld();
   const center=new Vector3(0,0,-20);
   const v3=()=>({value:new Vector3()}),v2=()=>({value:new Vector2()}),scalar=value=>({value}),tex=()=>({value:null});
-  const u={centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),planetInverseProjection:scalar(camera.projectionMatrixInverse),planetViewportSize:scalar(new Vector2(w,h)),perspective:scalar(true),
+  const u={...createEclipseFrame().uniforms,ringTransmissionMap:tex(),ringBounds:v3(),shadowPixelSize:scalar(0),diffuseAurora:v3(),centerInView:scalar(center),bodyRadius:scalar(2),planetProjection:scalar(camera.projectionMatrix),planetInverseProjection:scalar(camera.projectionMatrixInverse),planetViewportSize:scalar(new Vector2(w,h)),perspective:scalar(true),
     atmosphereRadius:scalar(1.1),gasGiant:scalar(false),scaleHeights:scalar(new Vector3(.02,.015,.03)),solarCount:scalar(0),
     sunDirection:scalar([new Vector3(),new Vector3()]),bodySunDirection:scalar([new Vector3(),new Vector3()]),
     sunlight:scalar([new Vector3(),new Vector3()]),solarAngularRadius:scalar([.005,.005]),radianceScale:scalar(1),planetGain:scalar(1),
@@ -99,7 +100,8 @@ try{
       vertexShader:proxy?planetProxyVertexShader:vertexShader,fragmentShader:shader,toneMapped:false});
     const mesh=new Mesh(proxy?quad:sphere,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
     scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
-    if(gl.getError()!==gl.NO_ERROR)throw Error('production proxy WebGL error '+productionShaders);
+    const error=gl.getError();
+    if(error!==gl.NO_ERROR)throw Error('production proxy WebGL error '+JSON.stringify({error,productionShaders,proxy,giant,radius}));
     productionShaders++;
   }
   sphere.dispose();

@@ -1,45 +1,56 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Graphics settings smoke</title><link rel="stylesheet" href="/style.css"></head>
 <body><pre id="result">PENDING</pre><div id="root" style="width:320px"></div>
 <script type="module">
-import React from 'react';
-import {createRoot} from 'react-dom/client';
-import {flushSync} from 'react-dom';
-import {GraphicsPanel} from '/src/GraphicsPanel.tsx';
-import {defaultGraphicsSettings,graphicsQuality,graphicsQualityPresets,applyGraphicsQuality,readGraphicsSettings,saveGraphicsSettings} from '/src/graphics-settings.ts';
-const result=document.getElementById('result'),root=createRoot(document.getElementById('root'));
-let settings={...defaultGraphicsSettings,renderScale:75,exposureMode:'manual',exposureEV:3,performanceOverlay:true};
-function assert(ok,message){if(!ok)throw new Error(message);}
-function render(){root.render(React.createElement(GraphicsPanel,{settings,onChange:next=>{settings=next;render();}}));}
-function change(select,value){flushSync(()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));});}
-try{
-  for(const preset of Object.keys(graphicsQualityPresets)){
-    const next=applyGraphicsQuality(settings,preset);
-    assert(graphicsQuality(next)===preset,'preset identity');
-    assert(next.renderScale===75&&next.exposureMode==='manual'&&next.exposureEV===3&&next.performanceOverlay,'independent setting changed');
-    saveGraphicsSettings(next);
-    assert(JSON.stringify(readGraphicsSettings())===JSON.stringify(next),'preference roundtrip');
-  }
+const result=document.getElementById('result');
+let root;
+try {
+  // Dynamic imports report module-load failures rather than leaving PENDING.
+  const {default:React}=await import('react');
+  const {createRoot}=await import('react-dom/client');
+  const {flushSync}=await import('react-dom');
+  const {GraphicsPanel}=await import('/src/GraphicsPanel.tsx');
+  const {defaultGraphicsSettings,graphicsQuality,graphicsPresets,readGraphicsSettings,saveGraphicsSettings}=await import('/src/graphics-settings.ts');
+  const container=document.getElementById('root');
+  root=createRoot(container);
+  let settings={...defaultGraphicsSettings,exposureMode:'manual',exposureEV:3,performanceOverlay:true};
+  const assert=(ok,message)=>{if(!ok)throw Error(message)};
+  const render=()=>root.render(React.createElement(GraphicsPanel,{settings,onChange:next=>{settings=next;render();}}));
+  const select=name=>container.querySelector('select[name="'+name+'"]');
+  const change=(name,value)=>flushSync(()=>{
+    const element=select(name);
+    assert(element,'missing control '+name);
+    element.value=value;
+    element.dispatchEvent(new Event('change',{bubbles:true}));
+  });
   flushSync(render);
-  const primary=[...document.querySelectorAll('#root > .graphics-option select')],details=document.querySelector('.graphics-quality-details');
-  assert(primary.length===2&&!details.open,'primary settings structure');
-  change(primary[1],'low');
-  assert(!settings.bloom&&!settings.cloudDetail&&settings.galaxyVolume==='fast'&&settings.antialias==='off','low preset');
-  assert(primary[0].value==='75'&&settings.exposureEV===3,'preset changed resolution or exposure');
+  const details=container.querySelector('.graphics-quality-details');
+  assert(select('graphics-preset')&&select('render-scale')&&details&&!details.open,'primary and detail controls');
+  assert(details.contains(select('render-scale')),'resolution belongs to quality details');
+  for(const preset of Object.keys(graphicsPresets)){
+    change('graphics-preset',preset);
+    assert(graphicsQuality(settings.quality)===preset,'preset identity '+preset);
+    assert(JSON.stringify(settings.quality)===JSON.stringify(graphicsPresets[preset]),'preset options '+preset);
+    assert(settings.exposureMode==='manual'&&settings.exposureEV===3&&settings.performanceOverlay,'independent settings changed');
+    saveGraphicsSettings(settings);
+    assert(JSON.stringify(readGraphicsSettings())===JSON.stringify(settings),'preference roundtrip '+preset);
+  }
+  change('graphics-preset','low');
+  assert(settings.quality.renderScale===50&&!settings.quality.bloom&&!settings.quality.cloudDetail&&settings.quality.galaxyVolume==='low'&&!settings.quality.multisample,'low preset');
   details.open=true;
-  const selects=details.querySelectorAll('select');
-  change(selects[0],'high');
-  assert(graphicsQuality(settings)==='custom'&&primary[1].value==='custom','custom detection');
-  change(primary[0],'90');
-  assert(settings.renderScale===90&&graphicsQuality(settings)==='custom','resolution changed quality');
-  change(primary[1],'high');
-  assert(graphicsQuality(settings)==='high'&&settings.galaxyVolume==='full'&&settings.bloom&&settings.cloudDetail,'high preset');
+  change('atmosphere-detail','high');
+  assert(graphicsQuality(settings.quality)==='custom'&&select('graphics-preset').value==='custom','custom detail detection');
+  change('render-scale','90');
+  assert(settings.quality.renderScale===90&&graphicsQuality(settings.quality)==='custom'&&settings.exposureEV===3,'custom resolution');
+  change('graphics-preset','high');
+  assert(graphicsQuality(settings.quality)==='high'&&settings.quality.renderScale===100&&settings.quality.galaxyVolume==='high'&&settings.quality.bloom&&settings.quality.cloudDetail&&settings.quality.multisample,'high preset');
   assert(details.open,'details unexpectedly collapsed');
-  flushSync(()=>document.querySelector('.graphics-panel-heading button').click());
-  assert(graphicsQuality(settings)==='auto'&&settings.renderScale===100,'reset');
-  // Legacy/custom saved values have no preset field; derive rather than overwrite.
-  saveGraphicsSettings({...defaultGraphicsSettings,galaxyVolume:'fast',bloom:true});
-  assert(graphicsQuality(readGraphicsSettings())==='custom','legacy custom settings lost');
-  result.textContent='PASS: two primary controls, four presets, custom edits, independent resolution and exposure, storage and reset';
+  flushSync(()=>container.querySelector('.graphics-reset').click());
+  assert(JSON.stringify(settings)===JSON.stringify(defaultGraphicsSettings),'reset');
+  saveGraphicsSettings({...defaultGraphicsSettings,quality:{...graphicsPresets.low,bloom:true}});
+  assert(graphicsQuality(readGraphicsSettings().quality)==='custom','custom settings lost');
+  localStorage.setItem('space-graphics-settings',JSON.stringify({...defaultGraphicsSettings,quality:'high'}));
+  assert(graphicsQuality(readGraphicsSettings().quality)==='high','legacy named preset lost');
+  result.textContent='PASS: three presets, nested resolution, custom edits, independent exposure, storage and reset';
 }catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
-finally{root.unmount();localStorage.removeItem('space-graphics-settings');}
+finally{root?.unmount();localStorage.removeItem('space-graphics-settings');}
 </script></body></html>
