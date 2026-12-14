@@ -1116,7 +1116,7 @@ export function createSystemLayer(
       // These paths are navigation guides; deliberately overlay the image.
       renderer.setRenderTarget(null);
       const camera = prepareCamera(view);
-      const pending = minors.draw(renderer, camera, annotationHours, mapOpacity, constrained);
+      const pending = minors.draw(renderer, camera, annotationHours, mapOpacity, constrained, undefined, frameLights);
       orbitBatch.draw(renderer, camera, annotationHours);
       return pending;
     },

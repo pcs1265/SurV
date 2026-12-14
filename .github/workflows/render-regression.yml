@@ -123,6 +123,11 @@ jobs:
             budget: 10000
             timeout: 60
             gpu: true
+          - name: comet-tail
+            page: comet-tail-smoke
+            budget: 10000
+            timeout: 60
+            gpu: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

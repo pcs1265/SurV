@@ -1,0 +1,48 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
+<script type="module">
+import {OrthographicCamera,PerspectiveCamera,Scene,Vector3,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {createCometTail} from '/src/comet-tail.ts';
+const result=document.getElementById('result');
+let renderer,target,tail;
+try{
+  const size=256;
+  renderer=new WebGLRenderer({antialias:false});
+  renderer.setSize(size,size);
+  renderer.debug.checkShaderErrors=true;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
+  target=new WebGLRenderTarget(size,size,{depthBuffer:false});
+  const scene=new Scene(), pixels=new Uint8Array(size*size*4);
+  tail=createCometTail();
+  tail.update([0,0,0],new Vector3(-100,0,0),100,1);
+  scene.add(tail.mesh);
+  const render=camera=>{
+    camera.updateMatrixWorld(true);
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(0,0);renderer.clear();renderer.render(scene,camera);
+    renderer.readRenderTargetPixels(target,0,0,size,size,pixels);
+    const error=renderer.getContext().getError();
+    if(error!==0)throw Error('WebGL error '+error);
+  };
+  const sample=(x,y)=>{const i=(y*size+x)*4;return pixels[i]+pixels[i+1]+pixels[i+2]};
+  for(const half of [80,16]){
+    const camera=new OrthographicCamera(-half,half,half,-half,.1,1000);
+    camera.position.z=200;
+    render(camera);
+    // A horizontal scan must never fall back to black between the head and
+    // the visible tail, at both a full view and a heavily cropped zoom.
+    for(let x=132;x<Math.min(240,128+Math.floor(40/half*128));x++){
+      if(sample(x,128)<2)throw Error('gap at zoom '+half+' x='+x);
+    }
+    if(sample(120,128)!==0||sample(160,160)!==0)throw Error('outside ribbon is not transparent');
+  }
+  const perspective=new PerspectiveCamera(50,1,.1,1000);
+  perspective.position.z=100;
+  render(perspective);
+  if(sample(160,128)<2)throw Error('perspective ribbon missing');
+  tail.update([0,0,0],new Vector3(-100,0,0),100,0);
+  render(perspective);
+  if(sample(160,128)!==0)throw Error('hidden tail still visible');
+  result.textContent='PASS: continuous tail at two zooms, perspective, outside coverage and opacity';
+}catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
+finally{tail?.dispose();target?.dispose();renderer?.dispose();}
+</script></body></html>
