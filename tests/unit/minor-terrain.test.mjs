@@ -36,7 +36,16 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   layer.update(camera, 0, [], 800);
   const [mesh] = scene.children;
   const { position, normal } = mesh.geometry.attributes;
-  assert.ok(mesh.geometry.index.count > 4 * position.count);
+  assert.equal(mesh.receivers.count, 81920);
+  assert.equal(position.count, 3 * mesh.receivers.count);
+  const shared = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const key = [position.getX(i), position.getY(i), position.getZ(i)].join(',');
+    const n = [normal.getX(i), normal.getY(i), normal.getZ(i)];
+    if (shared.has(key)) assert.deepEqual(shared.get(key), n);
+    else shared.set(key,n);
+  }
+  assert.equal(shared.size, 40962);
   let extent = 0;
   for (let i = 0; i < position.count; i++) {
     const length = v => Math.hypot(v.getX(i), v.getY(i), v.getZ(i));
@@ -47,7 +56,7 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   let disposed = 0;
   mesh.geometry.addEventListener('dispose', () => disposed++);
   mesh.material.addEventListener('dispose', () => disposed++);
-  mesh.material.uniforms.occlusionTree.value.addEventListener('dispose', () => disposed++);
+  mesh.receivers.texture.addEventListener('dispose', () => disposed++);
   layer.update(camera, 0, [], 800);
   assert.equal(scene.children[0], mesh);
   layer.clear();

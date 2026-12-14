@@ -1,273 +1,183 @@
-import { DataTexture, FloatType, RedFormat, RGBAFormat, type Matrix3, type BufferGeometry } from 'three';
+import { DataTexture, FloatType, RGBAFormat, Vector3, type BufferGeometry } from 'three';
 
-// unitSphere emits the four children of each face consecutively. Group
-// those ranges directly, keeping the index order of the rendered mesh.
-// Each box stores its subtree end so a shader can skip it without a stack.
-export function createOcclusionTree(geometry: BufferGeometry) {
-  const position = geometry.getAttribute('position');
-  const index = geometry.index;
-  const triangles = (index?.count ?? position.count) / 3;
-  if (!Number.isInteger(triangles) || triangles <= 0) throw new Error('Expected a nonempty triangle mesh');
-  const width = row;
-  // Each leaf holds one group of sibling faces. Two RGBA texels encode
-  // each node's bounds, escape index and leaf triangle count.
-  const leaves = Math.ceil(triangles / 4);
-  const height = Math.ceil((3 * triangles + 2 * (2 * leaves - 1)) / width);
-  const data = new Float32Array(width * height * 4);
-  let cursor = 0;
-  function write(first: number, end: number) {
-    const node = cursor;
-    cursor += 8;
-    if (end - first > 4) {
-      // Split on powers of two so no four-face group straddles a box.
-      const mid = first + 2 ** Math.floor(Math.log2(end - first - 1));
-      const left = write(first, mid);
-      const right = write(mid, end);
-      for (let i = 0; i < 3; i++) {
-        data[node+i] = Math.min(data[left+i], data[right+i]);
-        data[node+4+i] = Math.max(data[left+4+i], data[right+4+i]);
-      }
-    } else {
-      data[node+7] = end - first;
-      data.fill(Infinity, node, node + 3);
-      data.fill(-Infinity, node + 4, node + 7);
-      for (let v = first * 3; v < end * 3; v++) {
-        const vertex = index ? index.getX(v) : v;
-        for (let i = 0; i < 3; i++) {
-          const value = position.getComponent(vertex, i);
-          data[cursor+i] = value;
-          data[node+i] = Math.min(data[node+i], value);
-          data[node+4+i] = Math.max(data[node+4+i], value);
-        }
-        cursor += 4;
-      }
-      // Use the spare w channels of the three vertex texels for a unit
-      // face normal. The light can reject entire leaves before upload.
-      for (let k = node + 8; k < cursor; k += 12) {
-        const x = data[k+4]-data[k], y = data[k+5]-data[k+1], z = data[k+6]-data[k+2];
-        const u = data[k+8]-data[k], v = data[k+9]-data[k+1], w = data[k+10]-data[k+2];
-        const a = y*w-z*v, b = z*u-x*w, c = x*v-y*u;
-        const len = Math.sqrt(a*a+b*b+c*c) || 1;
-        data[k+3] = a/len;
-        data[k+7] = b/len;
-        data[k+11] = c/len;
-      }
+export const tableWidth = 512;
+
+// Three positions per face, with the geometric normal in their spare lanes.
+// Render vertices retain the original smooth normals for shading.
+export function surfaceTable(geometry: BufferGeometry) {
+  const pos = geometry.getAttribute('position');
+  const count = (geometry.index?.count ?? pos.count) / 3;
+  if (!Number.isInteger(count) || count <= 0) throw Error('Expected a nonempty triangle mesh');
+  const rows = Math.ceil(count / tableWidth);
+  const data = new Float32Array(tableWidth * rows * 12);
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  for (let i = 0; i < count; i++) {
+    for (let j = 0; j < 3; j++) {
+      const v = i*3+j;
+      const p = j === 0 ? a : j === 1 ? b : c;
+      p.fromBufferAttribute(pos, geometry.index?.getX(v) ?? v).toArray(data, 12*i+4*j);
     }
-    data[node+3] = cursor / 4;
-    return node;
+    b.sub(a).cross(c.sub(a)).normalize();
+    data[12*i+3] = b.x;
+    data[12*i+7] = b.y;
+    data[12*i+11] = b.z;
   }
-  write(0, triangles);
-  const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  const texture = new DataTexture(data, tableWidth*3, rows, RGBAFormat, FloatType);
   texture.needsUpdate = true;
-  return texture;
+  return { data, count, rows, texture };
 }
 
-export const shadowTileSide = 96;
-const cells = shadowTileSide;
-const tileCount = cells * cells;
-const row = 1024;
+export type SurfaceTable = ReturnType<typeof surfaceTable>;
+export type Triangles = Pick < SurfaceTable, 'count' | 'rows' | 'data'>;
 
-// Project a cut through the tree onto the plane normal to the light.
-// In a unit sphere a ray travels at most two radii, so its transverse
-// displacement from the central ray cannot exceed 2 sin(angular radius).
-export function createShadowTiles(tree: DataTexture) {
-  const nodes = tree.image.data as Float32Array;
-  const data = new Float32Array(row * 256);
-  const texture = new DataTexture(data, row, data.length / row, RedFormat, FloatType);
-  const cursors = new Int32Array(tileCount);
-  // One five-integer rectangle per leaf at most. A leaf stores two box
-  // texels followed by four triangles of three texels each.
-  const leafSize = 14;
-  const ranges = new Int32Array(Math.ceil(nodes[3] / leafSize) * 5);
-  const last = new Float64Array(9);
-  let extent = -1;
+const side = 64;
+const scale = side/2;
 
-  function update(view: Matrix3, spread: number) {
-    // Once the cone extends beyond a tile in every direction, the
-    // lists overlap heavily. Use one shared subtree for every tile.
-    if (spread * cells >= 1) {
-      if (extent === Infinity) return;
-      extent = Infinity;
-      for (let i = 0; i <= tileCount; i++) data[i] = tileCount + 1 + i;
-      data.fill(0, tileCount + 1, tileCount * 2 + 1);
-      texture.needsUpdate = true;
-      return;
+// Reject a pair only when all three vertices are behind the plane.
+// Shared vertices are exactly on the plane regardless of rounding.
+function inFront(p: Float32Array, i: number, q: Float32Array, j: number) {
+  const nx = p[i+3], ny = p[i+7], nz = p[i+11];
+  for (let k = j; k < j+12; k += 4) {
+    const x = q[k], y = q[k+1], z = q[k+2];
+    if ((x === p[i] && y === p[i+1] && z === p[i+2]) ||
+        (x === p[i+4] && y === p[i+5] && z === p[i+6]) ||
+        (x === p[i+8] && y === p[i+9] && z === p[i+10])) continue;
+    if ((x-p[i])*nx + (y-p[i+1])*ny + (z-p[i+2])*nz >= -1e-8) return true;
+  }
+  return false;
+}
+
+// The sign of each projected edge is linear in the light direction.
+// A separating edge must still separate at the extremal direction of
+// the cone. The squared bound avoids normalizing short mesh edges.
+function separates(p: Float32Array, i: number, q: Float32Array, j: number,
+  direction: Vector3, sign: number, chordSq: number) {
+  for (let k = i; k < i+12; k += 4) {
+    const end = k === i+8 ? i : k+4;
+    const x = p[k], y = p[k+1], z = p[k+2];
+    const dx = sign*(p[end]-x), dy = sign*(p[end+1]-y), dz = sign*(p[end+2]-z);
+    const nx = direction.y*dz - direction.z*dy;
+    const ny = direction.z*dx - direction.x*dz;
+    const nz = direction.x*dy - direction.y*dx;
+    const radiusSq = chordSq*(dx*dx+dy*dy+dz*dz);
+    let v = j;
+    for (; v < j+12; v += 4) {
+      const u = q[v]-x, w = q[v+1]-y, h = q[v+2]-z;
+      const d = u*nx + w*ny + h*nz;
+      if (d >= -1e-10 || d*d <= radiusSq*(u*u+w*w+h*h)) break;
     }
-    const m = view.elements;
-    // Leave a small guard band so slow rotations can reuse this index.
-    // Bound the movement of every point in the unit sphere using the
-    // difference from the stored basis, never from the preceding frame.
-    let shiftSq = 0;
-    for (let i = 0; i < 9; i++) shiftSq += (m[i] - last[i]) ** 2;
-    if (extent !== Infinity && spread <= extent && shiftSq <= (extent - spread) ** 2) return;
-    last.set(m);
-    extent = spread + .0015;
-    const pad = extent * 2 + 1e-5;
-    const scale = cells / 2;
-    let limit = leafSize;
-    let entries = 0;
-    // Coarsen the cut if a broad cone or a large mesh fills the index.
-    // Even a single root fits, and no subtree is ever dropped.
-    for (;;) {
-      entries = 0;
-      let total = tileCount + 1;
-      for (let node = 0; node < nodes[3];) {
-        const k = 4 * node;
-        const next = nodes[k + 3];
-        if (next - node > limit) {
-          node += 2;
-          continue;
+    if (v === j+12) return true;
+  }
+  return false;
+}
+
+// A projected interval can move by at most distance * tan(halfAngle).
+// Bin only entry faces. The grid is rebuilt at cone crossings, never on
+// camera motion. Exact half planes and disk coverage are evaluated on GPU.
+export function createFootprints(receivers: Triangles, casters: Triangles) {
+  const layers = 16;
+  const head = new Int32Array(side*side*layers);
+  const ceiling = new Float32Array(side*side);
+  const seen = new Int32Array(casters.count);
+  const bounds = new Float32Array(casters.count*5);
+  let links = new Int32Array(casters.count*6);
+  let pairs = new Uint32Array(4096);
+  const ranges = new Uint32Array(tableWidth*receivers.rows*2);
+  const x = new Vector3(), y = new Vector3();
+  const lastAxis = new Vector3();
+  let lastChord = -1;
+  function build(axis: Vector3, chord: number, first = 0, end = receivers.count) {
+    const cosine = 1-chord*chord/2;
+    const slope = cosine > 0 ? Math.sqrt(1-cosine*cosine)/cosine : Infinity;
+    x.set(0, 1, 0);
+    if (Math.abs(axis.y) > .95) x.set(1, 0, 0);
+    x.cross(axis).normalize();
+    y.crossVectors(axis, x);
+    const reuseGrid = lastChord === chord && lastAxis.equals(axis);
+    if (!reuseGrid) {
+      head.fill(-1);
+      ceiling.fill(-Infinity);
+    }
+    seen.fill(-1);
+    let cursor = 0, count = 0;
+    for (const binning of [true, false]) {
+      if (binning && reuseGrid) continue;
+      const table = binning ? casters : receivers;
+      const p = table.data;
+      for (let face = binning ? 0 : first; face < (binning ? table.count : end); face++) {
+        const i = face*12;
+        if (!binning) {
+          ranges[2*(face-first)] = count;
+          ranges[2*(face-first)+1] = 0;
         }
-        // An outside ray must enter the closed mesh before it can exit.
-        // Keep every leaf that can contain an entry for any disk sample.
-        if (nodes[k+7]) {
-          let include = false;
-          for (let i = k + 11; i < next * 4; i += 12) {
-            if (m[2]*nodes[i] + m[5]*nodes[i+4] + m[8]*nodes[i+8] <= extent + 1e-6) {
-              include = true;
-              break;
+        const dot = p[i+3]*axis.x+p[i+7]*axis.y+p[i+11]*axis.z;
+        if (binning ? dot > chord : dot < -chord) continue;
+        let l = Infinity, r = -Infinity, b = Infinity, t = -Infinity, near = Infinity, far = -Infinity;
+        for (let v = i; v < i+12; v += 4) {
+          const u = p[v]*x.x+p[v+1]*x.y+p[v+2]*x.z;
+          const w = p[v]*y.x+p[v+1]*y.y+p[v+2]*y.z;
+          const d = p[v]*axis.x+p[v+1]*axis.y+p[v+2]*axis.z;
+          l = Math.min(l, u); r = Math.max(r, u); b = Math.min(b, w); t = Math.max(t, w);
+          near = Math.min(near, d); far = Math.max(far, d);
+        }
+        // Split padding at zero axial depth. For any forward pair the
+        // two pads together bound its maximum relative displacement.
+        const pad = cosine <= 0 ? 2 : Math.max(0, binning ? far : -near)*slope+1e-6;
+        const left = Math.max(0, Math.min(side-1, Math.floor((1+l-pad)*scale)));
+        const right = Math.max(0, Math.min(side-1, Math.floor((1+r+pad)*scale)));
+        const bottom = Math.max(0, Math.min(side-1, Math.floor((1+b-pad)*scale)));
+        const top = Math.max(0, Math.min(side-1, Math.floor((1+t+pad)*scale)));
+        const slice = cosine <= 0 ? 0 : Math.min(layers-1, Math.max(0,
+          Math.floor((1+(binning ? far+1e-6 : near))*layers/2)));
+        if (binning) {
+          const k = face*5;
+          bounds[k] = l; bounds[k+1] = r; bounds[k+2] = b; bounds[k+3] = t; bounds[k+4] = far;
+        }
+        for (let v = bottom; v <= top; v++) for (let u = left; u <= right; u++) {
+          const cell = v*side+u;
+          if (binning) {
+            if (cursor === links.length) {
+              const next = new Int32Array(cursor*2);
+              next.set(links);
+              links = next;
             }
-          }
-          if (!include) { node = next; continue; }
-        }
-        const dx = (nodes[k+4] - nodes[k]) * .5;
-        const dy = (nodes[k+5] - nodes[k+1]) * .5;
-        const dz = (nodes[k+6] - nodes[k+2]) * .5;
-        const x = nodes[k] + dx, y = nodes[k+1] + dy, z = nodes[k+2] + dz;
-        const u = m[0]*x + m[3]*y + m[6]*z + 1;
-        const v = m[1]*x + m[4]*y + m[7]*z + 1;
-        const du = Math.abs(m[0])*dx + Math.abs(m[3])*dy + Math.abs(m[6])*dz + pad;
-        const dv = Math.abs(m[1])*dx + Math.abs(m[4])*dy + Math.abs(m[7])*dz + pad;
-        const left = Math.max(0, Math.floor((u-du)*scale));
-        const right = Math.min(cells-1, Math.floor((u+du)*scale));
-        const bottom = Math.max(0, Math.floor((v-dv)*scale));
-        const top = Math.min(cells-1, Math.floor((v+dv)*scale));
-        total += (right-left+1)*(top-bottom+1);
-        if (total > data.length) break;
-        ranges[entries++] = node;
-        ranges[entries++] = left;
-        ranges[entries++] = right;
-        ranges[entries++] = bottom;
-        ranges[entries++] = top;
-        node = next;
-      }
-      if (total <= data.length) break;
-      limit = 2 * limit + 2;
-    }
-    // Prefix sums put all candidates for a tile in one contiguous run.
-    // The first tileCount + 1 entries store the run boundaries.
-    cursors.fill(0);
-    for (let i = 0; i < entries; i += 5) {
-      for (let y = ranges[i+3]; y <= ranges[i+4]; y++) {
-        for (let x = ranges[i+1]; x <= ranges[i+2]; x++) cursors[y*cells+x]++;
-      }
-    }
-    let start = tileCount + 1;
-    for (let i = 0; i < tileCount; i++) {
-      const count = cursors[i];
-      data[i] = cursors[i] = start;
-      start += count;
-    }
-    data[tileCount] = start;
-    for (let i = 0; i < entries; i += 5) {
-      for (let y = ranges[i+3]; y <= ranges[i+4]; y++) {
-        for (let x = ranges[i+1]; x <= ranges[i+2]; x++) data[cursors[y*cells+x]++] = ranges[i];
-      }
-    }
-    texture.needsUpdate = true;
-  }
-  return { texture, update };
-}
-
-export const minorOcclusionShader = /* glsl */ `
-  uniform highp sampler2D occlusionTree;
-
-  uniform highp sampler2D tilesA, tilesB;
-  int tileEntry(int offset, int i) {
-    ivec2 coord = ivec2(i % ${row}, i / ${row});
-    return int(offset == 0 ? texelFetch(tilesA, coord, 0).r : texelFetch(tilesB, coord, 0).r);
-  }
-
-  vec4 treeEntry(int i) {
-    const int width = ${row};
-    return texelFetch(occlusionTree, ivec2(i % width, i / width), 0);
-  }
-
-  // Resolve all ambiguous disk rays together. The triangle and ray
-  // origin are common, so only the edge-plane tests vary across rays.
-  int rejectBlocked(int i, vec3 origin, int offset, int count, int mask, vec3 axis, float chord) {
-    vec3 a = treeEntry(i).xyz - origin;
-    vec3 b = treeEntry(i + 1).xyz - origin;
-    vec3 c = treeEntry(i + 2).xyz - origin;
-    float height = dot(a, cross(b-a, c-a));
-    vec3 ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
-    mat3 edges = -transpose(mat3(ab, bc, ca));
-    // Reject the whole stellar disk when it lies beyond any triangle edge.
-    vec3 center = edges * axis;
-    vec3 radius = chord * vec3(length(ab), length(bc), length(ca));
-    if (any(lessThan(center, -radius))) return mask;
-    vec3 lower = center - radius;
-    // The hit distance is the triple product divided by the sum of the
-    // three projected edge weights. Exclude the receiving face itself.
-    const float minHit = .00001;
-    // Only entry faces can block an outside ray. Exit faces have a
-    // nonpositive bound and cannot pass the positive weight test.
-    float distanceBound = -height / minHit;
-    if (distanceBound <= lower.x + lower.y + lower.z) return mask;
-    if (all(greaterThanEqual(lower, vec3(0.))) &&
-        distanceBound > dot(center + radius, vec3(1.))) return 0;
-    for (int j = 0; j < count; j++) {
-      int bit = 1 << j;
-      if ((mask & bit) == 0) continue;
-      vec3 w = edges * transpose(lightViews[offset+j])[2];
-      if (min(w.x, min(w.y, w.z)) >= 0. && distanceBound > w.x + w.y + w.z)
-        mask ^= bit;
-    }
-    return mask;
-  }
-
-  int visibleRays(vec3 origin, int offset, int count, float spread, int mask) {
-    vec3 ray = transpose(lightViews[offset])[2];
-    // A single ambiguous direction needs no cone expansion.
-    if ((mask & (mask - 1)) == 0) {
-      for (int i = 0; i < count; i++) {
-        if ((mask & (1 << i)) != 0) ray = transpose(lightViews[offset+i])[2];
-      }
-      spread = 0.;
-    }
-    // Bound changes in projected edge weights by the chord to the limb.
-    float chord = spread * sqrt(2. / (1. + sqrt(max(0., 1. - spread * spread))));
-    vec3 inv = 1. / mix(vec3(1e-12), ray, greaterThan(abs(ray), vec3(1e-12)));
-    vec2 uv = (lightViews[offset] * origin).xy * .5 + .5;
-    ivec2 tile = clamp(ivec2(uv * ${cells}.), ivec2(0), ivec2(${cells-1}));
-    int id = tile.y * ${cells} + tile.x;
-    int slot = tileEntry(offset, id), stop = tileEntry(offset, id+1);
-    while (slot < stop) {
-      int node = tileEntry(offset, slot++);
-      int end = int(treeEntry(node).w);
-      do {
-        vec4 lo = treeEntry(node), hi = treeEntry(node + 1);
-        // A box at distance d can be reached by any of the remaining
-        // rays only if it is within d * sin(angular radius) of the axis.
-        float margin = spread * length(max(abs(lo.xyz - origin), abs(hi.xyz - origin))) + 1e-6;
-        vec3 a = (lo.xyz - origin - margin) * inv;
-        vec3 b = (hi.xyz - origin + margin) * inv;
-        vec3 nearT = min(a, b), farT = max(a, b);
-        float enter = max(0., max(nearT.x, max(nearT.y, nearT.z)));
-        float leave = min(farT.x, min(farT.y, farT.z));
-        if (leave >= enter) {
-          if (hi.w == 0.) {
-            node += 2;
+            links[cursor] = face;
+            ceiling[cell] = Math.max(ceiling[cell], far);
+            links[cursor+1] = head[cell*layers+slice];
+            head[cell*layers+slice] = cursor;
+            cursor += 2;
             continue;
           }
-          for (int i = 0; i < int(hi.w); i++) {
-            mask = rejectBlocked(node + 2 + i * 3, origin, offset, count, mask, ray, chord);
-            if (mask == 0) return 0;
+          // Skip entire depth slices behind the receiver.
+          if (ceiling[cell] < near-1e-6 && cosine > 0) continue;
+          for (let z = slice; z < layers; z++) for (let link = head[cell*layers+z]; link >= 0; link = links[link+1]) {
+            const blocker = links[link];
+            if (seen[blocker] === face) continue;
+            seen[blocker] = face;
+            const k = 5*blocker;
+            const depth = bounds[k+4]-near;
+            if (depth < -1e-6 && cosine > 0) continue;
+            const margin = cosine > 0 ? Math.max(0, depth)*slope+1e-6 : Infinity;
+            if (bounds[k] > r+margin || bounds[k+1] < l-margin || bounds[k+2] > t+margin || bounds[k+3] < b-margin) continue;
+            if (!inFront(p, i, casters.data, 12*blocker) || !inFront(casters.data, 12*blocker, p, i)) continue;
+            if (separates(p, i, casters.data, 12*blocker, axis, 1, chord*chord) ||
+                separates(casters.data, 12*blocker, p, i, axis, -1, chord*chord)) continue;
+            if (count*2 === pairs.length) {
+              const next = new Uint32Array(pairs.length*2);
+              next.set(pairs);
+              pairs = next;
+            }
+            pairs[count*2] = face;
+            pairs[count*2+1] = blocker;
+            count++;
           }
         }
-        node = int(lo.w);
-      } while (node < end);
+        if (!binning) ranges[2*(face-first)+1] = count-ranges[2*(face-first)];
+      }
     }
-    return mask;
+    lastAxis.copy(axis);
+    lastChord = chord;
+    return { pairs, ranges, count };
   }
-`;
+  return { build };
+}

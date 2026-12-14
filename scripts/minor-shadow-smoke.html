@@ -5,7 +5,7 @@
 <script type="module">
 import { BoxGeometry, Mesh, OrthographicCamera, PlaneGeometry, ShaderMaterial, Vector3,
   WebGLRenderer, WebGLRenderTarget } from 'three';
-import { createOcclusionTree } from '/src/minor-occlusion.ts';
+import { surfaceTable } from '/src/minor-occlusion.ts';
 import { createMinorShadow, diskDirections, diskSamples, minorShadowShader } from '/src/minor-shadow.ts';
 
 // A blocker with known edges above a horizontal receiver. Read a strip
@@ -13,38 +13,41 @@ import { createMinorShadow, diskDirections, diskSamples, minorShadowShader } fro
 const result = document.getElementById('result');
 const renderer = new WebGLRenderer();
 const blocker = new BoxGeometry(.4, .4, .1).translate(0, 0, .45);
-const tree = createOcclusionTree(blocker);
-const shadow = createMinorShadow(blocker, tree);
+const plane = new PlaneGeometry().toNonIndexed();
+const receivers = surfaceTable(plane), casters = surfaceTable(blocker);
+const shadow = createMinorShadow(receivers, casters);
+const companion = createMinorShadow(receivers, casters);
 const target = new WebGLRenderTarget(101, 1);
 const camera = new OrthographicCamera(-.5, .5, .5, -.5, 0, 2);
 camera.position.z = 1;
-const plane = new PlaneGeometry();
+
 const material = new ShaderMaterial({
   uniforms: {
-    occlusionTree: { value: tree },
-    lightViews: { value: [...shadow.views, ...shadow.views] },
-    tilesA: shadow.tileMap,
-    diskA: shadow.disk,
-    depthA: shadow.map, countA: shadow.count,
+    rays: { value: [...shadow.rays, ...companion.rays] },
+    rangesA: shadow.ranges, edgesA: shadow.edges, diskA: shadow.disk, countA: shadow.count,
+    rangesB: companion.ranges, edgesB: companion.edges, diskB: companion.disk, countB: companion.count,
   },
   vertexShader: `
-    varying vec3 local;
+    flat out int surface;
+    varying vec3 weights;
     void main() {
-      local = position;
+      surface = gl_VertexID / 3;
+      weights = vec3(0.);
+      weights[gl_VertexID % 3] = 1.;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
     }`,
   fragmentShader: `
-    varying vec3 local;
     ${minorShadowShader}
     void main() {
       vec3 n = vec3(0., 0., 1.);
-      float light = directLight(depthA, 0, countA, n, n);
-      gl_FragColor = vec4(light, light, light, 1.);
+      float light = directLight(rangesA, edgesA, 0, countA, n, n);
+      float other = directLight(rangesB, edgesB, ${diskSamples}, countB, n, n);
+      gl_FragColor = vec4(light, other, 0., 1.);
     }`,
 });
 const receiver = new Mesh(plane, material);
 function profile(sine) {
-  shadow.update(renderer, new Vector3(0, 0, 1), sine, 400);
+  shadow.update(renderer, new Vector3(0, 0, 1), sine);
   renderer.render(receiver, camera);
   const pixels = new Uint8Array(101 * 4);
   renderer.readRenderTargetPixels(target, 0, 0, 101, 1, pixels);
@@ -75,7 +78,7 @@ try {
   // sub-texel spacing, including partially illuminated receivers.
   const axis = new Vector3(0, 0, 1);
   const rays = diskDirections(axis, .002, diskSamples);
-  shadow.update(renderer, axis, .002, 400);
+  shadow.update(renderer, axis, .002);
   camera.left = .19;
   camera.right = .21;
   camera.updateProjectionMatrix();
@@ -89,6 +92,23 @@ try {
     const expected = 255 * lit.reduce((sum, ray) => sum + ray.z, 0) / diskSamples;
     if (Math.abs(strip[i*4] - expected) > 1) throw Error('Disk visibility mismatch at pixel ' + i);
   }
+  // Move only the companion through the same sub-texel edge. The first
+  // light must retain its narrow-disk profile even across a reversal.
+  const pair = new Uint8Array(strip.length);
+  for (const slope of [.003, .009, -.008, .001]) {
+    const direction = new Vector3(slope, 0, 1).normalize();
+    companion.update(renderer, direction, 0);
+    renderer.render(receiver, camera);
+    renderer.readRenderTargetPixels(target, 0, 0, 101, 1, pair);
+    for (let i = 0; i < 101; i++) {
+      const x = .19 + .02 * (i + .5) / 101;
+      const edge = x + (slope > 0 ? .4 : .5) * slope - .2;
+      if (pair[4*i] !== strip[4*i]) throw Error('Companion invalidated the primary');
+      if (Math.abs(edge) > 1e-6 && pair[4*i+1] !== (edge > 0 ? 255 : 0)) {
+        throw Error('Companion edge mismatch at pixel ' + i);
+      }
+    }
+  }
   result.textContent = 'PASS ' + widths.join(', ');
 } catch (error) {
   result.textContent = 'FAIL ' + error.message;
@@ -96,9 +116,11 @@ try {
 } finally {
   renderer.setRenderTarget(null);
   shadow.dispose();
+  companion.dispose();
   blocker.dispose();
   plane.dispose();
-  material.uniforms.occlusionTree.value.dispose();
+  receivers.texture.dispose();
+  casters.texture.dispose();
   material.dispose();
   target.dispose();
   renderer.dispose();

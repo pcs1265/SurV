@@ -3,7 +3,7 @@ import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeom
   ZeroFactor, Sphere, type Camera, type Frustum, type WebGLRenderer } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shadow';
-import { createOcclusionTree } from './minor-occlusion';
+import { surfaceTable } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import type { SceneLight } from './space-scene';
@@ -45,7 +45,13 @@ function unitSphere() {
     faces = next;
   }
   mesh.setAttribute('position', new BufferAttribute(new Float32Array(points), 3));
-  mesh.setIndex(faces);
+  // Interleave the four children of each parent across shadow bands.
+  const order = new Uint16Array(faces.length);
+  for (let face = 0; face < faces.length / 3; face++) {
+    const target = (face % 4) * (faces.length / 4) + 3 * Math.floor(face / 4);
+    for (let v = 0; v < 3; v++) order[target+v] = faces[3*face+v];
+  }
+  mesh.setIndex(new BufferAttribute(order, 1));
   return mesh;
 }
 
@@ -75,25 +81,29 @@ function nucleusGeometry(body: MinorBody) {
 function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
   const comet = body.kind === 'comet';
   const geometry = nucleusGeometry(body);
-  const tree = createOcclusionTree(geometry);
-  const shadows = [createMinorShadow(geometry, tree), createMinorShadow(geometry, tree)];
+  const receivers = surfaceTable(geometry);
+  const shadows = [createMinorShadow(receivers), createMinorShadow(receivers)];
   const [a, b] = shadows;
   const material = new ShaderMaterial({
     uniforms: {
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
-      occlusionTree: { value: tree },
-      tilesA: a.tileMap, tilesB: b.tileMap,
+      edgesA: a.edges, edgesB: b.edges,
       diskA: a.disk, diskB: b.disk,
-      depthA: a.map, depthB: b.map, countA: a.count, countB: b.count,
-      lightViews: { value: [...a.views, ...b.views] },
+      rangesA: a.ranges, rangesB: b.ranges, countA: a.count, countB: b.count,
+      rays: { value: [...a.rays, ...b.rays] },
       flux: { value: [new Vector3(), new Vector3()] },
     },
     vertexShader: /* glsl */ `
+      flat out int surface;
+      varying vec3 weights;
       attribute float shade, textureStrength;
       varying float rockShade, strength;
       varying vec3 n, local;
       void main() {
+        surface = gl_VertexID / 3;
+        weights = vec3(0.);
+        weights[gl_VertexID % 3] = 1.;
         rockShade = shade;
         strength = textureStrength;
         local = position;
@@ -144,14 +154,15 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
         vec3 face = normalize(cross(dFdx(local), dFdy(local)));
         vec3 micro = normalize(N - .26 * strength * slope);
         vec3 light = vec3(${referenceSkyIrradiance.toExponential(8)});
-        light += flux[0] * directLight(depthA, 0, countA, face, micro);
-        light += flux[1] * directLight(depthB, ${diskSamples}, countB, face, micro);
+        light += flux[0] * directLight(rangesA, edgesA, 0, countA, face, micro);
+        light += flux[1] * directLight(rangesB, edgesB, ${diskSamples}, countB, face, micro);
         gl_FragColor = vec4(min(vec3(65000.), light * albedo * rockShade * dust * planetGain * radianceScale), 0.);
       }`,
   });
-  const mesh = new Mesh(geometry, material);
+  const mesh = new Mesh(geometry.toNonIndexed(), material);
+  geometry.dispose();
   mesh.scale.setScalar(body.radiusKm / earthRadiusKm);
-  return Object.assign(mesh, { shadows });
+  return Object.assign(mesh, { shadows, receivers });
 }
 
 export function createMinorLayer(scene: Scene, radianceScale: { value: number }, planetGain: { value: number }) {
@@ -197,7 +208,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     for (const rock of rocks) {
       if (!rock) continue;
       for (const shadow of rock.shadows) shadow.dispose();
-      rock.material.uniforms.occlusionTree.value.dispose();
+      rock.receivers.texture.dispose();
       rock.geometry.dispose();
       rock.material.dispose();
     }
@@ -263,7 +274,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           const distance = direction.length();
           flux.value[i].set(...light.color).multiplyScalar(light.irradiance / (distance * distance));
           direction.normalize().applyQuaternion(inverse);
-          shadow.update(renderer, direction, Math.min(1, light.radius / distance), diameter);
+          shadow.update(renderer, direction, Math.min(1, light.radius / distance));
         }
       }
     },
