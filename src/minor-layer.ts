@@ -75,13 +75,15 @@ function nucleusGeometry(body: MinorBody) {
 function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: { value: number }) {
   const comet = body.kind === 'comet';
   const geometry = nucleusGeometry(body);
-  const shadows = [createMinorShadow(geometry), createMinorShadow(geometry)];
+  const tree = createOcclusionTree(geometry);
+  const shadows = [createMinorShadow(geometry, tree), createMinorShadow(geometry, tree)];
   const [a, b] = shadows;
   const material = new ShaderMaterial({
     uniforms: {
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
-      occlusionTree: { value: createOcclusionTree(geometry) },
+      occlusionTree: { value: tree },
+      tilesA: a.tileMap, tilesB: b.tileMap,
       diskA: a.disk, diskB: b.disk,
       depthA: a.map, depthB: b.map, countA: a.count, countB: b.count,
       lightViews: { value: [...a.views, ...b.views] },
