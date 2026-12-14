@@ -3,6 +3,7 @@ import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeom
   ZeroFactor, Sphere, type Camera, type Frustum, type WebGLRenderer } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shadow';
+import { createOcclusionTree } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import type { SceneLight } from './space-scene';
@@ -80,6 +81,7 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
     uniforms: {
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
+      occlusionTree: { value: createOcclusionTree(geometry) },
       depthA: a.map, depthB: b.map, countA: a.count, countB: b.count,
       lightViews: { value: [...a.views, ...b.views] },
       flux: { value: [new Vector3(), new Vector3()] },
@@ -192,6 +194,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     for (const rock of rocks) {
       if (!rock) continue;
       for (const shadow of rock.shadows) shadow.dispose();
+      rock.material.uniforms.occlusionTree.value.dispose();
       rock.geometry.dispose();
       rock.material.dispose();
     }
