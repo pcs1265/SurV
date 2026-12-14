@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seededRandom } from '../../src/galaxy.ts';
-import { allocateBeltParticles, beltEccentricityLimit, radialDistribution, sampleAxis, sampleEccentricity,
+import { planetesimalDisk, beltEccentricityLimit, radialDistribution, sampleAxis, sampleEccentricity,
   writeBeltPosition } from '../../src/asteroid-population.ts';
 
 test('density sampling is deterministic and respects radial excursions', () => {
@@ -9,7 +9,7 @@ test('density sampling is deterministic and respects radial excursions', () => {
   const giant = { massEarth: 300, orbit: { semiMajorAxisAu: 2.3, eccentricity: .05 } };
   const make = () => {
     const random = seededRandom(123);
-    const profile = radialDistribution(interval, [giant], 1, random);
+    const profile = radialDistribution(interval, [giant], 1, planetesimalDisk(1,1,4,random));
     return Array.from({ length: 1600 }, () => {
       const a = sampleAxis(profile, random);
       const e = sampleEccentricity(a, interval, random);
@@ -25,8 +25,9 @@ test('density sampling is deterministic and respects radial excursions', () => {
 test('giant resonance lowers local radial weight but does not force it to zero', () => {
   const interval = { inner: 1.3, outer: 1.6 };
   const giant = { massEarth: 300, orbit: { semiMajorAxisAu: 2.3, eccentricity: .05 } };
-  const smooth = radialDistribution(interval, [], 1, seededRandom(44));
-  const depleted = radialDistribution(interval, [giant], 1, seededRandom(44));
+  const disk = planetesimalDisk(1,1,4,seededRandom(44));
+  const smooth = radialDistribution(interval, [], 1, disk);
+  const depleted = radialDistribution(interval, [giant], 1, disk);
   const index = Math.floor((2.3 / 2 ** (2/3) - interval.inner) / smooth.step);
   const weight = p => p.cdf[index+1] - p.cdf[index];
   assert.ok(weight(depleted) > 0 && weight(depleted) < .65 * weight(smooth));
@@ -49,12 +50,15 @@ test('map orbit approximation stays within 0.00015 semimajor axes of Kepler solu
   }
 });
 
-test('all annuli share the same deterministic particle budget', () => {
-  assert.deepEqual(allocateBeltParticles([]), []);
-  assert.deepEqual(allocateBeltParticles([1]), [1600]);
-  assert.deepEqual(allocateBeltParticles([1,1,1]), [534,533,533]);
-  const counts = allocateBeltParticles([.01,1,.5,.1]);
-  assert.equal(counts.reduce((a,b) => a+b,0),1600);
-  assert.ok(counts.every(n => n > 0));
-  assert.ok(counts[1] > counts[2] && counts[2] > counts[3]);
+test('shared disk integrates number and mass consistently over adjacent annuli', () => {
+  const disk = planetesimalDisk(1,1,4,seededRandom(44));
+  const whole = radialDistribution({inner:1,outer:2},[],1,disk);
+  const left = radialDistribution({inner:1,outer:1.5},[],1,disk);
+  const right = radialDistribution({inner:1.5,outer:2},[],1,disk);
+  assert.ok(whole.massEarth > 0 && whole.population > 0);
+  assert.ok(Math.abs(left.massEarth+right.massEarth-whole.massEarth)/whole.massEarth < 1e-4);
+  assert.ok(Math.abs(left.population+right.population-whole.population)/whole.population < 1e-4);
+  assert.notEqual(left.population,right.population);
+  const old = radialDistribution({inner:1,outer:2},[],1,{...disk,survivalFraction:disk.survivalFraction/2});
+  assert.ok(Math.abs(old.population/whole.population-.5)<1e-12);
 });

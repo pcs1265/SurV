@@ -1,34 +1,43 @@
 import type { Perturber, RadialInterval } from './orbital-stability';
 import type { Vec3 } from './space-scene';
 
-export const beltParticleLimit = 1600;
 export const beltEccentricityLimit = .04;
 const bins = 128;
 const tau = 2 * Math.PI;
 
-// Exact total, deterministic tie-breaking; each nonempty annulus gets a
-// representative point before distributing the remaining budget by weight.
-export function allocateBeltParticles(weights: readonly number[]): number[] {
-  if (!weights.length) return [];
-  if (weights.length > beltParticleLimit) throw new RangeError('Too many belts');
-  const total = weights.reduce((sum,w) => sum + w, 0);
-  const remaining = beltParticleLimit - weights.length;
-  const shares = weights.map(w => remaining * (total > 0 ? w / total : 1 / weights.length));
-  const counts = shares.map(share => 1 + Math.floor(share));
-  const order = shares.map((share,index) => ({ index, fraction: share - Math.floor(share) }))
-    .sort((a,b) => b.fraction - a.fraction || a.index - b.index);
-  const left = beltParticleLimit - counts.reduce((sum,n) => sum + n, 0);
-  for (let i = 0; i < left; i++) counts[order[i].index]++;
-  return counts;
+const auMetres = 149597870700;
+const earthMassKg = 5.9722e24;
+// Explicit population convention: radii 1–200 km, differential size
+// distribution dN/dR proportional to R^-3.5. These are model priors, not
+// measurements or a claim that all survivors have this size distribution.
+const radiusMinM = 1000, radiusMaxM = 200000;
+const meanRadiusCubed = 5 * (Math.sqrt(radiusMaxM) - Math.sqrt(radiusMinM)) /
+  (radiusMinM ** -2.5 - radiusMaxM ** -2.5);
+
+export interface DiskModel {
+  slope: number;
+  characteristicRadius: number;
+  snowLineAu: number;
+  solidSurfaceDensity: number; // kg/m² at 1 AU before depletion
+  survivalFraction: number;
 }
 
-// A deliberately bounded, uncalibrated density proxy, not a reconstruction of
-// the primordial disk or a prediction of the actual number/mass of asteroids.
-// The annular mass element is proportional to r * surface density.
+// One coherent disk per orbital host. Current luminosity is only a proxy
+// for the formation-era snow line. Depletion and normalization are uncertain
+// procedural priors, not calibrated predictions of individual systems.
+export function planetesimalDisk(hostMass: number, luminosity: number, ageGyr: number, random: () => number): DiskModel {
+  return {
+    slope: .5 + random(),
+    characteristicRadius: 15 + 35 * random(),
+    snowLineAu: 2.7 * Math.sqrt(Math.max(.001, luminosity)),
+    solidSurfaceDensity: 70 * hostMass * 10 ** (random() - .5),
+    survivalFraction: 10 ** (-3 + 2 * random() - 1) / (1 + Math.max(0, ageGyr)),
+  };
+}
+
 export function radialDistribution(interval: RadialInterval, planets: readonly Perturber[],
-  hostMassSolar: number, random: () => number) {
-  const slope = .5 + random();
-  const characteristicRadius = 15 + 35 * random();
+  hostMassSolar: number, disk: DiskModel) {
+  const { slope, characteristicRadius, snowLineAu, solidSurfaceDensity, survivalFraction } = disk;
   const step = (interval.outer - interval.inner) / bins;
   const gaps: { axis: number; width: number; depth: number }[] = [];
   // Interior giant-planet resonances analogous to the main-belt gaps.
@@ -45,6 +54,7 @@ export function radialDistribution(interval: RadialInterval, planets: readonly P
     }
   }
   const cdf = new Float64Array(bins + 1);
+  let massKg = 0;
   for (let i = 0; i < bins; i++) {
     const a = interval.inner + (i + .5) * step;
     let weight = a ** (1 - slope) * Math.exp(-((a / characteristicRadius) ** (2 - slope)));
@@ -52,9 +62,16 @@ export function radialDistribution(interval: RadialInterval, planets: readonly P
       const d = (a - gap.axis) / gap.width;
       weight *= 1 - gap.depth * Math.exp(-.5 * d * d);
     }
-    cdf[i + 1] = cdf[i] + weight;
+    // Smooth ice enhancement around the approximate formation snow line.
+    const ice = 1 / (1 + Math.exp(-8 * (a / snowLineAu - 1)));
+    const solidMass = weight * (1 + 2 * ice) * solidSurfaceDensity * survivalFraction
+      * tau * auMetres ** 2 * step;
+    const meanBodyMass = 4 * Math.PI / 3 * (3000 - 1400 * ice) * meanRadiusCubed;
+    massKg += solidMass;
+    cdf[i + 1] = cdf[i] + solidMass / meanBodyMass;
   }
-  return { cdf, step, inner: interval.inner };
+  return { cdf, step, inner: interval.inner, massEarth: massKg / earthMassKg,
+    population: cdf[bins] };
 }
 
 export function sampleAxis(profile: ReturnType<typeof radialDistribution>, random: () => number) {

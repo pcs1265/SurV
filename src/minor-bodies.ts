@@ -1,8 +1,8 @@
 import { seededRandom, type StarSystem } from './galaxy';
 import { binaryStabilityLimits } from './binary-stability';
 import { interplanetaryGaps } from './orbital-stability';
-import { allocateBeltParticles, radialDistribution, sampleAxis, sampleEccentricity, type BeltParticle } from './asteroid-population';
-import { auInSceneUnits, orbitalPeriodHours, orbitBasis, planetPosition, solarRadiusAu, type Orbit } from './stellar-system';
+import { planetesimalDisk, radialDistribution, sampleAxis, sampleEccentricity, type BeltParticle } from './asteroid-population';
+import { auInSceneUnits, orbitalPeriodHours, orbitBasis, planetPosition, solarRadiusAu, luminosityOf, type Orbit } from './stellar-system';
 import type { Vec3 } from './space-scene';
 
 export type MinorHost = 'primary' | 'barycenter';
@@ -25,6 +25,7 @@ export interface AsteroidBelt {
   host: MinorHost;
   axis: number;
   width: number;
+  profile: ReturnType<typeof radialDistribution>;
 }
 interface HostModel {
   id: MinorHost;
@@ -54,10 +55,13 @@ function generate(system: StarSystem) {
     const inner = Math.max(6 * star.radiusSolar * solarRadiusAu,
       id === 'barycenter' && limits ? 1.25 * limits.circumbinaryInnerAu : 0);
     const outer = id === 'primary' ? .8 * limits!.primaryOuterAu : Infinity;
+    const disk = planetesimalDisk(mass, id === 'primary' ? luminosityOf(star) : system.luminosity,
+      star.ageGyr, seededRandom(seed ^ (id === 'primary' ? 0x79cdb : 0x253f7)));
     const belts = interplanetaryGaps(planets, mass, { inner, outer }).map((gap, index) => {
       const axis = (gap.inner + gap.outer) / 2;
-      return { id: id + '-' + (index + 1), host: id, axis,
-        width: Math.min(.14 * axis, (gap.outer - gap.inner) * .32) };
+      const width = Math.min(.14 * axis, (gap.outer - gap.inner) * .32);
+      const profile = radialDistribution({ inner: axis-width, outer: axis+width }, planets, mass, disk);
+      return { id: id + '-' + (index + 1), host: id, axis, width, profile };
     });
     hosts.push({ id, mass, inner, outer, belts,
       planetExtent: Math.max(...planets.map(({ orbit }) => orbit.semiMajorAxisAu * (1 + orbit.eccentricity))),
@@ -129,20 +133,17 @@ export function minorScene(system: StarSystem, primaryAt: (hours: number) => Vec
       basisAt: (hours: number) => orbitBasis(body.orbit, hours, mass),
     };
   });
-  // A single system-wide point budget, apportioned by a bounded radial span
-  // proxy rather than claiming to know the physical number of asteroids.
-  const counts = allocateBeltParticles(model.belts.map(belt => belt.width / belt.axis));
   const comet = targets.find(body => body.kind === 'comet');
   const groups = model.hosts.map(host => {
-    const belt: BeltParticle[] = [];
-    const planets = system.planets.filter(p => (p.orbitCenter === 'primary') === (host.id === 'primary'));
-    for (const annulus of host.belts) {
+    // Only compact physical profiles exist until a visible guide requests
+    // samples. Indexed seeds give stable prefixes across LOD changes.
+    const annuli = host.belts.map(annulus => {
       const index = model.belts.indexOf(annulus);
-      const random = seededRandom(model.seed ^ 0x54a216 ^ Math.imul(index + 1, 0x9e3779b9));
       const interval = { inner: annulus.axis - annulus.width, outer: annulus.axis + annulus.width };
-      const profile = radialDistribution(interval, planets, host.mass, random);
-      for (let i = 0; i < counts[index]; i++) {
-        const semiMajorAxisAu = sampleAxis(profile, random);
+      return { ...annulus, sampleAt(sample: number): BeltParticle {
+        const random = seededRandom(model.seed ^ 0x54a216 ^ Math.imul(index + 1, 0x9e3779b9)
+          ^ Math.imul(sample + 1, 0x85ebca6b));
+        const semiMajorAxisAu = sampleAxis(annulus.profile, random);
         const eccentricity = sampleEccentricity(semiMajorAxisAu, interval, random);
         const orbit = {
           semiMajorAxisAu, eccentricity,
@@ -150,15 +151,15 @@ export function minorScene(system: StarSystem, primaryAt: (hours: number) => Vec
           ascendingNodeDegrees: host.node + (random() - random()) * 4,
           periapsisDegrees: random() * 360, epochMeanAnomalyDegrees: 0,
         };
-        belt.push({ basis: orbitBasis(orbit, 0, host.mass), period: orbitalPeriodHours(orbit, host.mass),
-          eccentricity, phase: random() * 2 * Math.PI });
-      }
-    }
+        return { basis: orbitBasis(orbit, 0, host.mass), period: orbitalPeriodHours(orbit, host.mass),
+          eccentricity, phase: random() * 2 * Math.PI };
+      } };
+    });
     const localComet = comet?.host === host.id ? comet : undefined;
     const largest = host.belts.reduce<AsteroidBelt | undefined>((a,b) => !a || b.width > a.width ? b : a, undefined);
-    return { host: host.id, belt, centerAt: centerFor(host.id), comet: localComet,
+    return { host: host.id, annuli, centerAt: centerFor(host.id), comet: localComet,
       tailAxis: (largest?.axis ?? localComet?.orbit.semiMajorAxisAu ?? 0) * auInSceneUnits };
-  }).filter(group => group.belt.length || group.comet);
+  }).filter(group => group.annuli.length || group.comet);
   return { targets, groups };
 }
 export type MinorScene = NonNullable<ReturnType<typeof minorScene>>;

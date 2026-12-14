@@ -480,7 +480,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       // Annotations are display-space graphics, never part of the radiance
       // capture, exposure histogram or bloom extraction.
       if (progress !== 0 && local && (!sample || sample.drawSystem)) {
-        systemLayer.drawAnnotations(sample?.view ?? local.camera);
+        // Progressive guide sampling needs display-only frames, not a new HDR capture.
+        if (systemLayer.drawAnnotations(sample?.view ?? local.camera)) invalidate();
       }
       if (profile) {
         const postEnded = performance.now();

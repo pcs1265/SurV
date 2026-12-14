@@ -39,17 +39,21 @@ test('catalog candidates respect host-specific exclusions and keep legacy target
   assert.deepEqual(minorSystem(orionSystem).bodies.map(b => b.id), ['asteroid-1','asteroid-2','comet-1']);
 });
 
-test('every host shares the system point budget and translates on its own trajectory', () => {
+test('host-local samples are deterministic, lazy and translate on their own trajectory', () => {
   const origin = h => [h, 2, -3];
   for (const s of systems.filter(s => s.star)) {
     const scene = minorScene(s, origin);
     const model = minorSystem(s);
     assert.ok(scene.groups.length <= 2);
-    assert.equal(scene.groups.reduce((n,g) => n + g.belt.length, 0), model.belts.length ? 1600 : 0);
+    assert.equal(scene.groups.reduce((n,g) => n+g.annuli.length,0),model.belts.length);
     for (const group of scene.groups) {
       assert.deepEqual(group.centerAt(12), group.host === 'primary' ? origin(12) : [0,0,0]);
       if (group.comet) assert.equal(group.comet.host, group.host);
-      for (const { basis: [a,b], period, eccentricity, phase } of group.belt) {
+      for (const annulus of group.annuli) {
+        assert.ok(annulus.profile.population > 0 && annulus.profile.massEarth > 0);
+        assert.deepEqual(annulus.sampleAt(5),annulus.sampleAt(5));
+        for (let i=0;i<64;i++) {
+        const { basis: [a,b], period, eccentricity, phase } = annulus.sampleAt(i);
         assert.ok(period > 0 && eccentricity >= 0 && eccentricity <= .04);
         assert.ok(phase >= 0 && phase < 2*Math.PI);
         const radius = Math.hypot(...a);
@@ -57,6 +61,7 @@ test('every host shares the system point budget and translates on its own trajec
           radius*(1-eccentricity) >= (belt.axis-belt.width)*auInSceneUnits-1e-8 &&
           radius*(1+eccentricity) <= (belt.axis+belt.width)*auInSceneUnits+1e-8));
         assert.ok(Math.abs(radius * Math.sqrt(1-eccentricity**2)-Math.hypot(...b)) < 1e-7);
+        }
       }
     }
     for (const target of scene.targets) {
@@ -83,7 +88,7 @@ test('synthetic mixed binary retains both primary and circumbinary belts', () =>
   const scene = minorScene(system, h=>[h,0,0]);
   assert.equal(scene.groups.length,2);
   assert.deepEqual(new Set(scene.targets.filter(b=>b.kind==='asteroid').map(b=>b.host)),new Set(['primary','barycenter']));
-  assert.equal(scene.groups.reduce((n,g)=>n+g.belt.length,0),1600);
+  assert.equal(scene.groups.reduce((n,g)=>n+g.annuli.length,0),model.belts.length);
 });
 
 test('minor observation links resolve only valid local objects', () => {
