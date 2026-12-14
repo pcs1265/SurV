@@ -197,7 +197,7 @@ try{
   hdr.configure({...defaultGraphicsSettings,exposureMode:'manual',exposureEV:0},0);
   for(const bloom of [false,true]){
     await measure(bloom?'hdr-bloom':'hdr-composite',20,()=>{
-      hdr.begin(w,h,undefined,false);
+      hdr.begin(w,h,false);
       renderer.setClearColor(new Color(.2,.08,.01),1);renderer.clear();
       renderer.setScissorTest(true);renderer.setScissor(20,20,24,18);
       renderer.setClearColor(new Color(1,.8,.3),1);renderer.clear();renderer.setScissorTest(false);

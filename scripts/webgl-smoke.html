@@ -445,7 +445,7 @@ try {
   const start = performance.now();
   function captureExposure(time, brightness) {
     hdr.configure(settings, time);
-    hdr.begin(33, 25, undefined, false);
+    hdr.begin(33, 25, false);
     // Opaque clear prevents the test renderer's default premultiplied alpha from zeroing RGB.
     renderer.setClearColor(new Color().setRGB(brightness, brightness, brightness), 1);
     renderer.clear();
@@ -476,7 +476,7 @@ try {
   // recreation of both ping-pong buffers, without changing capture or EV.
   const manual={...settings,exposureMode:'manual',exposureEV:0};
   hdr.configure(manual,start+200);
-  hdr.begin(33,25,undefined,false);
+  hdr.begin(33,25,false);
   renderer.setClearColor(new Color().setRGB(.2,.08,.01),1);
   renderer.clear();
   // A nonuniform bright region exercises both blur directions.

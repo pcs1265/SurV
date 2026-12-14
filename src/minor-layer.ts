@@ -1,6 +1,7 @@
+import type { FrameProjection } from './render-frame';
 import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeometry, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, Points, Quaternion, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, Vector3,
-  ZeroFactor, Sphere, Frustum, Matrix4, type Camera, type WebGLRenderer } from 'three';
+  OneFactor, OneMinusSrcAlphaFactor, Points, Quaternion, Scene, ShaderMaterial, SrcAlphaFactor, Vector3,
+  ZeroFactor, Sphere, type Camera, type WebGLRenderer } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shadow';
 import { surfaceTable } from './minor-occlusion';
@@ -217,8 +218,6 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const inverse = new Quaternion();
   const bounds = new Sphere();
   let lastHours = NaN, lastGuideMs = NaN;
-  const viewport = new Vector2();
-  const clip = new Frustum(), clipMatrix = new Matrix4();
   let demand = new Float64Array(0), remainders = new Float64Array(0), wanted = new Uint32Array(0);
   let areaByAnnulus = new Float64Array(0), pointBlend = new Float64Array(0), lastBlend = new Float64Array(0);
   function releaseRock(rock: ReturnType<typeof nucleus>) {
@@ -293,18 +292,17 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         batch.fades = next.groups[index].annuli.map(() => []);
       }
     },
-    update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number,
-      renderer: WebGLRenderer, frustum?: Frustum) {
+    update(camera: Camera, hours: number, lights: readonly SceneLight[], projection: FrameProjection,
+      renderer: WebGLRenderer) {
       if (!model) return;
       for (const [index, body] of model.targets.entries()) {
         const position = body.positionAt(hours);
-        const depth = Math.abs(delta.set(...position).applyMatrix4(camera.matrixWorldInverse).z);
-        const projection = camera.projectionMatrix.elements;
-        const diameter = body.radiusKm / earthRadiusKm * height * projection[5] / (projection[15] === 0 ? depth : 1);
+        const depth = -projection.toView(camera, delta.set(...position), delta).z;
+        const diameter = 2 * projection.radiusPixels(body.radiusKm / earthRadiusKm, depth);
         let rock = rocks[index];
         bounds.center.set(...position);
         bounds.radius = body.radiusKm / earthRadiusKm;
-        if (diameter < .5 || (frustum && !frustum.intersectsSphere(bounds))) {
+        if (diameter < .5 || !projection.frustum.intersectsSphere(bounds)) {
           if (rock?.visible) {
             scene.remove(rock);
             releaseRock(rock);
@@ -336,21 +334,19 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         }
       }
     },
-    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false, nowMs = performance.now(), lights: readonly SceneLight[] = []) {
+    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number,
+      projection: FrameProjection, nowMs: number, constrained = false, lights: readonly SceneLight[] = []) {
       if (!model || !opacity || !model.groups.length) { lastGuideMs=NaN; return false; }
       const fadeStep=guideFadeStep(lastGuideMs,nowMs);
       lastGuideMs=nowMs;
-      renderer.getDrawingBufferSize(viewport);
+      const { viewport, perspective, focalPixels, frustum: clip } = projection;
       const screenPixels = viewport.x * viewport.y;
-      const perspective = camera.projectionMatrix.elements[15] === 0;
-      const focalPixels = viewport.y * camera.projectionMatrix.elements[5] * .5;
-      clip.setFromProjectionMatrix(clipMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       let slot = 0;
       for (let index = 0; index < model.groups.length; index++) {
         const group = model.groups[index], batch = batches[index];
         batch.points.position.set(...group.centerAt(hours));
         bounds.center.copy(batch.points.position);
-        const depth = -delta.copy(bounds.center).applyMatrix4(camera.matrixWorldInverse).z;
+        const depth = -projection.toView(camera, bounds.center, delta).z;
         for (const annulus of group.annuli) {
           const inner = annulus.axis-annulus.width, outer = annulus.axis+annulus.width;
           bounds.radius = outer * auInSceneUnits;

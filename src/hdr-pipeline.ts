@@ -1,6 +1,6 @@
 import {
   BufferGeometry, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace, Mesh, OrthographicCamera, Scene, ShaderMaterial, SRGBColorSpace, UnsignedByteType,
-  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
+  Vector2, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { hdrToneMapping } from './hdr-color';
 import type { GraphicsSettings } from './graphics-settings';
@@ -43,6 +43,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array;
     sampleCount = [4, 2].find(samples => colorSamples.includes(samples) && (!depthBuffer || depthSamples.includes(samples))) ?? 0;
   }
+  const samplesFor = (width: number, height: number) => width * height <= 1_200_000 ? sampleCount : 0;
   const capture = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer, resolveDepthBuffer: false });
   // Paired Gaussian taps use hardware linear filtering at fractional texel offsets.
   const highlights = new WebGLRenderTarget(1, 1, { type, colorSpace, depthBuffer: false,
@@ -249,9 +250,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
         renderer.setRenderTarget(previous);
       }
     },
-    begin(width: number, height: number, _starEmission?: Vector3, multisample = true) {
+    samplesFor,
+    begin(width: number, height: number, multisample = true) {
       glowReady = false;
-      const samples = multisample && width * height <= 1_200_000 ? sampleCount : 0;
+      const samples = multisample ? samplesFor(width, height) : 0;
       if (capture.samples !== samples) {
         capture.dispose();
         capture.samples = samples;

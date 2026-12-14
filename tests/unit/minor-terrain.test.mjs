@@ -1,3 +1,4 @@
+import { FrameProjection } from '../../src/render-frame.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PerspectiveCamera, Scene } from 'three';
@@ -27,13 +28,19 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   const layer = createMinorLayer(scene, { value: 1 }, { value: 1 });
   const model = minorScene(orionSystem, () => [0, 0, 0]);
   const camera = new PerspectiveCamera();
+  const projection = new FrameProjection();
+  function update() {
+    projection.prepare(camera);
+    projection.resize(camera, 800, 800);
+    layer.update(camera, 0, [], projection);
+  }
   layer.set(model);
-  layer.update(camera, 0, [], 800);
+  update();
   assert.equal(scene.children.length, 0);
   camera.position.set(...model.targets[0].positionAt(0));
   camera.position.z += .1;
   camera.updateMatrixWorld();
-  layer.update(camera, 0, [], 800);
+  update();
   const [mesh] = scene.children;
   const { position, normal } = mesh.geometry.attributes;
   assert.equal(mesh.receivers.count, 81920);
@@ -57,11 +64,11 @@ test('resolved asteroids share normals across faces, fit the camera radius and r
   mesh.geometry.addEventListener('dispose', () => disposed++);
   mesh.material.addEventListener('dispose', () => disposed++);
   mesh.receivers.texture.addEventListener('dispose', () => disposed++);
-  layer.update(camera, 0, [], 800);
+  update();
   assert.equal(scene.children[0], mesh);
   camera.position.set(0, 0, 0);
   camera.updateMatrixWorld();
-  layer.update(camera, 0, [], 800);
+  update();
   assert.equal(disposed, 3);
   layer.clear();
   assert.equal(scene.children.length, 0);
