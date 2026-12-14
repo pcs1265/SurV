@@ -118,6 +118,11 @@ jobs:
             budget: 20000
             timeout: 90
             gpu: true
+          - name: asteroid-density
+            page: asteroid-density-smoke
+            budget: 10000
+            timeout: 60
+            gpu: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -186,6 +191,7 @@ jobs:
           name: production-build
           path: dist/
       - name: Run production browser scenarios
+        id: candidate-e2e
         shell: bash
         env:
           SURV_TEST_MODE: ${{ matrix.mode }}
@@ -207,7 +213,8 @@ jobs:
       - name: Compare PR base and candidate (diagnostic)
         id: paired-comparison
         continue-on-error: true
-        if: github.event_name == 'pull_request' && matrix.mode == 'gpu'
+        # Compare even when the candidate fails; the candidate check still gates merge.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.mode == 'gpu' && (steps.candidate-e2e.outcome == 'success' || steps.candidate-e2e.outcome == 'failure') }}
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

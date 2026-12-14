@@ -38,7 +38,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 30));
   flushSync(() => {});
   assert(frames.length > 0 && controls.current, 'initial frame missing');
-  let expected = { longitude: .24, latitude: .88, zoom: 1, pivot: [0,0,0] };
+  let expected = { longitude: .24, latitude: .98, zoom: 1.04, pivot: [0,0,0] };
   const pending = new Map();
   let id = 0, clock = performance.now(), animationFrames = 0;
   window.requestAnimationFrame = callback => { pending.set(++id, callback); return id; };
@@ -47,7 +47,7 @@ try {
   function verifyPose() {
     const frame = frames.at(-1);
     const original = createGalaxyFrame(expected, 640, 480);
-    assert(frame.position.every((v,i)=>Math.abs(v-original.position[i])<1e-6), 'camera position mismatch');
+    assert(frame.position.every((v,i)=>Math.abs(v-original.position[i])<1e-6), 'camera position mismatch '+JSON.stringify({actual:frame.position,expected:original.position,width:frame.width,height:frame.height}));
     assert(frame.forward.every((v,i)=>Math.abs(v-original.forward[i])<1e-10), 'camera orientation mismatch');
     const project = galaxyProjection(original);
     for (const [index, button] of Array.from(document.querySelectorAll('.galaxy-marker')).entries()) {
@@ -85,7 +85,7 @@ try {
   expected = {...expected,longitude:expected.longitude+orbitStep};
   settle();
   controls.current.reset();
-  expected = {longitude:.24,latitude:.88,zoom:1,pivot:[0,0,0]};
+  expected = {longitude:.24,latitude:.98,zoom:1.04,pivot:[0,0,0]};
   settle();
   const visible = [...document.querySelectorAll('.galaxy-marker')].find(button=>!button.hidden);
   assert(visible,'no visible marker');

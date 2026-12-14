@@ -1112,11 +1112,13 @@ export function createSystemLayer(
       upgradeVisibleTexture(camera);
     },
     drawAnnotations(view: SpaceCamera) {
-      if (!orbitBatch.visible) return;
+      if (!orbitBatch.visible) return false;
       // These paths are navigation guides; deliberately overlay the image.
       renderer.setRenderTarget(null);
-      minors.draw(renderer, prepareCamera(view), annotationHours, mapOpacity);
-      orbitBatch.draw(renderer, prepareCamera(view), annotationHours);
+      const camera = prepareCamera(view);
+      const pending = minors.draw(renderer, camera, annotationHours, mapOpacity, constrained);
+      orbitBatch.draw(renderer, camera, annotationHours);
+      return pending;
     },
     dispose() {
       sceneRevision++;

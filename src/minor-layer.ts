@@ -1,13 +1,16 @@
 import { BufferAttribute, BufferGeometry, Color, CustomBlending, IcosahedronGeometry, Mesh,
-  OneFactor, OneMinusSrcAlphaFactor, Points, Quaternion, Scene, ShaderMaterial, SrcAlphaFactor, Vector3,
-  ZeroFactor, Sphere, type Camera, type Frustum, type WebGLRenderer } from 'three';
+  OneFactor, OneMinusSrcAlphaFactor, Points, Quaternion, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, Vector3,
+  ZeroFactor, Sphere, Frustum, Matrix4, type Camera, type WebGLRenderer } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMinorShadow, diskSamples, minorShadowShader } from './minor-shadow';
 import { surfaceTable } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
+import { writeBeltPosition, type BeltParticle } from './asteroid-population';
+import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand, pointGuideBlend, fieldGuideBlend } from './asteroid-lod';
+import { createAsteroidDensityField } from './asteroid-density-field';
 import type { SceneLight } from './space-scene';
-import { earthRadiusKm } from './stellar-system';
+import { auInSceneUnits, earthRadiusKm } from './stellar-system';
 import { TAU } from './spherical-noise';
 import { referenceSkyIrradiance } from './radiance-policy';
 import { mapColors } from './ui-colors';
@@ -171,7 +174,6 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const guide = new Scene();
   let model: MinorScene | undefined;
   let rocks: (ReturnType<typeof nucleus> | undefined)[] = [];
-  const geometry = new BufferGeometry();
   const material = new ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
     blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
@@ -196,14 +198,26 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         #include <colorspace_fragment>
       }`,
   });
-  const points = new Points(geometry, material);
-  points.frustumCulled = false;
-  guide.add(points);
+  // At most two host-local batches, sharing one shader. Keeping the primary
+  // translation in the model matrix avoids loss of local Float32 precision.
+  const batches = Array.from({ length: 2 }, () => {
+    const geometry = new BufferGeometry();
+    const points = new Points(geometry, material);
+    points.frustumCulled = false;
+    guide.add(points);
+    return { geometry, points, samples: [] as BeltParticle[][], capacity: 0, count: -1,
+      field: undefined as ReturnType<typeof createAsteroidDensityField> | undefined };
+  });
+  batches[1].points.visible = false;
   const tailCount = 80;
   const delta = new Vector3();
   const inverse = new Quaternion();
   const bounds = new Sphere();
   let lastHours = NaN;
+  const viewport = new Vector2();
+  const clip = new Frustum(), clipMatrix = new Matrix4();
+  let demand = new Float64Array(0), remainders = new Float64Array(0), wanted = new Uint32Array(0);
+  let areaByAnnulus = new Float64Array(0), pointBlend = new Float64Array(0), lastBlend = new Float64Array(0);
   function releaseRock(rock: ReturnType<typeof nucleus>) {
     for (const shadow of rock.shadows) shadow.dispose();
     rock.receivers.texture.dispose();
@@ -211,7 +225,14 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     rock.material.dispose();
   }
   function release() {
-    geometry.dispose();
+    for (const batch of batches) {
+      batch.geometry.dispose();
+      if(batch.field) {
+        guide.remove(batch.field.mesh);
+        batch.field.dispose();
+        batch.field=undefined;
+      }
+    }
     material.dispose();
     for (const rock of rocks) {
       if (!rock) continue;
@@ -222,25 +243,45 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     release();
     for (const rock of rocks) if (rock) scene.remove(rock);
     rocks = [];
+    for (const batch of batches) {
+      batch.points.visible = false;
+      batch.geometry.deleteAttribute('position');
+      batch.geometry.deleteAttribute('style');
+      batch.samples = [];
+      batch.capacity = 0;
+      batch.count = -1;
+    }
     model = undefined;
   }
   return {
     release, clear,
-    prepareGuide: (renderer: WebGLRenderer, camera: Camera) => renderer.compileAsync(guide, camera),
+    prepareGuide: (renderer: WebGLRenderer, camera: Camera) => {
+      // compileAsync traverses visible objects; use one temporary visible batch
+      // when no system has been installed, without allocating a point buffer.
+      const points = batches[0].points;
+      const visible = points.visible;
+      points.visible = true;
+      const result = renderer.compileAsync(guide, camera);
+      points.visible = visible;
+      return result;
+    },
     set(next?: MinorScene) {
       clear();
       model = next;
       lastHours = NaN;
       if (!next) return;
 
-      const count = next.belt.length + tailCount;
-      geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
-      const style = new BufferAttribute(new Float32Array(count * 2), 2);
-      for (let i = 0; i < next.belt.length; i++) {
-        const size = (i * .618034) % 1;
-        style.setXY(i, 1.4 + size ** 3 * 2, .37 + .53 * size);
+      const annulusCount = next.groups.reduce((n,g) => n + g.annuli.length, 0);
+      demand = new Float64Array(annulusCount);
+      remainders = new Float64Array(annulusCount);
+      wanted = new Uint32Array(annulusCount);
+      areaByAnnulus = new Float64Array(annulusCount);
+      pointBlend = new Float64Array(annulusCount);
+      lastBlend = new Float64Array(annulusCount);
+      for (let index = 0; index < next.groups.length; index++) {
+        const batch = batches[index];
+        batch.samples = next.groups[index].annuli.map(() => []);
       }
-      geometry.setAttribute('style', style);
     },
     update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number,
       renderer: WebGLRenderer, frustum?: Frustum) {
@@ -285,36 +326,123 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         }
       }
     },
-    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number) {
-      if (!model || !opacity) return;
-      if (hours !== lastHours) {
-        lastHours = hours;
-        const { belt, targets, axis } = model;
-        const center = model.centerAt(hours);
-        points.position.set(...center);
-        const positions = geometry.getAttribute('position'), style = geometry.getAttribute('style');
-        for (let i = 0; i < belt.length; i++) {
-          const { basis: [a, b], period } = belt[i];
-          const angle = TAU * (hours % period) / period;
-          const c = Math.cos(angle), s = Math.sin(angle);
-          positions.setXYZ(i, a[0]*c+b[0]*s, a[1]*c+b[1]*s, a[2]*c+b[2]*s);
+    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false) {
+      if (!model || !opacity || !model.groups.length) return false;
+      renderer.getDrawingBufferSize(viewport);
+      const screenPixels = viewport.x * viewport.y;
+      const perspective = camera.projectionMatrix.elements[15] === 0;
+      const focalPixels = viewport.y * camera.projectionMatrix.elements[5] * .5;
+      clip.setFromProjectionMatrix(clipMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      let slot = 0;
+      for (let index = 0; index < model.groups.length; index++) {
+        const group = model.groups[index], batch = batches[index];
+        batch.points.position.set(...group.centerAt(hours));
+        bounds.center.copy(batch.points.position);
+        const depth = -delta.copy(bounds.center).applyMatrix4(camera.matrixWorldInverse).z;
+        for (const annulus of group.annuli) {
+          const inner = annulus.axis-annulus.width, outer = annulus.axis+annulus.width;
+          bounds.radius = outer * auInSceneUnits;
+          const area = clip.intersectsSphere(bounds) ? projectedAnnulusArea(inner*auInSceneUnits,
+            bounds.radius, depth, focalPixels, screenPixels, perspective) : 0;
+          const blend = pointGuideBlend(inner*auInSceneUnits,bounds.radius,area,depth,focalPixels,perspective);
+          areaByAnnulus[slot]=area;
+          pointBlend[slot]=blend;
+          demand[slot++] = sampleDemand(annulus.profile.population, inner, outer, area)*blend;
         }
-        // A schematic anti-stellar plume, most active near periapsis.
-        const comet = targets.find(body => body.kind === 'comet')!;
-        delta.set(...comet.positionAt(hours)).sub(points.position);
-        const distance = delta.length();
-        const activity = Math.min(1, (axis / distance) ** 2);
-        for (let i = 0; i < tailCount; i++) {
-          const t = i / tailCount;
-          const f = 1 + .68 * activity * axis * t / distance;
-          positions.setXYZ(belt.length+i, delta.x*f, delta.y*f, delta.z*f);
-          style.setXY(belt.length+i, 6 + t * 16, activity * .54 * (1-t) ** 2);
-        }
-        positions.needsUpdate = style.needsUpdate = true;
       }
+      allocateVisibleSamples(demand, guideSampleBudget(viewport.x, viewport.y) * (constrained ? .5 : 1), wanted, remainders);
+      // Shrink before growing; total active samples cannot exceed the budget.
+      // Growth is bounded per draw and deterministic, with no resampling of
+      // retained prefixes. Active sample memory belongs to this scene only.
+      let growth = guideSampleGrowthLimit, pending = false;
+      slot = 0;
+      for (let index = 0; index < model.groups.length; index++) {
+        const group = model.groups[index], batch = batches[index];
+        const { geometry, points, samples } = batch;
+        let changed = false, styleChanged = false, fieldVisible=false, count = group.comet ? tailCount : 0;
+        const firstSlot=slot;
+        for (let j = 0; j < samples.length; j++) {
+          const current=slot++;
+          const list = samples[j], target = wanted[current];
+          if (list.length > target) { list.length = target; changed = true; }
+          const additions = Math.min(growth, target-list.length);
+          for (let k = 0; k < additions; k++) list.push(group.annuli[j].sampleAt(list.length));
+          growth -= additions;
+          pending ||= list.length < target;
+          changed ||= additions > 0;
+          count += list.length;
+          styleChanged ||= lastBlend[current]!==pointBlend[current];
+          lastBlend[current]=pointBlend[current];
+          const fieldWeight=fieldGuideBlend(areaByAnnulus[current],list.length,
+            demand[current],pointBlend[current]);
+          if(fieldWeight>0 && !batch.field) {
+            batch.field=createAsteroidDensityField(group.annuli,group.planeBasis);
+            guide.add(batch.field.mesh);
+          }
+          if(batch.field) batch.field.setWeight(j,fieldWeight);
+          fieldVisible ||= fieldWeight>0;
+        }
+        if(batch.field) {
+          batch.field.mesh.visible=fieldVisible;
+          batch.field.mesh.position.copy(points.position);
+          batch.field.mesh.material.uniforms.opacity.value=opacity;
+        }
+        points.visible = count > 0;
+        if (!count) { geometry.setDrawRange(0,0); batch.count = 0; continue; }
+        if (batch.capacity < count) {
+          geometry.dispose();
+          batch.capacity = 2 ** Math.ceil(Math.log2(count));
+          geometry.setAttribute('position', new BufferAttribute(new Float32Array(batch.capacity*3),3));
+          geometry.setAttribute('style', new BufferAttribute(new Float32Array(batch.capacity*2),2));
+          changed = true;
+        }
+        const positionsChanged=changed || count !== batch.count || hours !== lastHours;
+        if (positionsChanged || styleChanged) {
+          const positions = geometry.getAttribute('position') as BufferAttribute;
+          const style = geometry.getAttribute('style') as BufferAttribute;
+          const array = positions.array as Float32Array;
+          let offset = 0;
+          const { comet, tailAxis: axis } = group;
+          if (comet) {
+            delta.set(...comet.positionAt(hours)).sub(points.position);
+            const distance = Math.max(1e-9, delta.length());
+            const activity = Math.min(1,(axis/distance)**2);
+            for (let k=0;k<tailCount;k++) {
+              const t = k/tailCount, f = 1+.68*activity*axis*t/distance;
+              positions.setXYZ(offset,delta.x*f,delta.y*f,delta.z*f);
+              style.setXY(offset++,6+t*16,activity*.54*(1-t)**2);
+            }
+          }
+          for (let j=0;j<samples.length;j++) {
+            const list=samples[j], blend=pointBlend[firstSlot+j];
+            for (let k=0;k<list.length;k++) {
+              if(positionsChanged) writeBeltPosition(list[k],hours,array,offset*3);
+              if (changed || count !== batch.count || styleChanged) {
+                const size = (k*.618034)%1;
+                style.setXY(offset,1.4+size**3*2,(.37+.53*size)*blend);
+              }
+              offset++;
+            }
+          }
+          if(positionsChanged) {
+            positions.clearUpdateRanges();
+            positions.addUpdateRange(0,count*3);
+            positions.needsUpdate = true;
+          }
+          if (changed || count !== batch.count || styleChanged || comet) {
+            style.clearUpdateRanges();
+            style.addUpdateRange(0,(changed || count !== batch.count || styleChanged ? count : tailCount)*2);
+            style.needsUpdate = true;
+          }
+          geometry.setDrawRange(0,count);
+          batch.count = count;
+        }
+      }
+      lastHours = hours;
       material.uniforms.opacity.value = opacity;
       material.uniforms.ratio.value = renderer.getPixelRatio();
       renderer.render(guide, camera);
+      return pending;
     },
   };
 }
