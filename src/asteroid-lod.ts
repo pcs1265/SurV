@@ -60,10 +60,25 @@ export function pointGuideBlend(inner: number, outer: number, area: number, dept
   return t*t*(3-2*t);
 }
 
-// Retain the field when a capped budget or progressive growth cannot yet
-// supply the requested detail. No field for subpixel/off-screen annuli.
-export function fieldGuideBlend(area: number, points: number, desired: number, blend: number) {
+// Readiness is relative to the allocated display count, never the uncapped
+// physical demand. A dense belt must not retain an opaque strip at close zoom
+// simply because its true population exceeds the graphics budget.
+export function fieldGuideBlend(area: number, visiblePoints: number, allocated: number, blend: number) {
   if (area < .5) return 0;
-  const ready = desired > 0 ? Math.min(1,points/desired) : 0;
-  return 1-blend*ready;
+  const ready = allocated > 0 ? Math.min(1,visiblePoints/allocated) : 1;
+  const coverage = Math.min(1,(area-.5)/3.5);
+  return coverage * ((1-blend) + .08*blend*(1-ready));
+}
+
+// Wall-clock time, independent of simulation pause, reverse or acceleration.
+// Clamp long frame gaps so resuming a hidden tab cannot reveal a batch at once.
+export const guidePointFadeMs = 240;
+export function guideFadeStep(previousMs: number, nowMs: number) {
+  return Number.isFinite(previousMs) ? Math.max(0,Math.min(50,nowMs-previousMs))/guidePointFadeMs : 0;
+}
+export function approachGuideFade(value: number, target: boolean, step: number) {
+  return target ? Math.min(1,value+step) : Math.max(0,value-step);
+}
+export function guidePointOpacity(fade: number) {
+  return fade*fade*(3-2*fade);
 }

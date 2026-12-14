@@ -7,7 +7,7 @@ import { surfaceTable } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import { writeBeltPosition, type BeltParticle } from './asteroid-population';
-import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand, pointGuideBlend, fieldGuideBlend } from './asteroid-lod';
+import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand, pointGuideBlend, fieldGuideBlend, guideFadeStep, approachGuideFade, guidePointOpacity } from './asteroid-lod';
 import { createAsteroidDensityField } from './asteroid-density-field';
 import type { SceneLight } from './space-scene';
 import { auInSceneUnits, earthRadiusKm } from './stellar-system';
@@ -205,7 +205,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     const points = new Points(geometry, material);
     points.frustumCulled = false;
     guide.add(points);
-    return { geometry, points, samples: [] as BeltParticle[][], capacity: 0, count: -1,
+    return { geometry, points, samples: [] as BeltParticle[][], fades: [] as number[][], capacity: 0, count: -1,
       field: undefined as ReturnType<typeof createAsteroidDensityField> | undefined };
   });
   batches[1].points.visible = false;
@@ -213,7 +213,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const delta = new Vector3();
   const inverse = new Quaternion();
   const bounds = new Sphere();
-  let lastHours = NaN;
+  let lastHours = NaN, lastGuideMs = NaN;
   const viewport = new Vector2();
   const clip = new Frustum(), clipMatrix = new Matrix4();
   let demand = new Float64Array(0), remainders = new Float64Array(0), wanted = new Uint32Array(0);
@@ -248,6 +248,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       batch.geometry.deleteAttribute('position');
       batch.geometry.deleteAttribute('style');
       batch.samples = [];
+      batch.fades = [];
       batch.capacity = 0;
       batch.count = -1;
     }
@@ -268,7 +269,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     set(next?: MinorScene) {
       clear();
       model = next;
-      lastHours = NaN;
+      lastHours = lastGuideMs = NaN;
       if (!next) return;
 
       const annulusCount = next.groups.reduce((n,g) => n + g.annuli.length, 0);
@@ -281,6 +282,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       for (let index = 0; index < next.groups.length; index++) {
         const batch = batches[index];
         batch.samples = next.groups[index].annuli.map(() => []);
+        batch.fades = next.groups[index].annuli.map(() => []);
       }
     },
     update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number,
@@ -326,8 +328,10 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         }
       }
     },
-    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false) {
-      if (!model || !opacity || !model.groups.length) return false;
+    draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number, constrained = false, nowMs = performance.now()) {
+      if (!model || !opacity || !model.groups.length) { lastGuideMs=NaN; return false; }
+      const fadeStep=guideFadeStep(lastGuideMs,nowMs);
+      lastGuideMs=nowMs;
       renderer.getDrawingBufferSize(viewport);
       const screenPixels = viewport.x * viewport.y;
       const perspective = camera.projectionMatrix.elements[15] === 0;
@@ -350,31 +354,56 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           demand[slot++] = sampleDemand(annulus.profile.population, inner, outer, area)*blend;
         }
       }
-      allocateVisibleSamples(demand, guideSampleBudget(viewport.x, viewport.y) * (constrained ? .5 : 1), wanted, remainders);
-      // Shrink before growing; total active samples cannot exceed the budget.
-      // Growth is bounded per draw and deterministic, with no resampling of
-      // retained prefixes. Active sample memory belongs to this scene only.
-      let growth = guideSampleGrowthLimit, pending = false;
+      const budget=Math.floor(guideSampleBudget(viewport.x, viewport.y)*(constrained?.5:1));
+      allocateVisibleSamples(demand,budget,wanted,remainders);
+      // Retiring points retain their indices until fully transparent. On a
+      // smaller budget they may temporarily occupy the old allocation, but
+      // no new points are added until space is available. No fade reserve
+      // beyond the existing emergency ceiling.
+      let active=0;
+      for(const batch of batches) for(const list of batch.samples) active+=list.length;
+      let growth=guideSampleGrowthLimit, pending=false;
       slot = 0;
       for (let index = 0; index < model.groups.length; index++) {
         const group = model.groups[index], batch = batches[index];
-        const { geometry, points, samples } = batch;
+        const { geometry, points, samples, fades } = batch;
         let changed = false, styleChanged = false, fieldVisible=false, count = group.comet ? tailCount : 0;
         const firstSlot=slot;
         for (let j = 0; j < samples.length; j++) {
           const current=slot++;
-          const list = samples[j], target = wanted[current];
-          if (list.length > target) { list.length = target; changed = true; }
-          const additions = Math.min(growth, target-list.length);
-          for (let k = 0; k < additions; k++) list.push(group.annuli[j].sampleAt(list.length));
-          growth -= additions;
-          pending ||= list.length < target;
-          changed ||= additions > 0;
-          count += list.length;
+          const list=samples[j], fade=fades[j], target=wanted[current];
+          // Outside the point LOD the opacity multiplier is already zero.
+          if(pointBlend[current]===0) {
+            active-=list.length;
+            changed ||= list.length>0;
+            list.length=fade.length=0;
+          } else {
+            for(let k=0;k<fade.length;k++) {
+              const next=approachGuideFade(fade[k],k<target,fadeStep);
+              styleChanged ||= next!==fade[k];
+              fade[k]=next;
+              pending ||= k<target ? next<1 : next>0;
+            }
+            // Only a transparent suffix is removed; surviving samples never
+            // move to different indices, including on a quick zoom reversal.
+            while(list.length>target && fade[fade.length-1]===0) {
+              list.pop(); fade.pop(); active--; changed=true;
+            }
+            const additions=Math.max(0,Math.min(growth,target-list.length,budget-active));
+            for(let k=0;k<additions;k++) {
+              list.push(group.annuli[j].sampleAt(list.length));
+              fade.push(0);
+            }
+            active+=additions; growth-=additions;
+            pending ||= list.length<target || additions>0;
+            changed ||= additions>0;
+          }
+          count+=list.length;
           styleChanged ||= lastBlend[current]!==pointBlend[current];
           lastBlend[current]=pointBlend[current];
-          const fieldWeight=fieldGuideBlend(areaByAnnulus[current],list.length,
-            demand[current],pointBlend[current]);
+          let visiblePoints=0;
+          for(let k=0;k<Math.min(target,fade.length);k++) visiblePoints+=guidePointOpacity(fade[k]);
+          const fieldWeight=fieldGuideBlend(areaByAnnulus[current],visiblePoints,target,pointBlend[current]);
           if(fieldWeight>0 && !batch.field) {
             batch.field=createAsteroidDensityField(group.annuli,group.planeBasis);
             guide.add(batch.field.mesh);
@@ -419,7 +448,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
               if(positionsChanged) writeBeltPosition(list[k],hours,array,offset*3);
               if (changed || count !== batch.count || styleChanged) {
                 const size = (k*.618034)%1;
-                style.setXY(offset,1.4+size**3*2,(.37+.53*size)*blend);
+                style.setXY(offset,1.4+size**3*2,(.37+.53*size)*blend*guidePointOpacity(fades[j][k]));
               }
               offset++;
             }
