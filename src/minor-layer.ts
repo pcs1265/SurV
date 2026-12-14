@@ -82,6 +82,7 @@ function nucleus(body: MinorBody, radianceScale: { value: number }, planetGain: 
       radianceScale, planetGain,
       albedo: { value: new Color(comet ? 0x504d4c : body.seed % 2 ? 0x8e8175 : 0x707174) },
       occlusionTree: { value: createOcclusionTree(geometry) },
+      diskA: a.disk, diskB: b.disk,
       depthA: a.map, depthB: b.map, countA: a.count, countB: b.count,
       lightViews: { value: [...a.views, ...b.views] },
       flux: { value: [new Vector3(), new Vector3()] },

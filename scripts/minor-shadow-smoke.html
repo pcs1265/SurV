@@ -6,7 +6,7 @@
 import { BoxGeometry, Mesh, OrthographicCamera, PlaneGeometry, ShaderMaterial, Vector3,
   WebGLRenderer, WebGLRenderTarget } from 'three';
 import { createOcclusionTree } from '/src/minor-occlusion.ts';
-import { createMinorShadow, minorShadowShader } from '/src/minor-shadow.ts';
+import { createMinorShadow, diskDirections, diskSamples, minorShadowShader } from '/src/minor-shadow.ts';
 
 // A blocker with known edges above a horizontal receiver. Read a strip
 // across both edges, independent of tone mapping and surface albedo.
@@ -22,6 +22,7 @@ const material = new ShaderMaterial({
   uniforms: {
     occlusionTree: { value: createOcclusionTree(blocker) },
     lightViews: { value: [...shadow.views, ...shadow.views] },
+    diskA: shadow.disk,
     depthA: shadow.map, countA: shadow.count,
   },
   vertexShader: `
@@ -68,6 +69,24 @@ try {
   renderer.setRenderTarget(target);
   const widths = [0, .06, .16].map(profile);
   if (!(widths[0] < widths[1] && widths[1] < widths[2])) throw Error('Penumbra widths ' + widths);
+  // Compare the narrow disk's shared depth view with exact box hits at
+  // sub-texel spacing, including partially illuminated receivers.
+  const axis = new Vector3(0, 0, 1);
+  const rays = diskDirections(axis, .002, diskSamples);
+  shadow.update(renderer, axis, .002, 400);
+  camera.left = .19;
+  camera.right = .21;
+  camera.updateProjectionMatrix();
+  renderer.render(receiver, camera);
+  const strip = new Uint8Array(101 * 4);
+  renderer.readRenderTargetPixels(target, 0, 0, 101, 1, strip);
+  for (let i = 0; i < 101; i++) {
+    if (i === 50) continue; // center ray coincides with the box edge
+    const x = .19 + .02 * (i + .5) / 101;
+    const lit = rays.filter(ray => x + (ray.x > 0 ? .4 : .5) * ray.x / ray.z > .2);
+    const expected = 255 * lit.reduce((sum, ray) => sum + ray.z, 0) / diskSamples;
+    if (Math.abs(strip[i*4] - expected) > 1) throw Error('Disk visibility mismatch at pixel ' + i);
+  }
   result.textContent = 'PASS ' + widths.join(', ');
 } catch (error) {
   result.textContent = 'FAIL ' + error.message;
