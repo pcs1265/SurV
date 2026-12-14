@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
+<script type="module">
+import { OrthographicCamera, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createAsteroidDensityField } from '/src/asteroid-density-field.ts';
+import { auInSceneUnits as au } from '/src/stellar-system.ts';
+const result=document.getElementById('result');
+let renderer,target,field;
+try {
+  const size=192;
+  renderer=new WebGLRenderer({antialias:false});
+  renderer.setSize(size,size);
+  renderer.debug.checkShaderErrors=true;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
+    throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'));
+  };
+  target=new WebGLRenderTarget(size,size,{depthBuffer:false});
+  const scene=new Scene();
+  const camera=new OrthographicCamera(-3*au,3*au,3*au,-3*au,.01,20*au);
+  camera.position.set(0,5*au,0);
+  camera.up.set(0,0,-1);
+  camera.lookAt(0,0,0);
+  camera.updateMatrixWorld(true);
+  const profile={inner:1,step:.25,cdf:new Float64Array([0,1e7,2e7,2e7,3e7])};
+  field=createAsteroidDensityField([{axis:1.5,width:.5,profile}],[[1,0,0],[0,0,1]]);
+  scene.add(field.mesh);
+  field.mesh.visible=true;
+  field.setWeight(0,1);
+  const pixels=new Uint8Array(size*size*4);
+  const render=()=>{
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(0,0);
+    renderer.clear();
+    renderer.render(scene,camera);
+    renderer.readRenderTargetPixels(target,0,0,size,size,pixels);
+    const error=renderer.getContext().getError();
+    if(error!==0) throw Error('WebGL error '+error);
+  };
+  const sample=r=>{
+    const x=Math.floor(size/2+r*size/6),y=size/2;
+    const i=4*(y*size+x);
+    return pixels[i]+pixels[i+1]+pixels[i+2];
+  };
+  render();
+  const bright=sample(1.35),gap=sample(1.62);
+  if(!(bright>10 && gap<bright && sample(.5)===0 && sample(2.5)===0))
+    throw Error('Density profile/annulus mismatch '+[bright,gap,sample(.5),sample(2.5)]);
+  field.setWeight(0,.5);
+  render();
+  const faded=sample(1.35);
+  if(!(faded>0&&faded<bright)) throw Error('Density fade mismatch '+faded);
+  field.setWeight(0,0);
+  render();
+  if(sample(1.35)!==0) throw Error('Zero fade is not transparent');
+  result.textContent='PASS: density atlas, gap, annulus clipping and fade';
+} catch(error) {
+  result.textContent='FAIL: '+(error.stack||error);
+} finally {
+  field?.dispose(); target?.dispose(); renderer?.dispose();
+}
+</script></body></html>

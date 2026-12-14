@@ -48,3 +48,22 @@ export function allocateVisibleSamples(demand: ArrayLike<number>, budget: number
     left--;
   }
 }
+
+// Projected radial width controls the continuous field / point transition.
+// Smoothstep avoids a binary switch. Subpixel footprints need neither layer.
+export function pointGuideBlend(inner: number, outer: number, area: number, depth: number,
+  focalPixels: number, perspective: boolean) {
+  if (area < .5) return 0;
+  const scale = focalPixels / (perspective ? Math.max(depth,outer*.5) : 1);
+  const width = (outer-inner)*scale;
+  const t = Math.max(0,Math.min(1,(width-3)/15));
+  return t*t*(3-2*t);
+}
+
+// Retain the field when a capped budget or progressive growth cannot yet
+// supply the requested detail. No field for subpixel/off-screen annuli.
+export function fieldGuideBlend(area: number, points: number, desired: number, blend: number) {
+  if (area < .5) return 0;
+  const ready = desired > 0 ? Math.min(1,points/desired) : 0;
+  return 1-blend*ready;
+}

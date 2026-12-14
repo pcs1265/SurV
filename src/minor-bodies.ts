@@ -157,7 +157,10 @@ export function minorScene(system: StarSystem, primaryAt: (hours: number) => Vec
     });
     const localComet = comet?.host === host.id ? comet : undefined;
     const largest = host.belts.reduce<AsteroidBelt | undefined>((a,b) => !a || b.width > a.width ? b : a, undefined);
-    return { host: host.id, annuli, centerAt: centerFor(host.id), comet: localComet,
+    const planeBasis = orbitBasis({ semiMajorAxisAu:1,eccentricity:0,
+      inclinationDegrees:host.inclination,ascendingNodeDegrees:host.node,
+      periapsisDegrees:0,epochMeanAnomalyDegrees:0 },0,host.mass);
+    return { host: host.id, annuli, planeBasis, centerAt: centerFor(host.id), comet: localComet,
       tailAxis: (largest?.axis ?? localComet?.orbit.semiMajorAxisAu ?? 0) * auInSceneUnits };
   }).filter(group => group.annuli.length || group.comet);
   return { targets, groups };

@@ -7,7 +7,8 @@ import { surfaceTable } from './minor-occlusion';
 import { minorTerrain } from './minor-terrain';
 import type { MinorBody, MinorScene } from './minor-bodies';
 import { writeBeltPosition, type BeltParticle } from './asteroid-population';
-import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand } from './asteroid-lod';
+import { allocateVisibleSamples, guideSampleBudget, guideSampleGrowthLimit, projectedAnnulusArea, sampleDemand, pointGuideBlend, fieldGuideBlend } from './asteroid-lod';
+import { createAsteroidDensityField } from './asteroid-density-field';
 import type { SceneLight } from './space-scene';
 import { auInSceneUnits, earthRadiusKm } from './stellar-system';
 import { TAU } from './spherical-noise';
@@ -204,7 +205,8 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     const points = new Points(geometry, material);
     points.frustumCulled = false;
     guide.add(points);
-    return { geometry, points, samples: [] as BeltParticle[][], capacity: 0, count: -1 };
+    return { geometry, points, samples: [] as BeltParticle[][], capacity: 0, count: -1,
+      field: undefined as ReturnType<typeof createAsteroidDensityField> | undefined };
   });
   batches[1].points.visible = false;
   const tailCount = 80;
@@ -215,6 +217,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const viewport = new Vector2();
   const clip = new Frustum(), clipMatrix = new Matrix4();
   let demand = new Float64Array(0), remainders = new Float64Array(0), wanted = new Uint32Array(0);
+  let areaByAnnulus = new Float64Array(0), pointBlend = new Float64Array(0), lastBlend = new Float64Array(0);
   function releaseRock(rock: ReturnType<typeof nucleus>) {
     for (const shadow of rock.shadows) shadow.dispose();
     rock.receivers.texture.dispose();
@@ -222,7 +225,14 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     rock.material.dispose();
   }
   function release() {
-    for (const batch of batches) batch.geometry.dispose();
+    for (const batch of batches) {
+      batch.geometry.dispose();
+      if(batch.field) {
+        guide.remove(batch.field.mesh);
+        batch.field.dispose();
+        batch.field=undefined;
+      }
+    }
     material.dispose();
     for (const rock of rocks) {
       if (!rock) continue;
@@ -265,6 +275,9 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       demand = new Float64Array(annulusCount);
       remainders = new Float64Array(annulusCount);
       wanted = new Uint32Array(annulusCount);
+      areaByAnnulus = new Float64Array(annulusCount);
+      pointBlend = new Float64Array(annulusCount);
+      lastBlend = new Float64Array(annulusCount);
       for (let index = 0; index < next.groups.length; index++) {
         const batch = batches[index];
         batch.samples = next.groups[index].annuli.map(() => []);
@@ -331,7 +344,10 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           bounds.radius = outer * auInSceneUnits;
           const area = clip.intersectsSphere(bounds) ? projectedAnnulusArea(inner*auInSceneUnits,
             bounds.radius, depth, focalPixels, screenPixels, perspective) : 0;
-          demand[slot++] = sampleDemand(annulus.profile.population, inner, outer, area);
+          const blend = pointGuideBlend(inner*auInSceneUnits,bounds.radius,area,depth,focalPixels,perspective);
+          areaByAnnulus[slot]=area;
+          pointBlend[slot]=blend;
+          demand[slot++] = sampleDemand(annulus.profile.population, inner, outer, area)*blend;
         }
       }
       allocateVisibleSamples(demand, guideSampleBudget(viewport.x, viewport.y) * (constrained ? .5 : 1), wanted, remainders);
@@ -343,9 +359,11 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       for (let index = 0; index < model.groups.length; index++) {
         const group = model.groups[index], batch = batches[index];
         const { geometry, points, samples } = batch;
-        let changed = false, count = group.comet ? tailCount : 0;
+        let changed = false, styleChanged = false, fieldVisible=false, count = group.comet ? tailCount : 0;
+        const firstSlot=slot;
         for (let j = 0; j < samples.length; j++) {
-          const list = samples[j], target = wanted[slot++];
+          const current=slot++;
+          const list = samples[j], target = wanted[current];
           if (list.length > target) { list.length = target; changed = true; }
           const additions = Math.min(growth, target-list.length);
           for (let k = 0; k < additions; k++) list.push(group.annuli[j].sampleAt(list.length));
@@ -353,6 +371,21 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           pending ||= list.length < target;
           changed ||= additions > 0;
           count += list.length;
+          styleChanged ||= lastBlend[current]!==pointBlend[current];
+          lastBlend[current]=pointBlend[current];
+          const fieldWeight=fieldGuideBlend(areaByAnnulus[current],list.length,
+            demand[current],pointBlend[current]);
+          if(fieldWeight>0 && !batch.field) {
+            batch.field=createAsteroidDensityField(group.annuli,group.planeBasis);
+            guide.add(batch.field.mesh);
+          }
+          if(batch.field) batch.field.setWeight(j,fieldWeight);
+          fieldVisible ||= fieldWeight>0;
+        }
+        if(batch.field) {
+          batch.field.mesh.visible=fieldVisible;
+          batch.field.mesh.position.copy(points.position);
+          batch.field.mesh.material.uniforms.opacity.value=opacity;
         }
         points.visible = count > 0;
         if (!count) { geometry.setDrawRange(0,0); batch.count = 0; continue; }
@@ -363,7 +396,8 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
           geometry.setAttribute('style', new BufferAttribute(new Float32Array(batch.capacity*2),2));
           changed = true;
         }
-        if (changed || count !== batch.count || hours !== lastHours) {
+        const positionsChanged=changed || count !== batch.count || hours !== lastHours;
+        if (positionsChanged || styleChanged) {
           const positions = geometry.getAttribute('position') as BufferAttribute;
           const style = geometry.getAttribute('style') as BufferAttribute;
           const array = positions.array as Float32Array;
@@ -379,20 +413,25 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
               style.setXY(offset++,6+t*16,activity*.54*(1-t)**2);
             }
           }
-          for (const list of samples) for (let k=0;k<list.length;k++) {
-            writeBeltPosition(list[k],hours,array,offset*3);
-            if (changed || count !== batch.count) {
-              const size = (k*.618034)%1;
-              style.setXY(offset,1.4+size**3*2,.37+.53*size);
+          for (let j=0;j<samples.length;j++) {
+            const list=samples[j], blend=pointBlend[firstSlot+j];
+            for (let k=0;k<list.length;k++) {
+              if(positionsChanged) writeBeltPosition(list[k],hours,array,offset*3);
+              if (changed || count !== batch.count || styleChanged) {
+                const size = (k*.618034)%1;
+                style.setXY(offset,1.4+size**3*2,(.37+.53*size)*blend);
+              }
+              offset++;
             }
-            offset++;
           }
-          positions.clearUpdateRanges();
-          positions.addUpdateRange(0,count*3);
-          positions.needsUpdate = true;
-          if (changed || count !== batch.count || comet) {
+          if(positionsChanged) {
+            positions.clearUpdateRanges();
+            positions.addUpdateRange(0,count*3);
+            positions.needsUpdate = true;
+          }
+          if (changed || count !== batch.count || styleChanged || comet) {
             style.clearUpdateRanges();
-            style.addUpdateRange(0,(changed || count !== batch.count ? count : tailCount)*2);
+            style.addUpdateRange(0,(changed || count !== batch.count || styleChanged ? count : tailCount)*2);
             style.needsUpdate = true;
           }
           geometry.setDrawRange(0,count);

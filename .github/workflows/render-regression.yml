@@ -118,6 +118,11 @@ jobs:
             budget: 20000
             timeout: 90
             gpu: true
+          - name: asteroid-density
+            page: asteroid-density-smoke
+            budget: 10000
+            timeout: 60
+            gpu: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
