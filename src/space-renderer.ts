@@ -650,6 +650,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     }, { once: true, signal });
   }
   watchDensity();
+  // Some mobile viewport changes dispatch resize without a resolution
+  // media-query event, even when the canvas CSS box stays fixed.
+  window.addEventListener('resize', () => {
+    if (nativeDensity !== window.devicePixelRatio) invalidate();
+  }, { signal });
   motion.addEventListener('change', invalidate, { signal });
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
