@@ -13,15 +13,17 @@ import { createMinorShadow, diskDirections, diskSamples, minorShadowShader } fro
 const result = document.getElementById('result');
 const renderer = new WebGLRenderer();
 const blocker = new BoxGeometry(.4, .4, .1).translate(0, 0, .45);
-const shadow = createMinorShadow(blocker);
+const tree = createOcclusionTree(blocker);
+const shadow = createMinorShadow(blocker, tree);
 const target = new WebGLRenderTarget(101, 1);
 const camera = new OrthographicCamera(-.5, .5, .5, -.5, 0, 2);
 camera.position.z = 1;
 const plane = new PlaneGeometry();
 const material = new ShaderMaterial({
   uniforms: {
-    occlusionTree: { value: createOcclusionTree(blocker) },
+    occlusionTree: { value: tree },
     lightViews: { value: [...shadow.views, ...shadow.views] },
+    tilesA: shadow.tileMap,
     diskA: shadow.disk,
     depthA: shadow.map, countA: shadow.count,
   },

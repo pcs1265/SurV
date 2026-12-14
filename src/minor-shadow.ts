@@ -1,6 +1,6 @@
-import { BackSide, DepthTexture, Matrix3, Mesh, MeshBasicMaterial, OrthographicCamera, RedFormat,
+import { BackSide, type DataTexture, DepthTexture, Matrix3, Mesh, MeshBasicMaterial, OrthographicCamera, RedFormat,
   Scene, Vector3, WebGLRenderTarget, type BufferGeometry, type WebGLRenderer } from 'three';
-import { minorOcclusionShader } from './minor-occlusion';
+import { createShadowTiles, minorOcclusionShader } from './minor-occlusion';
 
 // Orthographic views in body radii avoid losing depth precision to the
 // much larger orbital coordinates. Leave a border for the filter taps.
@@ -23,7 +23,9 @@ export function diskDirections(center: Vector3, angularSine: number, count: numb
   });
 }
 
-export function createMinorShadow(geometry: BufferGeometry) {
+export function createMinorShadow(geometry: BufferGeometry, tree: DataTexture) {
+  let tiles: ReturnType<typeof createShadowTiles> | undefined;
+  const tileMap = { value: null as DataTexture | null };
   const scene = new Scene();
   // The nucleus is closed. A ray to a light-facing triangle can only
   // encounter a back face first when another part of the rock blocks it.
@@ -49,6 +51,7 @@ export function createMinorShadow(geometry: BufferGeometry) {
 
   function dispose() {
     reset();
+    tiles?.texture.dispose();
     material.dispose();
   }
 
@@ -100,6 +103,9 @@ export function createMinorShadow(geometry: BufferGeometry) {
         }
         views[i].setFromMatrix4(camera.matrixWorldInverse);
       }
+      tiles ??= createShadowTiles(tree);
+      tiles.update(views[0], disk.value.x);
+      tileMap.value = tiles.texture;
       count.value = rays.length;
       lastDirection.copy(direction);
       lastSine = sine;
@@ -108,7 +114,7 @@ export function createMinorShadow(geometry: BufferGeometry) {
       renderer.setRenderTarget(previous, face, level);
     }
   }
-  return { update, reset, dispose, views, map, count, disk };
+  return { update, reset, dispose, views, map, count, disk, tileMap };
 }
 
 export const minorShadowShader = /* glsl */ `
@@ -127,17 +133,16 @@ export const minorShadowShader = /* glsl */ `
     // normal offset would detach shadows on steep, grazing slopes.
     vec2 gradient = face.xy / (max(face.z, .001) * float(size));
     vec2 f = fract(p);
-    float clear = 0.;
-    for (int i = 0; i < 4; i++) {
-      ivec2 tap = ivec2(i % 2, i / 2);
-      vec2 delta = vec2(tap) - f;
-      float receiver = uvz.z + dot(gradient, delta);
-      float depth = texelFetch(atlas, texel + tap, 0).r;
-      clear += step(receiver - .000015, depth);
-    }
+    float base = uvz.z - dot(gradient, f);
+    vec4 receiver = base + vec4(0., gradient.x, gradient.y, gradient.x + gradient.y);
+    vec4 depths = vec4(texelFetch(atlas, texel, 0).r,
+                       texelFetch(atlas, texel + ivec2(1, 0), 0).r,
+                       texelFetch(atlas, texel + ivec2(0, 1), 0).r,
+                       texelFetch(atlas, texel + ivec2(1, 1), 0).r);
+    bvec4 clear = greaterThanEqual(depths, receiver - .000015);
     // Uniform neighborhoods need no geometry query. Mixed neighborhoods
     // are resolved at the actual receiver, independently for each disk ray.
-    return clear == 0. ? 0. : clear == 4. ? 1. : -1.;
+    return all(clear) ? 1. : any(clear) ? -1. : 0.;
   }
 
   float directLight(sampler2D atlas, int offset, int count, vec3 face, vec3 micro) {

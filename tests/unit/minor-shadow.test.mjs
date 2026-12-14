@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Matrix3, Vector3 } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createOcclusionTree } from '../../src/minor-occlusion.ts';
+import { createOcclusionTree, createShadowTiles, shadowTileSide } from '../../src/minor-occlusion.ts';
 import { createMinorShadow, diskDirections, diskSamples } from '../../src/minor-shadow.ts';
 
 test('stellar disk rays stay inside the apparent limb and balance about the center', () => {
@@ -23,7 +23,8 @@ test('stellar disk rays stay inside the apparent limb and balance about the cent
 
 test('shadow atlas caches body-space lighting, restores HDR state and releases targets', () => {
   const geometry = new IcosahedronGeometry();
-  const shadow = createMinorShadow(geometry);
+  const tree = createOcclusionTree(geometry);
+  const shadow = createMinorShadow(geometry, tree);
   const original = {};
   let current = original, draws = 0, disposed = 0;
   const renderer = {
@@ -68,7 +69,11 @@ test('shadow atlas caches body-space lighting, restores HDR state and releases t
   shadow.update(renderer, axis, .02, 800);
   assert.equal(draws, 1 + 3 * diskSamples);
   shadow.map.value.renderTarget.addEventListener('dispose', () => disposed++);
+  let released = false;
+  shadow.tileMap.value.addEventListener('dispose', () => { released = true; });
   shadow.dispose();
+  assert.ok(released);
+  tree.dispose();
   assert.equal(disposed, 2);
   assert.equal(shadow.map.value, null);
   geometry.dispose();
@@ -126,7 +131,8 @@ test('occlusion tree rejects empty or incomplete faces', () => {
 
 test('a narrow disk shares depth without losing rays or accumulating stale rotation', () => {
   const geometry = new IcosahedronGeometry();
-  const shadow = createMinorShadow(geometry);
+  const tree = createOcclusionTree(geometry);
+  const shadow = createMinorShadow(geometry, tree);
   let draws = 0;
   const renderer = {
     capabilities: { maxTextureSize: 4096 },
@@ -156,6 +162,58 @@ test('a narrow disk shares depth without losing rays or accumulating stale rotat
   assert.equal(draws, 2);
   shadow.update(renderer, axis, .02, 800);
   assert.equal(draws, 2 + diskSamples);
+  let released = false;
+  shadow.tileMap.value.addEventListener('dispose', () => { released = true; });
   shadow.dispose();
+  assert.ok(released);
+  tree.dispose();
+  geometry.dispose();
+});
+
+test('shadow tiles retain possible blockers across the disk and cached rotations', () => {
+  const geometry = new IcosahedronGeometry(1, 18);
+  const tree = createOcclusionTree(geometry);
+  const nodes = tree.image.data;
+  const tiles = createShadowTiles(tree);
+  const data = tiles.texture.image.data;
+  const side = shadowTileSide;
+  const view = new Matrix3();
+  function check(angle, spread) {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    view.set(c, 0, s, 0, 1, 0, -s, 0, c);
+    tiles.update(view, spread);
+    const bin = x => Math.max(0, Math.min(side - 1, Math.floor((1 + x) * side / 2)));
+    let checked = 0;
+    for (let node = 0; node < nodes[3];) {
+      const k = node * 4;
+      if (!nodes[k + 7]) {
+        node += 2;
+        continue;
+      }
+      for (let i = k + 8; i < nodes[k + 3] * 4; i += 12) {
+        if (-s * nodes[i + 3] + c * nodes[i + 11] > spread) continue;
+        const mean = j => (nodes[j] + nodes[j + 4] + nodes[j + 8]) / 3;
+        const u = c * mean(i) + s * mean(i + 2);
+        for (const delta of [-2 * spread, 0, 2 * spread]) {
+          const id = bin(mean(i + 1)) * side + bin(u + delta);
+          const run = data.subarray(data[id], data[id + 1]);
+          assert.ok(run.some(start => start <= node && nodes[start * 4 + 3] > node));
+        }
+        checked++;
+      }
+      node = nodes[k + 3];
+    }
+    assert.ok(checked > 3000);
+    return tiles.texture.version;
+  }
+  const first = check(0, .002);
+  assert.ok(data[1] === data[0]); // Empty corner outside the projected sphere.
+  assert.equal(check(.0001, .002), first);
+  assert.ok(check(.4, .002) > first);
+  const broad = check(.4, .04);
+  assert.equal(check(.8, .04), broad);
+  assert.ok(check(.8, 0) > broad);
+  tiles.texture.dispose();
+  tree.dispose();
   geometry.dispose();
 });
