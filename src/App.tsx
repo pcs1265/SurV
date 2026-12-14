@@ -227,7 +227,7 @@ function systemTargets(system: StarSystem) {
     keywords: body.kind, icon: <ExplorerIcon name={body.kind} />,
     href: systemHref(system, 'minor/' + body.id),
   })) ?? [];
-  const belt = minorSystem(system)?.width ? [{
+  const belt = minorSystem(system)?.belts.length ? [{
     id: 'belt', name: '소행성대', description: '궤도 지도', keywords: '소행성 지대 asteroid belt',
     icon: <ExplorerIcon name="orbit" />, href: systemHref(system, 'orbits'),
   }] : [];
@@ -281,7 +281,7 @@ function targetPanel(route: Route, system: StarSystem, selectedBodyId?: string):
     metadata: [
       system.binary ? '쌍성계' : central.type,
       system.blackHole ? null : [`행성 ${system.planets.length}개`,
-        minorSystem(system)?.width ? '소행성대' : null,
+        minorSystem(system)?.belts.length ? `소행성대 ${minorSystem(system)!.belts.length}개` : null,
         minorSystem(system)?.bodies.some(body => body.kind === 'comet') ? '혜성' : null,
       ].filter(Boolean).join(' · '),
       distance > 0 ? `오리온에서 ${number.format(Math.round(distance))} 광년` : null,

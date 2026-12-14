@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seededRandom } from '../../src/galaxy.ts';
-import { beltEccentricityLimit, radialDistribution, sampleAxis, sampleEccentricity,
+import { allocateBeltParticles, beltEccentricityLimit, radialDistribution, sampleAxis, sampleEccentricity,
   writeBeltPosition } from '../../src/asteroid-population.ts';
 
 test('density sampling is deterministic and respects radial excursions', () => {
@@ -44,7 +44,17 @@ test('map orbit approximation stays within 0.00015 semimajor axes of Kepler solu
       for(let k=0;k<8;k++) E -= (E-e*Math.sin(E)-m)/(1-e*Math.cos(E));
       writeBeltPosition(particle,hours,result,0);
       assert.ok(Math.hypot(result[0]-(Math.cos(E)-e), result[1]-b*Math.sin(E)) < .00015);
-      assert.equal(result[2],0);
+      assert.ok(result[2] === 0); // signed zero is a valid coordinate
     }
   }
+});
+
+test('all annuli share the same deterministic particle budget', () => {
+  assert.deepEqual(allocateBeltParticles([]), []);
+  assert.deepEqual(allocateBeltParticles([1]), [1600]);
+  assert.deepEqual(allocateBeltParticles([1,1,1]), [534,533,533]);
+  const counts = allocateBeltParticles([.01,1,.5,.1]);
+  assert.equal(counts.reduce((a,b) => a+b,0),1600);
+  assert.ok(counts.every(n => n > 0));
+  assert.ok(counts[1] > counts[2] && counts[2] > counts[3]);
 });

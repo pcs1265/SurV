@@ -303,7 +303,8 @@ export function mountViewport(
 
   function initialPlanetFraming(planet: Planet | Moon | MinorBody, body: ObservationTarget) {
     if ('kind' in planet) {
-      const [x, y, z] = body.positionAt(elapsedHours).map((v, i) => v - minors!.centerAt(elapsedHours)[i]);
+      const host = planet.host === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
+      const [x, y, z] = body.positionAt(elapsedHours).map((v, i) => v - host[i]);
       return { ...defaultOrbitView, longitude: Math.atan2(x, -z) + .72, latitude: Math.atan2(y, Math.hypot(x, z)) };
     }
     const parent = 'parent' in planet ? planet.parent : planet;

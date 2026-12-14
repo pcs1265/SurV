@@ -6,6 +6,22 @@ export const beltEccentricityLimit = .04;
 const bins = 128;
 const tau = 2 * Math.PI;
 
+// Exact total, deterministic tie-breaking; each nonempty annulus gets a
+// representative point before distributing the remaining budget by weight.
+export function allocateBeltParticles(weights: readonly number[]): number[] {
+  if (!weights.length) return [];
+  if (weights.length > beltParticleLimit) throw new RangeError('Too many belts');
+  const total = weights.reduce((sum,w) => sum + w, 0);
+  const remaining = beltParticleLimit - weights.length;
+  const shares = weights.map(w => remaining * (total > 0 ? w / total : 1 / weights.length));
+  const counts = shares.map(share => 1 + Math.floor(share));
+  const order = shares.map((share,index) => ({ index, fraction: share - Math.floor(share) }))
+    .sort((a,b) => b.fraction - a.fraction || a.index - b.index);
+  const left = beltParticleLimit - counts.reduce((sum,n) => sum + n, 0);
+  for (let i = 0; i < left; i++) counts[order[i].index]++;
+  return counts;
+}
+
 // A deliberately bounded, uncalibrated density proxy, not a reconstruction of
 // the primordial disk or a prediction of the actual number/mass of asteroids.
 // The annular mass element is proportional to r * surface density.

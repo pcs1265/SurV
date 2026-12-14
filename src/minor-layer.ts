@@ -172,7 +172,6 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
   const guide = new Scene();
   let model: MinorScene | undefined;
   let rocks: (ReturnType<typeof nucleus> | undefined)[] = [];
-  const geometry = new BufferGeometry();
   const material = new ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
     blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneMinusSrcAlphaFactor,
@@ -197,9 +196,16 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
         #include <colorspace_fragment>
       }`,
   });
-  const points = new Points(geometry, material);
-  points.frustumCulled = false;
-  guide.add(points);
+  // At most two host-local batches, sharing one shader. Keeping the primary
+  // translation in the model matrix avoids loss of local Float32 precision.
+  const batches = Array.from({ length: 2 }, () => {
+    const geometry = new BufferGeometry();
+    const points = new Points(geometry, material);
+    points.frustumCulled = false;
+    guide.add(points);
+    return { geometry, points };
+  });
+  batches[1].points.visible = false;
   const tailCount = 80;
   const delta = new Vector3();
   const inverse = new Quaternion();
@@ -212,7 +218,7 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     rock.material.dispose();
   }
   function release() {
-    geometry.dispose();
+    for (const batch of batches) batch.geometry.dispose();
     material.dispose();
     for (const rock of rocks) {
       if (!rock) continue;
@@ -223,25 +229,44 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
     release();
     for (const rock of rocks) if (rock) scene.remove(rock);
     rocks = [];
+    for (const batch of batches) {
+      batch.points.visible = false;
+      batch.geometry.deleteAttribute('position');
+      batch.geometry.deleteAttribute('style');
+    }
     model = undefined;
   }
   return {
     release, clear,
-    prepareGuide: (renderer: WebGLRenderer, camera: Camera) => renderer.compileAsync(guide, camera),
+    prepareGuide: (renderer: WebGLRenderer, camera: Camera) => {
+      // compileAsync traverses visible objects; use one temporary visible batch
+      // when no system has been installed, without allocating a point buffer.
+      const points = batches[0].points;
+      const visible = points.visible;
+      points.visible = true;
+      const result = renderer.compileAsync(guide, camera);
+      points.visible = visible;
+      return result;
+    },
     set(next?: MinorScene) {
       clear();
       model = next;
       lastHours = NaN;
       if (!next) return;
 
-      const count = next.belt.length + (next.targets.some(body => body.kind === 'comet') ? tailCount : 0);
-      geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
-      const style = new BufferAttribute(new Float32Array(count * 2), 2);
-      for (let i = 0; i < next.belt.length; i++) {
-        const size = (i * .618034) % 1;
-        style.setXY(i, 1.4 + size ** 3 * 2, .37 + .53 * size);
+      for (let index = 0; index < next.groups.length; index++) {
+        const group = next.groups[index];
+        const { geometry, points } = batches[index];
+        const count = group.belt.length + (group.comet ? tailCount : 0);
+        geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
+        const style = new BufferAttribute(new Float32Array(count * 2), 2);
+        for (let i = 0; i < group.belt.length; i++) {
+          const size = (i * .618034) % 1;
+          style.setXY(i, 1.4 + size ** 3 * 2, .37 + .53 * size);
+        }
+        geometry.setAttribute('style', style);
+        points.visible = true;
       }
-      geometry.setAttribute('style', style);
     },
     update(camera: Camera, hours: number, lights: readonly SceneLight[], height: number,
       renderer: WebGLRenderer, frustum?: Frustum) {
@@ -287,34 +312,33 @@ export function createMinorLayer(scene: Scene, radianceScale: { value: number },
       }
     },
     draw(renderer: WebGLRenderer, camera: Camera, hours: number, opacity: number) {
-      if (!model || !opacity || (!model.belt.length && !model.targets.some(body => body.kind === 'comet'))) return;
+      if (!model || !opacity || !model.groups.length) return;
       if (hours !== lastHours) {
         lastHours = hours;
-        const { belt, targets, axis } = model;
-        const center = model.centerAt(hours);
-        points.position.set(...center);
-        // set() installs ordinary, non-interleaved Float32 BufferAttributes.
-        const positions = geometry.getAttribute('position') as BufferAttribute;
-        const style = geometry.getAttribute('style') as BufferAttribute;
-        const array = positions.array as Float32Array;
-        for (let i = 0; i < belt.length; i++) writeBeltPosition(belt[i], hours, array, i * 3);
-        // A schematic anti-stellar plume, most active near periapsis.
-        const comet = targets.find(body => body.kind === 'comet');
-        if (comet) {
-          delta.set(...comet.positionAt(hours)).sub(points.position);
-          const distance = delta.length();
-          const activity = Math.min(1, (axis / distance) ** 2);
-          for (let i = 0; i < tailCount; i++) {
-            const t = i / tailCount;
-            const f = 1 + .68 * activity * axis * t / distance;
-            positions.setXYZ(belt.length+i, delta.x*f, delta.y*f, delta.z*f);
-            style.setXY(belt.length+i, 6 + t * 16, activity * .54 * (1-t) ** 2);
+        for (let index = 0; index < model.groups.length; index++) {
+          const { belt, comet, tailAxis: axis, centerAt } = model.groups[index];
+          const { geometry, points } = batches[index];
+          points.position.set(...centerAt(hours));
+          const positions = geometry.getAttribute('position') as BufferAttribute;
+          const style = geometry.getAttribute('style') as BufferAttribute;
+          const array = positions.array as Float32Array;
+          for (let i = 0; i < belt.length; i++) writeBeltPosition(belt[i], hours, array, i * 3);
+          if (comet) {
+            delta.set(...comet.positionAt(hours)).sub(points.position);
+            const distance = delta.length();
+            const activity = Math.min(1, (axis / distance) ** 2);
+            for (let i = 0; i < tailCount; i++) {
+              const t = i / tailCount;
+              const f = 1 + .68 * activity * axis * t / distance;
+              positions.setXYZ(belt.length+i, delta.x*f, delta.y*f, delta.z*f);
+              style.setXY(belt.length+i, 6 + t * 16, activity * .54 * (1-t) ** 2);
+            }
+            style.clearUpdateRanges();
+            style.addUpdateRange(belt.length * 2, tailCount * 2);
+            style.needsUpdate = true;
           }
-          style.clearUpdateRanges();
-          style.addUpdateRange(belt.length * 2, tailCount * 2);
-          style.needsUpdate = true;
+          positions.needsUpdate = true;
         }
-        positions.needsUpdate = true;
       }
       material.uniforms.opacity.value = opacity;
       material.uniforms.ratio.value = renderer.getPixelRatio();
