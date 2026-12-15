@@ -1,8 +1,9 @@
+import { FrameProjection, canUsePlanetProxy } from './render-frame';
 import { atmosphereGrid } from './atmosphere-grid';
 import { createEclipseFrame } from './eclipse';
 import { createPlanetRing } from './planet-ring';
 import {
-  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, Frustum, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
+  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
@@ -339,6 +340,7 @@ function createPlanetMesh(
 
   return {
     group,
+    centerInView: optics.centerInView.value,
     get ringRadius() { return ring?.outer ?? 0; },
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
     get gasDeckInstance(): GasDeckInstance | undefined {
@@ -565,7 +567,6 @@ function createPlanetMesh(
       // Skip simulation updates for subpixel planets. An existing atlas keeps
       // rendering at full strength as the planet moves farther from the camera.
       if (screenRadius >= 1 && (hasCloudLayers || auroraActive)) weather?.advance(elapsedHours, auroraActive);
-      optics.centerInView.value.copy(group.position).applyMatrix4(camera.matrixWorldInverse);
       if (hasAuroraLayers) optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
       for (let source = 0; source < lights.length; source++) {
         optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
@@ -633,16 +634,14 @@ export function createSystemLayer(
   const orbitBatch = createOrbitBatch();
   const gasDeckBatch = createGasDeckBatch();
   scene.add(gasDeckBatch.mesh);
-  const deckViewport = new Vector2();
-  const cameraToWorld = new Matrix3();
+  const projection = new FrameProjection();
+  const { viewport: deckViewport, frustum: viewFrustum, cameraToWorld } = projection;
   const deckInstances: GasDeckInstance[] = [];
   const deckBodies: ReturnType<typeof createPlanetMesh>[] = [];
-  let annotationHours = 0;
   const skyScene = new Scene();
   const skyCamera = new PerspectiveCamera(48, 1, 1, 150);
   const stellarSurfaceMap = createStellarSurfaceMap(renderer);
   const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap, policy.stellarGain));
-  const stellarEmission = new Vector3();
   const solarBaker = createSolarTransmissionBaker(renderer);
   const scatteringBaker = createBrunetonBaker(renderer);
   const cloudNoise = createCloudNoiseTable(renderer);
@@ -665,8 +664,6 @@ export function createSystemLayer(
   const perspectiveCamera = new PerspectiveCamera();
   const target = new Vector3();
   const projected = new Vector3();
-  const viewFrustum = new Frustum();
-  const viewProjection = new Matrix4();
   const bodyBounds = new Sphere();
   let activeCamera: OrthographicCamera | PerspectiveCamera;
   const bodies = new Map<string, ReturnType<typeof createPlanetMesh>>();
@@ -718,7 +715,8 @@ export function createSystemLayer(
     upgrading = undefined;
   }
 
-  function disableWorker() {
+  function disableWorker(event?: Event) {
+    if (event && event.currentTarget !== worker) return;
     stopTextureUpgrade();
     workerUnavailable = true;
   }
@@ -734,30 +732,13 @@ export function createSystemLayer(
     startTextureUpgrade(key);
   }
 
-  function upgradeVisibleTexture(camera: OrthographicCamera | PerspectiveCamera) {
-    if (upgrading || workerUnavailable) return;
-    const focalPixels = camera.projectionMatrix.elements[5] * height * renderer.getPixelRatio() / 2;
-    let largest: string | undefined;
-    let largestRadius = 48;
-    for (const [id, key] of bodyTextures) {
-      const { position, scale } = bodies.get(id)!.group;
-      const radius = scale.x;
-      bodyBounds.set(position, radius);
-      if (!viewFrustum.intersectsSphere(bodyBounds)) continue;
-      const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
-      const screenRadius = focalPixels * radius / (camera === perspectiveCamera ? Math.max(depth, radius) : 1);
-      if (screenRadius <= largestRadius) continue;
-      largest = key;
-      largestRadius = screenRadius;
-    }
-    if (largest !== undefined && !detailedTextures.has(largest)) startTextureUpgrade(largest);
-  }
-
   function startTextureUpgrade(key: string) {
     try {
       if (!worker) {
         worker = new Worker(new URL('./planet-texture-worker.ts', import.meta.url), { type: 'module' });
-        worker.addEventListener('message', ({ data }: MessageEvent<PlanetTextureResult>) => finishTextureUpgrade(data));
+        worker.addEventListener('message', (event: MessageEvent<PlanetTextureResult>) => {
+          if (event.currentTarget === worker) finishTextureUpgrade(event.data);
+        });
         worker.addEventListener('error', disableWorker);
         worker.addEventListener('messageerror', disableWorker);
       }
@@ -810,6 +791,7 @@ export function createSystemLayer(
     camera.up.set(...(view.up ?? [0, 1, 0]));
     camera.lookAt(target.set(...view.target));
     camera.updateMatrixWorld();
+    projection.prepare(camera);
     skyCamera.quaternion.copy(camera.quaternion);
     skyCamera.fov = view.projection === 'perspective' ? view.verticalFov : 48;
     skyCamera.setViewOffset(width, height, (.5 - centerX) * width, (.5 - centerY) * height, width, height);
@@ -940,7 +922,7 @@ export function createSystemLayer(
       orbitBatch.show(selectedId, opacity);
     },
     project(position: Vec3) {
-      projected.set(...position).applyMatrix4(activeCamera.matrixWorldInverse);
+      projection.toView(activeCamera, projected.set(...position), projected);
       if (-projected.z < activeCamera.near || -projected.z > activeCamera.far) return;
       projected.applyMatrix4(activeCamera.projectionMatrix);
       return { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2 };
@@ -1031,14 +1013,12 @@ export function createSystemLayer(
       while (more) await run(() => { more = stellarSurfaceMap.bakeNextFace(constrained); });
     },
     draw(
-      view: SpaceCamera, elapsedHours: number, system: Vec3, begin: (starEmission?: Vector3) => void,
+      view: SpaceCamera, elapsedHours: number, system: Vec3, begin: () => void,
       quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality,
     ) {
       const camera = prepareCamera(view);
-      cameraToWorld.setFromMatrix4(camera.matrixWorld);
       renderer.getDrawingBufferSize(deckViewport);
-      annotationHours = elapsedHours;
-      viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      projection.resize(camera, deckViewport.x, deckViewport.y);
       if (lightHours !== elapsedHours) {
         for (let i = 0; i < lights.length; i++) {
           const light = lights[i];
@@ -1047,9 +1027,7 @@ export function createSystemLayer(
         eclipseVersion++;
         lightHours = elapsedHours;
       }
-      const perspective = view.projection === 'perspective';
-      stellarEmission.set(0, 0, 0);
-      let stellarCoverage = 0;
+      const { perspective } = projection;
       let drawSkyStars = false;
       let needsSurfaceMap = false;
       for (const [index, star] of stars.entries()) {
@@ -1057,38 +1035,43 @@ export function createSystemLayer(
         const bounds = star.update(light, camera, skyCamera, elapsedHours);
         if (!bounds) continue;
         // The procedural detail fades out below this approximate screen radius.
-        if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * width * renderer.getPixelRatio() >= 40) {
+        if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * deckViewport.x >= 40) {
           needsSurfaceMap = true;
         }
-        const area = bounds.z * bounds.w;
-        stellarEmission.addScaledVector(star.emission, area);
-        stellarCoverage += area;
         drawSkyStars ||= star.mesh.parent === skyScene;
       }
       if (needsSurfaceMap && stellarSurfaceMap.bakeNextFace(constrained)) invalidate();
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       deckInstances.length = deckBodies.length = 0;
+      const selectTexture = !upgrading && !workerUnavailable;
+      let largestTexture: string | undefined;
+      let largestRadius = 48;
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
-        const focalLength = camera.projectionMatrix.elements[5] * height / 2;
-        const pixelRatio = renderer.getPixelRatio();
-        for (const body of bodies.values()) {
+        for (const [id, body] of bodies) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
           const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(radius, scale.x * body.ringRadius)));
           body.group.visible = visible;
           body.setDeckBatched(false);
           if (visible) {
-            const depth = -projected.copy(position).applyMatrix4(camera.matrixWorldInverse).z;
-            const displayRadius = focalLength * radius / (perspective ? Math.max(depth, radius) : 1);
-            const screenRadius = displayRadius * pixelRatio;
+            const depth = -projection.toView(camera, position, body.centerInView).z;
+            const screenRadius = projection.radiusPixels(radius, depth);
+            // Only test the tighter solid sphere for plausible candidates.
+            // Keep the largest resident detail pinned to avoid LRU churn.
+            if (selectTexture && screenRadius > largestRadius) {
+              const solidPixels = projection.radiusPixels(scale.x, depth);
+              if (solidPixels > largestRadius && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
+                largestRadius = solidPixels;
+                largestTexture = bodyTextures.get(id);
+              }
+            }
             // Shared mesh tiers for every planet and atmosphere. The new
             // tiers keep nominal sphere silhouette sagitta below .35px
             // at their upper radius; the original close-up mesh remains.
-            const proxy = allowPlanetProxy && screenRadius < 24
-              && depth - radius > camera.near && depth + radius < camera.far;
+            const proxy = allowPlanetProxy && canUsePlanetProxy(screenRadius, radius, depth, camera.near, camera.far);
             body.setGeometry(proxy ? proxyGeometry : screenRadius < 4 ? tinyGeometry
               : screenRadius < 24 ? smallGeometry
               : screenRadius < 64 ? mediumGeometry
@@ -1104,20 +1087,19 @@ export function createSystemLayer(
       if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
         for (const body of deckBodies) body.setDeckBatched(true);
       }
-      minors.update(camera, elapsedHours, frameLights, deckViewport.y, renderer, viewFrustum);
-      begin(stellarCoverage ? stellarEmission.multiplyScalar(1 / stellarCoverage) : undefined);
+      minors.update(camera, elapsedHours, frameLights, projection, renderer);
+      begin();
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
-      upgradeVisibleTexture(camera);
+      if (largestTexture !== undefined && !detailedTextures.has(largestTexture)) startTextureUpgrade(largestTexture);
     },
-    drawAnnotations(view: SpaceCamera) {
+    drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;
       // These paths are navigation guides; deliberately overlay the image.
-      renderer.setRenderTarget(null);
       const camera = prepareCamera(view);
-      const pending = minors.draw(renderer, camera, annotationHours, mapOpacity, constrained, undefined, frameLights);
-      orbitBatch.draw(renderer, camera, annotationHours);
+      const pending = minors.draw(renderer, camera, hours, mapOpacity, projection, timeMs, constrained, frameLights);
+      orbitBatch.draw(renderer, camera, hours);
       return pending;
     },
     dispose() {

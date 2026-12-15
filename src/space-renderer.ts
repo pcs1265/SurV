@@ -1,17 +1,18 @@
 import { moonSurfaces, type Moon } from './satellites';
-import { Color, Vector3, WebGLRenderer } from 'three';
+import { Color, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameProfiler } from './frame-quality';
 import { createFrameCompletion } from './frame-completion';
 import { createGalaxyLayer } from './galaxy-layer';
-import { fitGalaxyFrame, type GalaxyFrame } from './galaxy-camera';
-import { sampleScaleFlight, systemGalaxyFrame } from './scale-flight';
+import type { GalaxyFrame } from './galaxy-camera';
+import { captureChange, RenderFrame } from './render-frame';
+import { systemGalaxyFrame } from './scale-flight';
 import { systems, type StarSystem } from './galaxy';
 import { clamp, planetAppearance, type Planet } from './planets';
 import { textureWidth } from './terrain';
 import { createStartupAssets, type StartupProgress } from './startup-assets';
 import { createStartupStep, nextStartupPaint, prepareShaderJobs, waitForStartupGpu } from './startup-scheduler';
-import { defaultGraphicsSettings, type GraphicsQualityOptions, type GraphicsSettings } from './graphics-settings';
+import { defaultGraphicsSettings, type GraphicsSettings } from './graphics-settings';
 import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
 import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
@@ -19,12 +20,6 @@ import { createSystemLayer } from './system-layer';
 import { sameSpaceCamera, snapshotSpaceCamera } from './space-camera-cache';
 
 const scaleFlightDuration = 1800;
-const atmosphereDetails = { low: .55, medium: .82, high: 1 };
-const galaxyVolumeBudgets = {
-  low: { overview: 220_000, local: 110_000 },
-  medium: { overview: 330_000, local: 220_000 },
-  high: { overview: 1_100_000, local: 220_000 },
-};
 const frameHistoryWindow = 2000;
 const frameHistoryLimit = 240;
 const frameHistoryIdleGap = 1000;
@@ -138,6 +133,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment));
   };
   const hdr = createHdrPipeline(renderer, { compatibilityMode });
+  const currentFrame = new RenderFrame();
   const background = new Color(0x000000);
   const policy = createRadiancePolicy();
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, policy.skyGain, policy.pointGain);
@@ -193,7 +189,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let gpuRenderer: string | undefined;
 
   function invalidate() {
-    if (destination && !failed && !contextLost && !document.hidden && !frame) {
+    if (!disposed && destination && !failed && !contextLost && !document.hidden && !frame) {
       requestedAt = performance.now();
       frame = requestAnimationFrame(draw);
     }
@@ -227,6 +223,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (width === nextWidth && height === nextHeight) return;
     width = nextWidth;
     height = nextHeight;
+    localSceneRevision++;
     systemLayer.resize(width, height);
   }
 
@@ -265,8 +262,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     framesUntilCheck = 0;
   }
 
-  function begin(emission?: Vector3, multisample = false) {
-    hdr.begin(canvas.width, canvas.height, emission, multisample);
+  function begin(multisample = false) {
+    hdr.begin(canvas.width, canvas.height, multisample);
     renderer.setClearColor(background, 0);
     renderer.clear();
   }
@@ -442,10 +439,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
         : Math.min(end, progress + delta / scaleFlightDuration);
     resizeViewport();
-    const overview = nextProgress !== 1 && galaxy ? fitGalaxyFrame(galaxy, width, height) : undefined;
-    const sample = overview && nextProgress > 0 && local && sceneSystem
-      ? sampleScaleFlight(overview, sceneSystem.position, local.camera, nextProgress) : undefined;
-    if (!systemShadersReady && nextProgress !== 0 && (!sample || sample.drawSystem)) {
+    const state = currentFrame;
+    state.resolve(time, nextProgress, width, height, galaxy, local, sceneSystem?.position);
+    if (!systemShadersReady && state.drawSystem) {
       // The sky-only flight can run while prepared destination data is loaded.
       // Do not render a planet before its complete column texture is present.
       previousTime = undefined;
@@ -454,7 +450,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     progress = nextProgress;
     previousTime = progress === end ? undefined : time;
     setFlying(progress !== end);
-    const cameraMoving = exposureCameraMoving(overview, sample?.view ?? local?.camera);
+    const cameraMoving = exposureCameraMoving(state.overview, state.view);
     const timing = profile ? profiler.begin(time) : undefined;
     const { info } = renderer;
     if (profile) {
@@ -467,25 +463,23 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       resizeBuffer(quality.renderScale);
       // One camera and one radiance policy across all spatial scales.
       policy.setMode(settings.exposureMode);
-      const galaxyView = 1 - smoothStep(Math.min(1, progress * 2));
-      hdr.configure(settings, time, cameraMoving, galaxyView);
-      reusedCapture = drawScene(quality, overview, sample);
+      state.configure(quality, localSceneRevision, !constrained && !sceneSystem?.blackHole
+        && hdr.samplesFor(canvas.width, canvas.height) > 0);
+      hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
+      reusedCapture = drawScene(state);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       timing?.beginPost();
-      const meteringView = sample?.view ?? local?.camera;
-      const meteringCenter = progress === 0 ? overview?.center
-        : meteringView?.projection === 'perspective' ? meteringView.center : undefined;
-      if (hdr.present(quality.bloom, time, invalidate, meteringCenter, reusedCapture)) invalidate();
+      if (hdr.present(state.bloom, state.timeMs, invalidate, state.meteringCenter, reusedCapture)) invalidate();
       // Annotations are display-space graphics, never part of the radiance
       // capture, exposure histogram or bloom extraction.
-      if (progress !== 0 && local && (!sample || sample.drawSystem)) {
+      if (state.drawSystem && state.view) {
         // Progressive guide sampling needs display-only frames, not a new HDR capture.
-        if (systemLayer.drawAnnotations(sample?.view ?? local.camera)) invalidate();
+        if (systemLayer.drawAnnotations(state.view, state.hours, state.timeMs)) invalidate();
       }
       if (profile) {
         const postEnded = performance.now();
-        const camera = progress === 0 ? undefined : sample?.view ?? local?.camera;
+        const camera = state.view;
         const interval = performanceFrame && time - performanceFrame.frameTime;
         if (!performanceFrame || performanceFrame.realtimePlayback !== slowPlayback
           || frameRequestedAt - performanceFrame.frameTime >= frameHistoryIdleGap) {
@@ -507,11 +501,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
           nativeHeight: Math.max(1, Math.floor(height * nativeDensity)),
           renderScale: quality.renderScale,
           appliedScale: Math.round(density / nativeDensity * 100),
-          atmosphereDetail: progress === 0 ? undefined : atmosphereDetails[quality.atmosphere],
+          atmosphereDetail: progress === 0 ? undefined : state.atmosphereDetail,
           bloomTargetBytes: hdr.bloomTargetBytes,
           galaxyVolumeTargetBytes: progress === 0 ? galaxyLayer.volumeTargetBytes : undefined,
           galaxyVolumeSize: progress === 0 ? galaxyLayer.volumeSize : undefined,
-          galaxyVolumeBudget: progress === 0 ? galaxyVolumeBudgets[quality.galaxyVolume].overview : undefined,
+          galaxyVolumeBudget: progress === 0 ? state.volumeBudget : undefined,
           galaxyVolumeSamples: progress === 0 ? galaxyLayer.volumeSampleCount : undefined,
           galaxyVolumeReprojection: progress === 0 ? galaxyLayer.volumeReprojection : undefined,
           galaxyVolumeTranslatedReprojection: progress === 0 ? galaxyLayer.volumeTranslatedReprojection : undefined,
@@ -579,8 +573,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(quality: GraphicsQualityOptions, overview: GalaxyFrame | undefined,
-    flight: ReturnType<typeof sampleScaleFlight> | undefined): boolean {
+  function drawScene(state: RenderFrame): boolean {
+    const { progress, overview, flight, view, revision } = state;
     if (progress === 0 && overview) {
       localCapture = undefined;
       const previous = galaxyCapture;
@@ -594,15 +588,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       galaxyCapture = undefined;
       // The opaque sky pass overwrites every color pixel; both galaxy
       // materials disable depth writes/tests. Do not clear unused buffers.
-      hdr.begin(canvas.width, canvas.height, undefined, false);
-      galaxyLayer.draw(overview, density, true, galaxyVolumeBudgets[quality.galaxyVolume].overview, !startupFrameComplete);
+      hdr.begin(canvas.width, canvas.height, false);
+      galaxyLayer.draw(overview, density, true, state.volumeBudget, !startupFrameComplete);
       galaxyCapture = { frame: overview, width: canvas.width, height: canvas.height, density,
         radianceScale: hdr.radianceScale.value, skyGain: policy.skyGain.value, pointGain: policy.pointGain.value };
       return false;
     }
     galaxyCapture = undefined;
-    if (local && sceneSystem) {
-      const revision = localSceneRevision;
+    if (view && sceneSystem) {
       // The capture revision includes all scene/asset changes. Manual and
       // artistic HDR modes can reuse an unchanged capture just like auto.
       const canReuse = progress === 1 && !flying;
@@ -611,12 +604,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         && last.width === canvas.width && last.height === canvas.height && last.density === density
         && last.radianceScale === hdr.radianceScale.value) return true;
       localCapture = undefined;
-      const { camera, hours } = local;
       const system = sceneSystem;
-      const sample = flight ?? { view: camera, drawSystem: true };
-      const sky = systemGalaxyFrame(sample.view, system.position, width, height, flying);
-      if (flying && progress !== undefined) {
-        const { marker, focal } = sample;
+      const sky = flight?.sky ?? systemGalaxyFrame(view, system.position, width, height, flying);
+      if (flying) {
+        const { marker, focal } = flight ?? {};
         let destinationMarker: FlightMarker | undefined;
         if (marker && focal) {
           const arrival = smoothStep(Math.max(0, (progress - .75) / .25));
@@ -629,15 +620,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       const drawSky = () => {
         galaxyLayer.draw(sky, density, false,
-          galaxyVolumeBudgets[quality.galaxyVolume].local,
+          state.volumeBudget,
           !startupFrameComplete && !flying, !flying);
       };
-      if (sample.drawSystem) {
-        const multisample = quality.multisample && !system.blackHole && !constrained;
-        systemLayer.draw(sample.view, hours, system.position, emission => {
-          begin(emission, multisample);
+      if (state.drawSystem) {
+        systemLayer.draw(view, state.hours, system.position, () => {
+          begin(state.multisample);
           if (!system.blackHole) drawSky();
-        }, atmosphereDetails[quality.atmosphere], quality.cloudDetail, !multisample);
+        }, state.atmosphereDetail, state.cloudDetail, !state.multisample);
       } else {
         begin();
         drawSky();
@@ -652,6 +642,19 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
 
   const observer = new ResizeObserver(invalidate);
   observer.observe(canvas);
+  // CSS layout may stay identical when moving between monitors.
+  function watchDensity() {
+    window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
+      watchDensity();
+      invalidate();
+    }, { once: true, signal });
+  }
+  watchDensity();
+  // Some mobile viewport changes dispatch resize without a resolution
+  // media-query event, even when the canvas CSS box stays fixed.
+  window.addEventListener('resize', () => {
+    if (nativeDensity !== window.devicePixelRatio) invalidate();
+  }, { signal });
   motion.addEventListener('change', invalidate, { signal });
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
@@ -717,8 +720,10 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   return {
     setGraphicsSettings(next: GraphicsSettings) {
       if (settings === next) return;
+      const change = captureChange(settings, next);
+      if (change === 'both') galaxyCapture = undefined;
+      if (change !== 'none') localCapture = undefined;
       settings = next;
-      galaxyCapture = localCapture = undefined;
       completion.resetMetrics();
       profiler.reset(contextLost);
       performanceFrame = undefined;
@@ -790,12 +795,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setCamera(camera: SpaceCamera, hours: number) {
       resizeViewport();
-      if (local && local.hours === hours && sameSpaceCamera(local.camera, camera)) {
-        systemLayer.prepareCamera(local.camera);
-        return;
-      }
-      const snapshot = snapshotSpaceCamera(camera);
+      const snapshot = local && sameSpaceCamera(local.camera, camera) ? local.camera : snapshotSpaceCamera(camera);
       systemLayer.prepareCamera(snapshot);
+      if (local?.camera === snapshot && local.hours === hours) return;
       localSceneRevision++;
       local = { camera: snapshot, hours };
     },

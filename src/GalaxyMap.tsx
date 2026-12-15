@@ -49,6 +49,7 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
 }) {
   const field = useRef<HTMLDivElement>(null);
   const markerLayer = useRef<HTMLDivElement>(null);
+  const flightPoseReady = useRef(false);
   const pointers = useRef(new Map<number, { x: number; y: number; type: string; pan: boolean; dragging: boolean }>());
   const pinch = useRef<ReturnType<typeof mapPinch> | null>(null);
   // Camera animation is an imperative frame stream, not React state.
@@ -168,6 +169,8 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
   const renderMarkers = useCallback((frame: GalaxyFrame, flight?: GalaxyFlightFrame) => {
     const layer = markerLayer.current;
     if (!layer) return;
+    flightPoseReady.current = Boolean(flight);
+    layer.hidden = false;
     const { width, height } = frame;
     const project = galaxyProjection(frame);
     const labels: MarkerLabelElement[] = [];
@@ -179,7 +182,11 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
       const destination = flight?.system === system;
       const marker = destination ? flight.marker : undefined;
       const point = destination ? marker : project(system.position);
-      const onScreen = point && point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height
+      // Keep the complete 26px map control inside the interactive area.
+      // The inert destination dot may cross the edge during flight.
+      const margin = destination ? 0 : 13;
+      const onScreen = point && point.x >= margin && point.x <= width - margin
+        && point.y >= margin && point.y <= height - margin
         && (marker ? marker.opacity > 0 : opacity > 0);
       if (button.hidden === Boolean(onScreen)) button.hidden = !onScreen;
       button.toggleAttribute('data-flight-destination', destination);
@@ -198,6 +205,13 @@ export function GalaxyMap({ ref, viewportCanvas, active, pending, selected, onSe
     }
     layoutMarkerLabels(labels, width, height);
   }, [wideMap]);
+
+  // The first renderer callback may precede the React flight commit.
+  // Never overlay the old map pose while awaiting a flight sample.
+  useLayoutEffect(() => {
+    if (!active || !travelling) flightPoseReady.current = false;
+    if (markerLayer.current) markerLayer.current.hidden = travelling && !flightPoseReady.current;
+  }, [active, travelling]);
 
   // Selection can add a label at the current camera pose.
   useLayoutEffect(() => {

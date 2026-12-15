@@ -1,3 +1,4 @@
+import { FrameProjection } from '../../src/render-frame.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {Scene,OrthographicCamera,Vector3} from 'three';
@@ -39,11 +40,14 @@ test('comet-only guide renders a ribbon without asteroid point buffers',()=>{
   const group={host:'barycenter',annuli:[],centerAt:()=>[0,0,0],
     comet:{positionAt:h=>[100+h,0,0]},tailAxis:100};
   layer.set({targets:[],groups:[group]});
-  assert.equal(layer.draw(renderer,camera,0,1),false);
+  const projection = new FrameProjection();
+  projection.prepare(camera);
+  projection.resize(camera, 400, 400);
+  assert.equal(layer.draw(renderer,camera,0,1,projection,0),false);
   assert.equal(visible.length,1);
   assert.equal(visible[0].name,'comet-tail-guide');
   assert.equal(visible[0].isMesh,true);
-  layer.draw(renderer,camera,10,1);
+  layer.draw(renderer,camera,10,1,projection,16);
   assert.equal(visible[0].position.x,110);
   layer.clear();
   assert.equal(visible[0].visible,false);

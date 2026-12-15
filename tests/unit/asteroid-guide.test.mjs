@@ -1,3 +1,4 @@
+import { FrameProjection } from '../../src/render-frame.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Scene, PerspectiveCamera } from 'three';
@@ -11,7 +12,13 @@ test('guide grows lazily, reuses deterministic prefixes, and shrinks with projec
   const camera = new PerspectiveCamera(50,1,1,1e13);
   const centerAt = () => [0,0,0];
   let generated = 0, points, field, now=0;
-  const draw=()=>layer.draw(renderer,camera,0,1,false,now+=16);
+  const projection = new FrameProjection();
+  const draw = () => {
+    projection.prepare(camera);
+    const { x, y } = renderer.getDrawingBufferSize(projection.viewport);
+    projection.resize(camera, x, y);
+    return layer.draw(renderer, camera, 0, 1, projection, now += 16);
+  };
   const annulus = {
     axis: 1.5, width: .5, profile: {population:1e9,inner:1,step:.5,cdf:new Float64Array([0,4e8,1e9])},
     sampleAt(i) {

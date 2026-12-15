@@ -93,6 +93,10 @@ try {
   assert(selected.length===1,'marker click failed');
   render(true,true);
   assert(document.querySelector('.galaxy-markers').hidden,'travel markers not hidden');
+  controls.current.showFlightFrame({ sky: frames.at(-1), system: systems[0], progress: .3,
+    marker: { x: 240, y: 180, opacity: 1, ringOpacity: .65 } });
+  assert(!document.querySelector('.galaxy-markers').hidden, 'first flight pose missing');
+  assert(document.querySelector('.galaxy-marker[data-flight-destination]:not([hidden])'), 'destination missing');
   render(true,false);
   verifyPose();
   assert(animationFrames>=20 && statuses.length>1,'animation or HUD was not exercised');
