@@ -67,6 +67,19 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
           ['본드 반사율', `${number.format(100 * planet.bondAlbedo)}%`],
         ]} />
       </section>
+      {planet.bulk && <section className="detail-panel">
+        <h2>내부 조성 및 표면 환경</h2>
+        <Metrics entries={[
+          ['고체핵 철 분율', `${number.format(100 * planet.bulk.ironFraction)}%`],
+          ['고체핵 얼음 분율', `${number.format(100 * planet.bulk.iceFraction)}%`],
+          ['기체 외피 질량 분율', `${number.format(100 * planet.bulk.envelopeFraction)}%`],
+          ['지질 활동 지표', number.format(planet.bulk.activity)],
+          ['휘발성 물질 상대 저장량 · 물', number.format(planet.bulk.volatileInventory.water)],
+          ['휘발성 물질 상대 저장량 · 메탄', number.format(planet.bulk.volatileInventory.methane)],
+          ['휘발성 물질 상대 저장량 · 암모니아', number.format(planet.bulk.volatileInventory.ammonia)],
+          ['휘발성 물질 상대 저장량 · 이산화탄소', number.format(planet.bulk.volatileInventory.carbonDioxide)],
+        ]} />
+      </section>}
       <section className="detail-panel">
         <h2>자전과 공전</h2>
         <Metrics entries={[
@@ -99,7 +112,7 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
       <section className="detail-panel">
         <h2>대기 조성</h2>
         <Metrics entries={[
-          [isGasGiant ? '구름층 기준 압력' : '지표 기압', `${atmosphere.pressureBar} bar`],
+          [isGasGiant ? '구름층 기준 압력' : '지표 기압', `${atmosphere.pressureBar < .001 ? atmosphere.pressureBar.toExponential(2) : number.format(atmosphere.pressureBar)} bar`],
           ...atmosphere.composition.map(({ gas, percent }): [string, string] => {
             const { name, formula } = gases[gas];
             return [`${name} · ${formula}`, `${number.format(percent)}%`];

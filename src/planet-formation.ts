@@ -58,6 +58,8 @@ export interface PhysicalSurface {
   activity: number;
   volatileInventory: Volatiles;
   liquid?: Volatile;
+  liquids: readonly Volatile[];
+  biosphere?: number;
   seaLevel: number;
   reliefScale: number;
   gasColor: Vec3;
@@ -73,8 +75,9 @@ export function samplePlanetBulk(random: () => number, incidentFlux: number, dis
   const iceFraction = .66 * coldReservoir * random() * (1 - ironFraction);
   const gasSupply = logistic((Math.log(coreMass / 5) + .65 * Math.log(diskMass) + coldReservoir) * 2);
   const escapePenalty = logistic(Math.log(coreMass / Math.sqrt(flux)) * 2);
-  const envelopeFraction = clamp(.96 * gasSupply * escapePenalty * random() ** .48, 0, .94);
-  const massEarth = Math.min(500, coreMass / (1 - envelopeFraction));
+  const retained = clamp(.96 * gasSupply * escapePenalty * random() ** .48, 0, .94);
+  const massEarth = Math.min(500, coreMass / (1 - retained));
+  const envelopeFraction = 1 - coreMass / massEarth;
   const solidRadius = 6371 * coreMass ** .265 * (1 - .29 * ironFraction + .55 * iceFraction);
   // Smooth inflation and saturation approximate the solid-to-envelope transition.
   const envelopeRadius = 69000 * (1 - Math.exp(-massEarth / 42)) ** .46;
@@ -106,18 +109,65 @@ export function localTemperature(model: PhysicalSurface, latitudeSin: number, el
   return Math.max(1, model.meanTemperatureK + model.temperatureContrast * (1 / 3 - latitudeSin ** 2) - 55 * Math.max(0, elevation));
 }
 
-function potentialLiquid(model: PhysicalSurface): Volatile | undefined {
-  let winner: Volatile | undefined, best = .002;
-  for (const species of volatileSpecies) {
-    let score = 0;
-    for (let i = 0; i < 24; i++) {
-      const y = (i + .5) / 24;
-      if (surfacePhase(species, localTemperature(model, y, 0), model.pressureBar) === 'liquid')
-        score += model.volatileInventory[species] / 24;
-    }
-    if (score > best) { best = score; winner = species; }
+// Invert the liquid saturation curve once per surface.
+export function liquidMaximumTemperature(species: Volatile, pressureBar: number) {
+  const s = substances[species];
+  if (pressureBar < s.bar) return 0;
+  const inverse = 1 / s.triple - .008314 / s.liquidHeat * Math.log(pressureBar / s.bar);
+  return inverse <= 0 ? s.critical : Math.min(s.critical, 1 / inverse);
+}
+
+export function potentialLiquids(model: PhysicalSurface) {
+  const cold = localTemperature(model, 1, .75), hot = localTemperature(model, 0, 0);
+  return volatileSpecies.filter(species => model.volatileInventory[species] > .002
+    && hot >= substances[species].triple
+    && liquidMaximumTemperature(species, model.pressureBar) > Math.max(cold, substances[species].triple))
+    .sort((a, b) => model.volatileInventory[b] - model.volatileInventory[a]);
+}
+
+export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0): PhysicalSurface {
+  const gas = bulk.envelopeFraction >= .12;
+  const inventory = bulk.volatileInventory;
+  const model: PhysicalSurface = {
+    version: 1, meanTemperatureK: temperature, pressureBar,
+    temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
+    ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
+    activity: bulk.activity, volatileInventory: inventory, liquids: [], biosphere,
+    seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,
+    gasColor: [lerp(183, 89, inventory.methane), lerp(132, 181, inventory.methane), lerp(93, 209, inventory.methane)],
+    bandScale: clamp(Math.sqrt(18 / Math.max(3, periodHours)), .35, 2.3),
+  };
+  if (!gas) {
+    model.liquids = potentialLiquids(model);
+    model.liquid = model.liquids[0];
   }
-  return winner;
+  if (model.liquid) model.seaLevel = .30 + .40 * Math.sqrt(inventory[model.liquid]);
+  return model;
+}
+
+const volatileNames: Record<Volatile, string> = { water: '물', methane: '메탄', ammonia: '암모니아', carbonDioxide: '이산화탄소' };
+
+export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface) {
+  const gas = bulk.envelopeFraction >= .12;
+  const { meanTemperatureK: temperature, pressureBar, volatileInventory: inventory } = model;
+  const frozenSpecies = gas ? [] : volatileSpecies.filter(species => inventory[species] > .035
+    && surfacePhase(species, localTemperature(model, .85, 0), pressureBar) === 'solid');
+  const characteristics = gas ? ['기체 외피', ...(temperature < 180 ? ['저온'] : temperature > 700 ? ['고온'] : [])]
+    : [bulk.ironFraction > .42 ? '금속 풍부' : '암석질',
+      ...(model.liquid ? [volatileNames[model.liquid] + ' 액체층'] : []),
+      ...(frozenSpecies.length ? ['얼음 분포'] : []), ...(pressureBar < .01 ? ['희박 대기'] : []),
+      ...(temperature > 700 ? ['고온'] : []), ...(bulk.activity > .75 ? ['지질 활동'] : []),
+      ...(model.biosphere ? ['생물권'] : [])];
+  const resources = gas ? ['수소', '헬륨'] : ['규산염', ...(bulk.ironFraction > .15 ? ['철'] : [])];
+  if (!gas && model.liquid) resources.push(volatileNames[model.liquid]);
+  if (!gas) for (const species of frozenSpecies) resources.push(volatileNames[species] + ' 얼음');
+  if (model.biosphere) resources.push('바이오매스');
+  const terrain = gas ? 'gas' as const : model.liquid ? 'ocean' as const : 'rock' as const;
+  return {
+    type: characteristics.join(' · '), terrain, resources,
+    description: (gas ? '질량과 기체 외피에 의해 형성된 구름층입니다. ' : '조성, 복사 평형 및 휘발성 물질의 상변화로 지표가 형성됩니다. ')
+      + characteristics.join(', ') + ' 특성이 관측됩니다.',
+  };
 }
 
 export type PlanetEnvironment = Pick<Planet, 'type' | 'appearance' | 'description' | 'temperatureC' | 'bondAlbedo' | 'atmosphere' | 'resources'>;
@@ -164,18 +214,8 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   }
   const { pressure, composition } = partialsAt(temperature);
   const pressureBar = Math.max(1e-7, pressure);
-  const model: PhysicalSurface = {
-    version: 1, meanTemperatureK: temperature, pressureBar,
-    temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
-    ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
-    activity: bulk.activity, volatileInventory: inventory,
-    seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,
-    gasColor: [lerp(183, 89, inventory.methane), lerp(132, 181, inventory.methane), lerp(93, 209, inventory.methane)],
-    bandScale: clamp(Math.sqrt(18 / Math.max(3, periodHours)), .35, 2.3),
-  };
-  if (!gas) model.liquid = potentialLiquid(model);
-  if (model.liquid) model.seaLevel = .30 + .40 * Math.sqrt(inventory[model.liquid]);
-  const terrain = gas ? 'gas' : model.liquid ? 'ocean' : 'rock';
+  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours);
+  const { terrain, type, description, resources } = characterizeSurface(bulk, model);
   const aerosolDepth = clamp(Math.log1p(pressureBar) * (.015 + .16 * bulk.activity) + (gas ? .07 : 0), 0, 1.6);
   const atmosphere: PlanetAtmosphere = { pressureBar, composition, optics: { aerosols: {
     scaleHeightRatio: .2 + .35 * bulk.activity, opticalDepth550: aerosolDepth,
@@ -183,22 +223,9 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
     singleScatteringAlbedo: gas ? [.94, .95, .96] : [.95, .91 - .1 * bulk.oxidation, .88 - .19 * bulk.oxidation],
     asymmetry: [.48, .55, .65],
   } } };
-  const frozenSpecies = volatileSpecies.filter(species => inventory[species] > .035
-    && surfacePhase(species, localTemperature(model, .85, 0), pressureBar) === 'solid');
-  const names: Record<Volatile, string> = { water: '물', methane: '메탄', ammonia: '암모니아', carbonDioxide: '이산화탄소' };
-  const characteristics = gas ? ['기체 외피', ...(temperature < 180 ? ['저온'] : temperature > 700 ? ['고온'] : [])]
-    : [bulk.ironFraction > .42 ? '금속 풍부' : '암석질',
-      ...(model.liquid ? [names[model.liquid] + ' 액체층'] : []),
-      ...(frozenSpecies.length ? ['얼음 분포'] : []), ...(pressureBar < .01 ? ['희박 대기'] : []),
-      ...(temperature > 700 ? ['고온'] : []), ...(bulk.activity > .75 ? ['지질 활동'] : [])];
-  const resources = gas ? ['수소', '헬륨'] : ['규산염', ...(bulk.ironFraction > .15 ? ['철'] : [])];
-  if (!gas && model.liquid) resources.push(names[model.liquid]);
-  if (!gas) for (const species of frozenSpecies) resources.push(names[species] + ' 얼음');
   return {
-    type: characteristics.join(' · '), appearance: { terrain, seed, physical: model,
-      ...(model.liquid ? { liquidOptics: { refractiveIndex: substances[model.liquid].index, roughness: .09 } } : {}) },
-    description: (gas ? '질량과 기체 외피에 의해 형성된 구름층입니다. ' : '조성, 복사 평형 및 휘발성 물질의 상변화로 지표가 형성됩니다. ')
-      + characteristics.join(', ') + ' 특성이 관측됩니다.',
+    type, appearance: { terrain, seed, physical: model,
+      ...(model.liquid ? { liquidOptics: { refractiveIndex: substances[model.liquid].index, roughness: .09 } } : {}) }, description,
     temperatureC: Math.round((temperature - 273.15) * 10) / 10, bondAlbedo: albedo, atmosphere, resources,
   };
 }

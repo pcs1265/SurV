@@ -12,7 +12,7 @@ const referencePreviews: Readonly<Partial<Record<string, string>>> = { eira, ner
 export function PlanetPreview({ planet, className, alt = '', size = planetPreviewSize }: {
   planet: Planet | Moon; className?: string; alt?: string; size?: number;
 }) {
-  const reference = referencePreviews[planet.id];
+  const reference = planet.appearance.physical ? undefined : referencePreviews[planet.id];
   const [preview, setPreview] = useState<{ planet: Planet | Moon; size: number; image: string }>();
   const source = preview?.planet === planet && preview.size === size ? preview.image : undefined;
 

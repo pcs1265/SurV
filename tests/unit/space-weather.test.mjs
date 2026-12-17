@@ -138,8 +138,13 @@ test('catalog epochs agree with moving stars including binaries and do not force
         assert.equal(oval.latitude, state.latitude);
         assert.ok(!atmosphere.weather.diffuseEmission);
       }
-      if (!modes.has(planet.type)) modes.set(planet.type, new Set());
-      modes.get(planet.type).add(Boolean(oval?.intensity));
+      // Observational labels must never drive the physical field or emission.
+      const relabeled = { ...planet, type: 'arbitrary observation label' };
+      assert.deepEqual(magnetosphere(relabeled), magnetosphere(planet));
+      assert.deepEqual(planetAppearance(relabeled).atmosphere, atmosphere);
+      const topology = planet.appearance.terrain === 'gas' ? 'envelope' : 'solid';
+      if (!modes.has(topology)) modes.set(topology, new Set());
+      modes.get(topology).add(Boolean(oval?.intensity));
     }
   }
   for (const choices of modes.values()) assert.equal(choices.size, 2);

@@ -1,4 +1,5 @@
 import type { PlanetAppearance } from './space-scene';
+import { physicalSurfaceModel, characterizeSurface, substances, type PlanetBulk } from './planet-formation';
 import type { CelestialRotation } from './celestial-rotation';
 import { auroralOptics, stellarWind, addWind, maximumWind, type WindFlux } from './space-weather';
 import { atmosphereOptics, type PlanetAtmosphere } from './atmosphere';
@@ -26,16 +27,27 @@ export interface Planet {
   resources: string[];
 }
 
-export const planets: Planet[] = [
+// Known Orion measurements are authored observations, not templates for generation.
+// Their renderer inputs and classification use the same physical surface model.
+type Observation = Omit<Planet, 'appearance' | 'type' | 'bulk'> & { seed: number; interior: Omit<PlanetBulk, 'massEarth' | 'radiusKm'>; biosphere?: number };
+function observedPlanet({ seed, interior, biosphere, ...observed }: Observation): Planet {
+  const bulk = { ...interior, massEarth: observed.massEarth, radiusKm: observed.radiusKm };
+  const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere);
+  const { terrain, type } = characterizeSurface(bulk, physical);
+  return { ...observed, bulk, type, appearance: { terrain, seed, physical,
+    ...(physical.liquid ? { liquidOptics: { refractiveIndex: substances[physical.liquid].index, roughness: .09 } } : {}) } };
+}
+
+export const planets: Planet[] = ([
   {
-    id: 'selene', name: '셀레네', code: 'ORI-01', type: '지구형 행성',
+    id: 'selene', name: '셀레네', code: 'ORI-01',
     radiusKm: 6130, fieldMicrotesla: 31, massEarth: .869, bondAlbedo: .29, temperatureC: 16,
     spin: { tiltDegrees: 24.6, azimuthDegrees: 54, primeMeridianDegrees: 12, periodHours: 26 },
     orbit: { semiMajorAxisAu: .74, eccentricity: .027, inclinationDegrees: 1.4, ascendingNodeDegrees: 14, periapsisDegrees: 12, epochMeanAnomalyDegrees: 12 },
-    appearance: { terrain: 'ocean', seed: 18 },
+    seed: 18, biosphere: .75, interior: { ironFraction: .31, iceFraction: .04, envelopeFraction: 0, volatileInventory: { water: .49, methane: 0, ammonia: 0, carbonDioxide: .008 }, outgassing: .000001, activity: .61, atmosphereRetention: .86, oxidation: .49 },
     atmosphere: {
       pressureBar: .84,
-      composition: [{ gas: 'nitrogen', percent: 77.91 }, { gas: 'oxygen', percent: 21.1 }, { gas: 'argon', percent: .94 }, { gas: 'carbonDioxide', percent: .046 }, { gas: 'ozone', percent: .004 }],
+      composition: [{ gas: 'nitrogen', percent: 77.01 }, { gas: 'water', percent: .9 }, { gas: 'oxygen', percent: 21.1 }, { gas: 'argon', percent: .94 }, { gas: 'carbonDioxide', percent: .046 }, { gas: 'ozone', percent: .004 }],
       optics: {
         aerosols: { scaleHeightRatio: .2, opticalDepth550: .034, angstromExponent: 1.1, singleScatteringAlbedo: [.97, .97, .97], asymmetry: [.48, .53, .56] },
         absorptionScaleHeightRatio: 1.3,
@@ -46,11 +58,11 @@ export const planets: Planet[] = [
     resources: ['물', '규산염', '바이오매스'],
   },
   {
-    id: 'vesper', name: '베스퍼', code: 'ORI-02', type: '사막 행성',
+    id: 'vesper', name: '베스퍼', code: 'ORI-02',
     radiusKm: 4820, fieldMicrotesla: 0.04, massEarth: .406, bondAlbedo: .24, temperatureC: 38,
     spin: { tiltDegrees: 11.8, azimuthDegrees: 218, primeMeridianDegrees: 76, periodHours: 31 },
     orbit: { semiMajorAxisAu: 1.02, eccentricity: .084, inclinationDegrees: 4.1, ascendingNodeDegrees: 31, periapsisDegrees: 338, epochMeanAnomalyDegrees: 35 },
-    appearance: { terrain: 'desert', seed: 43 },
+    seed: 43, interior: { ironFraction: .39, iceFraction: .01, envelopeFraction: 0, volatileInventory: { water: .0001, methane: 0, ammonia: 0, carbonDioxide: .025 }, outgassing: .000008, activity: .32, atmosphereRetention: .61, oxidation: .94 },
     atmosphere: {
       pressureBar: 1.6,
       composition: [{ gas: 'carbonDioxide', percent: 95 }, { gas: 'nitrogen', percent: 3.1 }, { gas: 'argon', percent: 1.9 }],
@@ -62,11 +74,11 @@ export const planets: Planet[] = [
     resources: ['철', '구리', '규산염'],
   },
   {
-    id: 'nereid', name: '네레이드', code: 'ORI-03', type: '가스 거대 행성',
+    id: 'nereid', name: '네레이드', code: 'ORI-03',
     radiusKm: 69200, fieldMicrotesla: 420, massEarth: 269, bondAlbedo: .39, temperatureC: -117,
     spin: { tiltDegrees: 31.5, azimuthDegrees: 267, primeMeridianDegrees: 134, periodHours: 11 },
     orbit: { semiMajorAxisAu: 2.3, eccentricity: .048, inclinationDegrees: 2.9, ascendingNodeDegrees: 7, periapsisDegrees: 20, epochMeanAnomalyDegrees: 24 },
-    appearance: { terrain: 'gas', seed: 77 },
+    seed: 77, interior: { ironFraction: .18, iceFraction: .42, envelopeFraction: .89, volatileInventory: { water: .12, methane: .29, ammonia: .18, carbonDioxide: .002 }, outgassing: .000001, activity: .84, atmosphereRetention: .99, oxidation: .24 },
     atmosphere: {
       pressureBar: .62,
       composition: [{ gas: 'hydrogen', percent: 86.88 }, { gas: 'helium', percent: 12.4 }, { gas: 'methane', percent: .6 }, { gas: 'ammonia', percent: .12 }],
@@ -79,11 +91,11 @@ export const planets: Planet[] = [
     resources: ['수소', '헬륨', '메탄'],
   },
   {
-    id: 'eira', name: '에이라', code: 'ORI-04', type: '얼음 행성',
+    id: 'eira', name: '에이라', code: 'ORI-04',
     radiusKm: 3510, fieldMicrotesla: 0.3, massEarth: .158, bondAlbedo: .63, temperatureC: -146,
     spin: { tiltDegrees: 117.4, azimuthDegrees: 99, primeMeridianDegrees: 218, periodHours: 47 },
     orbit: { semiMajorAxisAu: 3.3, eccentricity: .15, inclinationDegrees: 12.2, ascendingNodeDegrees: 347, periapsisDegrees: 24, epochMeanAnomalyDegrees: 190 },
-    appearance: { terrain: 'ice', seed: 94 },
+    seed: 94, interior: { ironFraction: .12, iceFraction: .62, envelopeFraction: 0, volatileInventory: { water: .86, methane: .22, ammonia: .15, carbonDioxide: .07 }, outgassing: .000001, activity: .18, atmosphereRetention: .44, oxidation: .12 },
     atmosphere: {
       pressureBar: .07,
       composition: [{ gas: 'nitrogen', percent: 94.5 }, { gas: 'methane', percent: 5 }, { gas: 'argon', percent: .5 }],
@@ -95,7 +107,7 @@ export const planets: Planet[] = [
     description: '빛을 강하게 반사하는 얼음 지각이 행성 전체를 덮고 있습니다. 지각이 갈라진 곳에는 짙은 푸른 균열이 남아 있습니다.',
     resources: ['물 얼음', '메탄 얼음', '암모니아'],
   },
-];
+] satisfies Observation[]).map(observedPlanet);
 
 export function surfaceGravity(planet: Planet) {
   return earthGravityParameter * planet.massEarth / planet.radiusKm ** 2 * 1000;

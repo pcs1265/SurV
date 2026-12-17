@@ -68,6 +68,7 @@ function between(random: () => number, [min, max]: readonly [number, number]) {
 
 function generatePlanets(count: number, code: string, name: string, luminosity: number, seed: number,
   binaryLayout?: { innerAxis: number; firstSlot: number; plane: Orbit; hostMassSolar?: number },
+  hostMassSolar = Math.max(.12, luminosity ** .25),
 ) {
   const random = seededRandom(seed);
   const profileIndex = Math.floor(random() * architectures.length);
@@ -89,7 +90,7 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
     const bulk = samplePlanetBulk(materialRandom, luminosity / axis ** 2, diskMass);
     if (slot > 0) {
       // Five mutual Hill radii at the adjacent radial ranges.
-      const hostMass = binaryLayout?.hostMassSolar ?? Math.max(.12, luminosity ** .25);
+      const hostMass = binaryLayout?.hostMassSolar ?? hostMassSolar;
       const hill = 2.5 * Math.cbrt((previousMassEarth + bulk.massEarth) / (3 * hostMass * 332946));
       const minimumAxis = (outerEdge + hill * distance) / Math.max(.12, 1 - eccentricity - hill);
       axis = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
@@ -146,7 +147,7 @@ function generateSystemBase(index: number, version: number) {
 
 function generateSystem(index: number) {
   const { system, count, planetSeed } = generateSystemBase(index, 1);
-  return { ...system, ...generatePlanets(count, system.code, system.name, system.luminosity, planetSeed) };
+  return { ...system, ...generatePlanets(count, system.code, system.name, system.luminosity, planetSeed, undefined, system.star.massSolar) };
 }
 
 function generateReferenceBinary(index: number): StarSystem {
@@ -167,10 +168,10 @@ function generateReferenceBinary(index: number): StarSystem {
   const primaryLuminosity = luminosityOf(primary);
   const luminosity = primaryLuminosity + luminosityOf(companion);
   const inner = generatePlanets(1, system.code, system.name, primaryLuminosity, seed + 1,
-    { innerAxis: orbit.semiMajorAxisAu * .13, firstSlot: 1, plane: orbit }).planets[0];
+    { innerAxis: orbit.semiMajorAxisAu * .13, firstSlot: 1, plane: orbit, hostMassSolar: primary.massSolar }).planets[0];
   inner.orbitCenter = 'primary';
   const outer = generatePlanets(3, system.code, system.name, luminosity, seed + 2,
-    { innerAxis: orbit.semiMajorAxisAu * 3.8, firstSlot: 2, plane: orbit }).planets;
+    { innerAxis: orbit.semiMajorAxisAu * 3.8, firstSlot: 2, plane: orbit, hostMassSolar: primary.massSolar + companion.massSolar }).planets;
   return { ...system, star: primary, binary: { companion, orbit }, luminosity,
     architecture: '쌍성계', planets: [inner, ...outer] };
 }
@@ -198,7 +199,7 @@ function generateExpandedSystem(index: number): StarSystem {
   const { star: primary, name, code } = system;
   const random = seededRandom(system.generation.seed ^ 0x6f3b126d);
   if (random() >= binaryChance) {
-    return { ...system, ...generatePlanets(count, code, name, system.luminosity, planetSeed) };
+    return { ...system, ...generatePlanets(count, code, name, system.luminosity, planetSeed, undefined, primary.massSolar) };
   }
 
   const companion = generateCompanion(primary, name, random);

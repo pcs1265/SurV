@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { samplePlanetBulk, derivePlanetEnvironment, surfacePhase, saturationBar } from '../../src/planet-formation.ts';
-import { seededRandom, systems, orionSystem } from '../../src/galaxy.ts';
+import { seededRandom, systems } from '../../src/galaxy.ts';
 import { createTexture, createGlobeTexture } from '../../src/terrain.ts';
 import { terrainCacheKey, validTerrain } from '../../src/terrain-cache.ts';
 import { planetAppearance } from '../../src/planets.ts';
@@ -30,7 +30,6 @@ test('generated catalog has finite physical inputs, normalized atmospheres and d
   const labels = new Set(), masses = new Set();
   let gas = 0, solid = 0;
   for (const system of systems) {
-    if (system === orionSystem) continue;
     for (const planet of system.planets) {
       assert.ok(planet.bulk && planet.appearance.physical);
       assert.ok(planet.massEarth > 0 && planet.radiusKm > 0);
