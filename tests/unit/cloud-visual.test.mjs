@@ -18,7 +18,7 @@ function png(width,height,pixels){
   return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',Buffer.concat([u32(width),u32(height),Buffer.from([8,2,0,0,0])])),chunk('IDAT',deflateSync(scan,{level:9})),chunk('IEND',Buffer.alloc(0))]);
 }
 test('render real preview of Selene with and without the weather layer',()=>{
-  const p=planets[0],appearance=planetAppearance(p),size=192;
+  const p=planets[0],appearance=planetAppearance(p),size=128;
   const render=a=>{
     let pixels;
     const canvas={width:0,height:0,getContext:()=>({
@@ -37,5 +37,5 @@ test('render real preview of Selene with and without the weather layer',()=>{
     combined.set(weather.subarray(y*size*4,(y+1)*size*4),y*size*8+size*4);
   }
   const encoded=png(size*2,size,combined).toString('base64');
-  for(let i=0;i<encoded.length;i+=6000)console.log('CLOUD_PREVIEW_PNG '+encoded.slice(i,i+6000));
+  for(let i=0;i<encoded.length;i+=4000)console.log('CLOUD_PREVIEW_PART '+String(i/4000).padStart(3,'0')+' '+encoded.slice(i,i+4000));
 });

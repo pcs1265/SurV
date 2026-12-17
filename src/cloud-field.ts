@@ -27,11 +27,12 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const drag=1/(3600*(4+30*pressureMix));
   const forcing=new Float64Array(count),terrain=new Float64Array(count),source=new Float64Array(count);
   const thermalWave=new Float64Array(count),phase=new Float64Array(count),stream=new Float64Array(count),potential=new Float64Array(count);
+  const moisture=new Float64Array(count),surfaceSupply=new Float64Array(count);
   const east=new Float64Array(count),south=new Float64Array(count),uplift=new Float64Array(count);
   const momentumEast=new Float64Array(count),momentumSouth=new Float64Array(count);
   let air=new Float64Array(count).fill(1),nextAir=new Float64Array(count);
   const scratch=Array.from({length:4},()=>new Float64Array(count));
-  const mixing=sphereMixing(mesh,.20);
+  const mixing=sphereMixing(mesh,.14);
   let vapor=new Float64Array(count),nextVapor=new Float64Array(count),cloud=new Float64Array(count),nextCloud=new Float64Array(count),heat=new Float64Array(count),nextHeat=new Float64Array(count);
   const physical=planet.physical,liquidLimits=physical?surfaceLiquidLimits(physical):[],frostLimits=physical?surfaceFrostLimits(physical):undefined;
   const coupling=clamp(p.surfaceCoupling),exposed=coupling>0&&physical;
@@ -59,13 +60,25 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     }
     // The lifted parcel calculation supplies an upper bound, not a globally
     // saturated cloud deck. Dry entrainment and moist reservoirs compete.
+    moisture[i]=-.65*planetary+.72*humidityWave;
+    surfaceSupply[i]=reservoir;
+    heat[i]=forcing[i];
+  }
+  // Normalize only the forcing anomaly amplitude, not the rendered cloud
+  // cover. An air-mass field with almost no contrast otherwise becomes a
+  // ubiquitous translucent veil after the physically stable phase solve.
+  const areaSum=mesh.area.reduce((a,b)=>a+b,0);
+  const moistureMean=moisture.reduce((sum,v,i)=>sum+v*mesh.area[i],0)/areaSum;
+  const moistureSigma=Math.sqrt(moisture.reduce((sum,v,i)=>sum+(v-moistureMean)**2*mesh.area[i],0)/areaSum);
+  for(let i=0;i<count;i++){
     const referenceSat=saturationMassFraction(p.species,meanT+forcing[i],p.pressureBar,p.meanMolarMass)/qScale;
-    // Cold ascending air and coherent humid air masses have more available
-    // condensate; neighbouring warm descending air remains undersaturated.
-    const moistureAnomaly=-.65*planetary+.72*humidityWave;
-    const available=clamp(.48+1.15*smooth(-.20,.22,moistureAnomaly)+.22*reservoir,0,1.8);
-    source[i]=Math.max(.015,Math.min(1.7,referenceSat*available));
-    vapor[i]=source[i];heat[i]=forcing[i];
+    const anomaly=(moisture[i]-moistureMean)/Math.max(.04,moistureSigma);
+    // Dry entrainment and lifted moist source air: an explicit open-column
+    // forcing, not a prescribed cloud fraction. The phase solver alone
+    // determines whether and how much condensate appears in each air mass.
+    const available=.28+2.25*smooth(-.35,1.05,anomaly)+.18*surfaceSupply[i];
+    source[i]=Math.max(0,Math.min(1.7,referenceSat*available));
+    vapor[i]=source[i];
   }
   const windInterval=4,transport=makeSphereFlux(mesh);
   function evolveWind(initial:boolean){
@@ -100,7 +113,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const fallout=clamp(1-Math.exp(-cloudStepSeconds*(sedimentation+1/45000)),0,.5);
   const freezing=substances[p.species].triple,solidLatent=latentHeatJkg(p.species,freezing-1)*qScale/p.heatCapacity,liquidLatent=latentHeatJkg(p.species,freezing+1)*qScale/p.heatCapacity;
   const opticalScale=Math.max(.05,p.opticalDepth)/Math.max(.025,p.condensedMassFraction/qScale*.035);
-  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.045+.075*p.condensedMassFraction/qScale;
+  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.032+.052*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;
   const density=new Float32Array(count),top=new Float32Array(count);
