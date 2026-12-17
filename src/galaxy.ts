@@ -96,7 +96,9 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
       axis = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
     }
     const periodHours = round(5 * 18 ** materialRandom(), 1);
-    const environment = derivePlanetEnvironment(bulk, luminosity, axis, Math.floor(materialRandom() * 2147483647), periodHours);
+    const surfaceSeed = Math.floor(materialRandom() * 2147483647);
+    const tiltDegrees = round(Math.acos(1 - 2 * materialRandom()) * 180 / Math.PI, 1);
+    const environment = derivePlanetEnvironment(bulk, luminosity, axis, surfaceSeed, periodHours, { eccentricity, tiltDegrees });
     const planet: Planet = {
       ...environment, bulk, id: 'p-' + number, name: name + ' ' + String.fromCharCode(97 + number),
       code: code + '-' + String(number).padStart(2, '0'),
@@ -108,7 +110,7 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
         periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
       },
       spin: {
-        tiltDegrees: round(Math.acos(1 - 2 * materialRandom()) * 180 / Math.PI, 1),
+        tiltDegrees,
         azimuthDegrees: Math.round(materialRandom() * 360), primeMeridianDegrees: Math.round(materialRandom() * 360), periodHours,
       },
     };

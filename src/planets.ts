@@ -1,5 +1,6 @@
 import type { PlanetAppearance } from './space-scene';
 import { physicalSurfaceModel, characterizeSurface, substances, type PlanetBulk } from './planet-formation';
+import { meanOrbitalFlux } from './planet-insolation';
 import type { CelestialRotation } from './celestial-rotation';
 import { auroralOptics, stellarWind, addWind, maximumWind, type WindFlux } from './space-weather';
 import { atmosphereOptics, type PlanetAtmosphere } from './atmosphere';
@@ -32,7 +33,7 @@ export interface Planet {
 type Observation = Omit<Planet, 'appearance' | 'type' | 'bulk'> & { seed: number; interior: Omit<PlanetBulk, 'massEarth' | 'radiusKm'>; biosphere?: number };
 function observedPlanet({ seed, interior, biosphere, ...observed }: Observation): Planet {
   const bulk = { ...interior, massEarth: observed.massEarth, radiusKm: observed.radiusKm };
-  const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere);
+  const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere, observed.spin.tiltDegrees);
   const { terrain, type } = characterizeSurface(bulk, physical);
   return { ...observed, bulk, type, appearance: { terrain, seed, physical,
     ...(physical.liquid ? { liquidOptics: { refractiveIndex: substances[physical.liquid].index, roughness: .09 } } : {}) } };
@@ -147,8 +148,7 @@ export function planetPhysicalMetrics(planet: Planet, luminosity = stellarLumino
   return {
     gravityEarth: surfaceGravity(planet) / standardGravity,
     density: planet.massEarth * 5.9722e12 / volumeKm3,
-    equilibriumTemperatureK: 278.3 * (luminosity * (1 - planet.bondAlbedo)) ** .25
-      / Math.sqrt(planet.orbit.semiMajorAxisAu),
+    equilibriumTemperatureK: 278.3 * (meanOrbitalFlux(luminosity, planet.orbit.semiMajorAxisAu, planet.orbit.eccentricity) * (1 - planet.bondAlbedo)) ** .25,
   };
 }
 

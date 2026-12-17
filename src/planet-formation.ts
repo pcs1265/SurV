@@ -1,6 +1,7 @@
 import type { Planet } from './planets';
 import type { PlanetAtmosphere } from './atmosphere';
 import type { Vec3 } from './space-scene';
+import { annualMeanInsolation, latitudeInsolation, meanOrbitalFlux } from './planet-insolation';
 
 const clamp = (x: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -52,6 +53,7 @@ export interface PhysicalSurface {
   meanTemperatureK: number;
   pressureBar: number;
   temperatureContrast: number;
+  latitudeInsolation?: readonly number[];
   ironFraction: number;
   iceFraction: number;
   oxidation: number;
@@ -106,7 +108,8 @@ function compositionFromPartials(partials: Record<PlanetAtmosphere['composition'
 }
 
 export function localTemperature(model: PhysicalSurface, latitudeSin: number, elevation: number) {
-  return Math.max(1, model.meanTemperatureK + model.temperatureContrast * (1 / 3 - latitudeSin ** 2) - 55 * Math.max(0, elevation));
+  const anomaly = model.latitudeInsolation ? latitudeInsolation(model.latitudeInsolation, latitudeSin) - 1 : 1 / 3 - latitudeSin ** 2;
+  return Math.max(1, model.meanTemperatureK + model.temperatureContrast * anomaly - 55 * Math.max(0, elevation));
 }
 
 // Invert the liquid saturation curve once per surface.
@@ -118,19 +121,22 @@ export function liquidMaximumTemperature(species: Volatile, pressureBar: number)
 }
 
 export function potentialLiquids(model: PhysicalSurface) {
-  const cold = localTemperature(model, 1, .75), hot = localTemperature(model, 0, 0);
+  const latitudes = Array.from({ length: 33 }, (_, i) => i / 32);
+  const cold = Math.min(...latitudes.map(y => localTemperature(model, y, .75)));
+  const hot = Math.max(...latitudes.map(y => localTemperature(model, y, 0)));
   return volatileSpecies.filter(species => model.volatileInventory[species] > .002
     && hot >= substances[species].triple
     && liquidMaximumTemperature(species, model.pressureBar) > Math.max(cold, substances[species].triple))
     .sort((a, b) => model.volatileInventory[b] - model.volatileInventory[a]);
 }
 
-export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0): PhysicalSurface {
+export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0, tiltDegrees = 23.4): PhysicalSurface {
   const gas = bulk.envelopeFraction >= .12;
   const inventory = bulk.volatileInventory;
   const model: PhysicalSurface = {
     version: 1, meanTemperatureK: temperature, pressureBar,
     temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
+    latitudeInsolation: annualMeanInsolation(tiltDegrees),
     ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
     activity: bulk.activity, volatileInventory: inventory, liquids: [], biosphere,
     seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,
@@ -151,7 +157,7 @@ export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface) {
   const gas = bulk.envelopeFraction >= .12;
   const { meanTemperatureK: temperature, pressureBar, volatileInventory: inventory } = model;
   const frozenSpecies = gas ? [] : volatileSpecies.filter(species => inventory[species] > .035
-    && surfacePhase(species, localTemperature(model, .85, 0), pressureBar) === 'solid');
+    && [0, .25, .5, .75, 1].some(y => surfacePhase(species, localTemperature(model, y, 0), pressureBar) === 'solid'));
   const characteristics = gas ? ['기체 외피', ...(temperature < 180 ? ['저온'] : temperature > 700 ? ['고온'] : [])]
     : [bulk.ironFraction > .42 ? '금속 풍부' : '암석질',
       ...model.liquids.map(species => volatileNames[species] + ' 액체층'),
@@ -172,8 +178,9 @@ export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface) {
 
 export type PlanetEnvironment = Pick<Planet, 'type' | 'appearance' | 'description' | 'temperatureC' | 'bondAlbedo' | 'atmosphere' | 'resources'>;
 
-export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, axisAu: number, seed: number, periodHours: number): PlanetEnvironment {
-  const flux = Math.max(1e-8, luminosity / axisAu ** 2);
+export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, axisAu: number, seed: number, periodHours: number,
+  orbitalClimate: { eccentricity: number; tiltDegrees: number } = { eccentricity: 0, tiltDegrees: 23.4 }): PlanetEnvironment {
+  const flux = Math.max(1e-8, meanOrbitalFlux(luminosity, axisAu, orbitalClimate.eccentricity));
   const gas = bulk.envelopeFraction >= .12;
   const inventory = bulk.volatileInventory;
   const rockAlbedo = .08 + .20 * (1 - bulk.ironFraction) + .10 * bulk.oxidation;
@@ -214,7 +221,7 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   }
   const { pressure, composition } = partialsAt(temperature);
   const pressureBar = Math.max(1e-7, pressure);
-  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours);
+  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours, 0, orbitalClimate.tiltDegrees);
   const { terrain, type, description, resources } = characterizeSurface(bulk, model);
   const aerosolDepth = clamp(Math.log1p(pressureBar) * (.015 + .16 * bulk.activity) + (gas ? .07 : 0), 0, 1.6);
   const atmosphere: PlanetAtmosphere = { pressureBar, composition, optics: { aerosols: {

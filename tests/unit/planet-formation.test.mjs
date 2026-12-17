@@ -65,6 +65,7 @@ test('local phase and dielectric data permit different liquids on one world', as
   const { physicalSurfaceModel } = await import('../../src/planet-formation.ts');
   const model = physicalSurfaceModel(bulk, 250, 4, 24);
   model.temperatureContrast = 225;
+  model.latitudeInsolation = undefined; // Isolate the synthetic phase-boundary fixture.
   model.liquids = ['water','methane'];
   const limits = surfaceLiquidLimits(model);
   assert.equal(physicalSurfacePoint(model, 8, 1, 0, 0, -.2, limits).species, 'water');
@@ -77,4 +78,22 @@ test('local phase and dielectric data permit different liquids on one world', as
     const actual = decodeLiquidF0(data[index] / 255, data[index+2] / 255, data[index+3] / 255, .04);
     assert.ok(Math.abs(actual - liquidF0(i ? 1.29 : 1.333)) < .001);
   }
+});
+
+test('annual illumination is area normalized and obliquity can warm the poles', async () => {
+  const { annualMeanInsolation, dailyMeanInsolation, meanOrbitalFlux, latitudeInsolation } = await import('../../src/planet-insolation.ts');
+  const low = annualMeanInsolation(0), high = annualMeanInsolation(90);
+  assert.ok(low[0] > low.at(-1));
+  assert.ok(high[0] < high.at(-1));
+  assert.equal(dailyMeanInsolation(1, -.5), 0);
+  assert.equal(dailyMeanInsolation(1, .5), .5);
+  assert.equal(latitudeInsolation(high, -.5), latitudeInsolation(high, .5));
+  for (const values of [low, high, annualMeanInsolation(23.4)]) {
+    const mean = values.reduce((sum, v, i) => sum + v * (i === 0 || i === values.length - 1 ? .5 : 1), 0) / (values.length - 1);
+    assert.ok(Math.abs(mean - 1) < 1e-12);
+    assert.ok(values.every(v => Number.isFinite(v) && v >= 0));
+  }
+  assert.equal(meanOrbitalFlux(1, 2), .25);
+  assert.ok(meanOrbitalFlux(1, 2, .5) > .25);
+  assert.throws(() => meanOrbitalFlux(1, 0), RangeError);
 });

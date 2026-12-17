@@ -9,3 +9,7 @@ The four named Orion planets retain their authored mass, radius, orbital and atm
 ## Validation
 
 Run npm run check, npm run test:unit, npm run test:render, npm run build and the browser smoke/E2E suite documented in tests/README.md. The new unit tests verify phase boundaries, deterministic generation, climate response to orbit, atmospheric normalization, finite optics, variety, material-dependent textures and cache invalidation. GPU performance, numerical physical calibration and visual quality require separate measurements.
+
+## Irradiation and physical references
+
+The climate uses orbit-averaged inverse-square stellar flux, including the eccentricity correction, and a latitude profile obtained by integrating daily mean insolation over solar longitude. The profile is normalized by equal-area quadrature. Heat redistribution remains a pressure-dependent approximation; seasonal transients, persistent day/night patterns, and companion illumination geometry are not yet simulated in the surface climate. See [Ashkenazy et al., The surface temperature of Europa](https://pmc.ncbi.nlm.nih.gov/articles/PMC6595243/) for daily/annual insolation geometry and [Lopez & Fortney (2014)](https://doi.org/10.1088/0004-637X/792/1/1) for the dependence of sub-Neptune radius on envelope composition. The game's mass-radius interpolation is illustrative, not a fit to that publication.
