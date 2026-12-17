@@ -310,12 +310,14 @@ export function mountViewport(
     const parent = 'parent' in planet ? planet.parent : planet;
     const ring = 'parent' in planet ? undefined : companionsOf(system, parent).ring;
     const zoom = ring ? 1.12 / ring.outer : 1;
-    if (system.id === 'orion' && !('parent' in planet)) return { ...defaultOrbitView, zoom, latitude: ring ? .82 : defaultOrbitView.latitude };
     const position = body.positionAt(elapsedHours);
     const host = parent.orbitCenter === 'primary' ? centralTargets[0].positionAt(elapsedHours) : systemCenter;
     const [x, y, z] = position.map((coordinate, axis) => coordinate - host[axis]);
     const longitude = Math.atan2(x, -z) + (planet.appearance.seed % 2 === 0 ? .78 : -.78);
-    return { ...defaultOrbitView, zoom, longitude, latitude: .17 + Math.asin(y / Math.hypot(x, y, z)) * .45 };
+    // Frame the illuminated hemisphere on direct entry. Keep an elevated
+    // view of ringed bodies so the ring plane remains visible.
+    const latitude = ring ? .82 : .17 + Math.atan2(y, Math.hypot(x, z)) * .45;
+    return { ...defaultOrbitView, zoom, longitude, latitude };
   }
 
   function observationPose({ view, body, initialFraming, approach }: RequestedView): FlightPose {
