@@ -61,6 +61,7 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
       opacity: clamp(1 - Math.exp(-particles.opticalDepth), 0, .96),
       physics: {
         species: gas, temperatureK: representative.temperature, pressureBar: representative.pressure,
+        boundaryTemperatureK: referenceTemperature, boundaryPressureBar: pressureBar,
         vaporMassFraction: vapor, condensedMassFraction: excess,
         meanMolarMass: thermo.molarMass, heatCapacity: thermo.cp, gravity, radiusKm, rotationHours,
         scaleHeightM: scaleHeight * radiusKm * 1000, latentHeat: latentHeatJkg(gas, representative.temperature),

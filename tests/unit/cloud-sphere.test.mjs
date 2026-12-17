@@ -45,7 +45,27 @@ test('Selene has both transparent and condensed regions, with identical polar sa
   for(let y=0;y<height;y++){const area=Math.cos((y/(height-1)-.5)*Math.PI);for(let x=0;x<width;x++){
     const d=data[4*(y*width+x)]/255*layer.opacity;total+=area;if(d<.12)clear+=area;if(d>.22)cloudy+=area;
   }}
-  console.log('SELENE_WEATHER '+JSON.stringify({clear:clear/total,cloudy:cloudy/total}));
+  // Detect solid hemisphere-sized decks even when the total coverage is
+  // reasonable. A heuristic visual regression for this specific reference
+  // world, not a universal law or a cap applied to simulated clouds.
+  const occupied=new Uint8Array(width*height),seen=new Uint8Array(occupied.length);
+  for(let i=0;i<occupied.length;i++)occupied[i]=data[4*i]/255*layer.opacity>.35?1:0;
+  let largest=0,systems=0;
+  for(let i=0;i<occupied.length;i++){
+    if(!occupied[i]||seen[i])continue;
+    const queue=[i];seen[i]=1;let area=0;
+    for(let head=0;head<queue.length;head++){
+      const j=queue[head],row=Math.floor(j/width),col=j%width;
+      area+=Math.cos((row/(height-1)-.5)*Math.PI);
+      const neighbors=[row*width+(col+width-1)%width,row*width+(col+1)%width];
+      if(row>0)neighbors.push(j-width);if(row+1<height)neighbors.push(j+width);
+      for(const k of neighbors)if(occupied[k]&&!seen[k]){seen[k]=1;queue.push(k);}
+    }
+    largest=Math.max(largest,area/total);if(area/total>.003)systems++;
+  }
+  console.log('SELENE_WEATHER '+JSON.stringify({clear:clear/total,cloudy:cloudy/total,largest,systems}));
+  assert.ok(largest<.30,'a single opaque cloud deck must not occupy nearly a hemisphere');
+  assert.ok(systems>=2,'distinct synoptic cloud systems should be visible on Selene');
   assert.ok(clear/total>.25,'surface must be visible through substantial clear areas');
   assert.ok(cloudy/total>.015,'clouds must not be removed merely to reveal the surface');
   for(const row of [0,height-1])for(let x=1;x<width;x++)assert.equal(data[4*(row*width+x)],data[4*row*width]);

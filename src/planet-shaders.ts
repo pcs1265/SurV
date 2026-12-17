@@ -320,9 +320,11 @@ const optics = /* glsl */ `
         float eddy = cloudNoise(parcel * 81.0);
         float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
         float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
-        // Subgrid texture refines resolved cloud edges; it cannot paint an
-        // independent, uniformly mottled planet-wide cloud layer.
-        weather.r = clamp(weather.r + detail * 0.8 * weather.r * (1.0 - weather.r), 0.0, 1.0);
+        // Optical-depth variability inside existing condensate. Modulate
+        // transmittance rather than saturated coverage (and preserve clear sky).
+        float column = -log(max(0.025, 1.0 - weather.r * layerParameters[layer].z));
+        float thicknessFactor = exp(detail * 1.8);
+        weather.r = clamp((1.0 - exp(-column * thicknessFactor)) / max(0.00001, layerParameters[layer].z), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
       return weather;

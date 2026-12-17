@@ -11,6 +11,8 @@ export interface CloudPhysics {
   species: Volatile;
   temperatureK: number;
   pressureBar: number;
+  boundaryTemperatureK: number;
+  boundaryPressureBar: number;
   vaporMassFraction: number;
   condensedMassFraction: number;
   meanMolarMass: number; // g/mol
@@ -211,4 +213,15 @@ export function liftedCloudColumn(species: Volatile, temperatureK: number, press
 export function liftedVaporSupply(localSaturation: number, boundaryVapor: number, plumeFraction: number) {
   const dry=Math.min(boundaryVapor,.42*localSaturation);
   return dry+(boundaryVapor-dry)*clamp(plumeFraction);
+}
+
+
+// Boundary-layer vapor is constrained by the local temperature and pressure,
+// not copied from a globally uniform moist parcel. The reference abundance
+// limits the accessible reservoir; the local saturation limits vapor.
+export function boundaryVaporAvailable(species: Volatile, localTemperatureK: number,
+  boundaryPressureBar: number, meanMolarMass: number, referenceVapor: number, reservoir: number) {
+  const saturation=saturationMassFraction(species,localTemperatureK,boundaryPressureBar,meanMolarMass);
+  const humidity=.65+.30*clamp(reservoir);
+  return Math.min(Math.max(0,referenceVapor)*(1+.25*clamp(reservoir)),saturation*humidity);
 }

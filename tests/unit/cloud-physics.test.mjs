@@ -174,3 +174,13 @@ test('ascending parcel depletes vapor and selects the optical cloud layer rather
   assert.equal(liftedVaporSupply(saturation,q,1),q);
   assert.ok(liftedVaporSupply(saturation,q,.75)>saturation);
 });
+
+
+test('cold boundary air cannot supply the same vapor as a warm ocean',async()=>{
+  const {boundaryVaporAvailable}=await import('../../src/cloud-physics.ts');
+  const warm=boundaryVaporAvailable('water',294,.84,28.8,.0056,1);
+  const cold=boundaryVaporAvailable('water',238,.84,28.8,.0056,1);
+  assert.ok(warm>cold*10);
+  assert.ok(warm<=.00700000001);
+  assert.equal(boundaryVaporAvailable('water',294,.84,28.8,0,1),0);
+});
