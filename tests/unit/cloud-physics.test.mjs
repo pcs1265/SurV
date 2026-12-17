@@ -158,3 +158,19 @@ test('coupled condensation does not overshoot the latent-heat equilibrium',async
     assert.ok(Math.abs(a.vapor-sat(a.temperature))<.005 || a.condensed===0);
   }
 });
+
+
+test('ascending parcel depletes vapor and selects the optical cloud layer rather than the cold upper atmosphere',async()=>{
+  const {liftedCloudColumn,liftedVaporSupply,saturationMassFraction}=await import('../../src/cloud-physics.ts');
+  const q=.009*18.015/28.8;
+  const a=liftedCloudColumn('water',289.15,.84,28.8,9.2,9000,.223,q,12);
+  assert.ok(a&&a.opticalDepth>0);
+  assert.ok(a.base<a.representativeHeight&&a.representativeHeight<a.top);
+  assert.ok(a.temperature>205&&a.pressure>.12);
+  assert.ok(a.condensed>0&&a.condensed<q);
+  assert.equal(liftedCloudColumn('water',289.15,.84,28.8,9.2,9000,.223,0,12),undefined);
+  const saturation=saturationMassFraction('water',a.temperature,a.pressure,28.8);
+  assert.ok(liftedVaporSupply(saturation,q,0)<saturation);
+  assert.equal(liftedVaporSupply(saturation,q,1),q);
+  assert.ok(liftedVaporSupply(saturation,q,.75)>saturation);
+});

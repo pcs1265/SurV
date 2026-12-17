@@ -2,7 +2,7 @@ import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits } from './physical-terrain';
 import { condensedSupply, localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
-import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, latentHeatJkg } from './cloud-physics';
+import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, latentHeatJkg, liftedVaporSupply } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
 import { cloudSphere, sphereGradient, makeSphereFlux, updateSphereFlux, sphereAtlasMap, sphereMixing, mixSphereColumns } from './cloud-sphere';
 
@@ -76,8 +76,12 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     // Dry entrainment and lifted moist source air: an explicit open-column
     // forcing, not a prescribed cloud fraction. The phase solver alone
     // determines whether and how much condensate appears in each air mass.
-    const available=.28+2.25*smooth(-.35,1.05,anomaly)+.18*surfaceSupply[i];
-    source[i]=Math.max(0,Math.min(1.7,referenceSat*available));
+    // Broad rising air masses import boundary-layer moisture, while dry
+    // subsiding areas import only dilute environmental vapor. The plume
+    // fraction is continuous and the lower-reservoir mixing ratio bounds it.
+    const ascent=smooth(-.10,1.15,anomaly);
+    const plume=ascent*clamp(.55+.16*surfaceSupply[i]);
+    source[i]=liftedVaporSupply(referenceSat,1,plume);
     vapor[i]=source[i];
   }
   const windInterval=4,transport=makeSphereFlux(mesh);
@@ -112,8 +116,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const sedimentation=p.settlingMps/Math.max(1,(layer.thickness??.012)*radius);
   const fallout=clamp(1-Math.exp(-cloudStepSeconds*(sedimentation+1/45000)),0,.5);
   const freezing=substances[p.species].triple,solidLatent=latentHeatJkg(p.species,freezing-1)*qScale/p.heatCapacity,liquidLatent=latentHeatJkg(p.species,freezing+1)*qScale/p.heatCapacity;
-  const opticalScale=Math.max(.05,p.opticalDepth)/Math.max(.025,p.condensedMassFraction/qScale*.035);
-  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.032+.052*p.condensedMassFraction/qScale;
+  const opticalScale=Math.max(.05,p.opticalDepth)/Math.max(.025,p.condensedMassFraction/qScale);
+  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.045+.10*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;
   const density=new Float32Array(count),top=new Float32Array(count);

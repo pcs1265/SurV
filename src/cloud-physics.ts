@@ -155,3 +155,60 @@ export function coupledCloudPhase(vapor: number, condensed: number, temperature:
   return { vapor: vapor - transfer, condensed: cloud - precipitation, transfer, precipitation,
     temperature: temperature + latentKelvin * transfer };
 }
+
+
+export interface CloudColumn {
+  base: number; top: number; representativeHeight: number;
+  temperature: number; pressure: number; condensed: number;
+  opticalDepth: number;
+}
+
+// Ascending, entraining parcel in units of the reference atmospheric scale
+// height. Vapor is depleted by condensation rather than reset at every
+// altitude. Suspended condensate is diluted and removed by precipitation.
+// The optically important portion of the column sets the rendering shell.
+export function liftedCloudColumn(species: Volatile, temperatureK: number, pressureBar: number,
+  molarMass: number, gravity: number, scaleHeightM: number, lapse: number, boundaryVapor: number, ceiling: number): CloudColumn | undefined {
+  if (!(boundaryVapor > 0 && ceiling > 0 && scaleHeightM > 0)) return;
+  const dh=.025, rows: {height:number;temperature:number;pressure:number;condensed:number;tau:number}[]=[];
+  let vapor=boundaryVapor, cloud=0, totalTau=0;
+  // Entrainment and conversion to falling precipitation are continuous
+  // parameterizations of unresolved vertical motions, not morphology modes.
+  const entrainment=1-Math.exp(-dh/.95);
+  const fallout=1-Math.exp(-dh/.32);
+  for(let height=dh/2;height<ceiling;height+=dh){
+    const {temperature,pressure}=verticalProfile(temperatureK,pressureBar,lapse,height);
+    const saturation=saturationMassFraction(species,temperature,pressure,molarMass);
+    const ambient=Math.min(boundaryVapor,.60*saturation);
+    vapor+=(ambient-vapor)*entrainment;
+    cloud*=1-entrainment;
+    const result=cloudPhaseStep(vapor,cloud,saturation,1,1,fallout);
+    vapor=result.vapor;cloud=result.condensed;
+    if(cloud<=1e-14)continue;
+    // Representative suspended fraction across the unresolved air column.
+    // Particle size and density follow the same material optics as the shell.
+    const optics=particleOptics(species,temperature,pressure,molarMass,gravity,cloud*.035,dh*scaleHeightM);
+    if(optics.opticalDepth<=0)continue;
+    totalTau+=optics.opticalDepth;
+    rows.push({height,temperature,pressure,condensed:cloud,tau:optics.opticalDepth});
+  }
+  if(totalTau<=1e-5||!rows.length)return;
+  let accumulated=0,base=rows[0].height-dh/2,top=rows[rows.length-1].height+dh/2;
+  let lowerFound=false,representative=rows[0],medianFound=false;
+  for(const row of rows){
+    accumulated+=row.tau;
+    if(!lowerFound&&accumulated>=.025*totalTau){base=Math.max(0,row.height-dh/2);lowerFound=true;}
+    if(!medianFound&&accumulated>=.5*totalTau){representative=row;medianFound=true;}
+    if(accumulated>=.975*totalTau){top=Math.min(ceiling,row.height+dh/2);break;}
+  }
+  return {base,top,representativeHeight:representative.height,temperature:representative.temperature,
+    pressure:representative.pressure,condensed:representative.condensed,opticalDepth:totalTau*.95};
+}
+
+// Cloud-level vapor supply is a mixture of entrained environmental air
+// and air lifted from the lower reservoir. Saturation is a phase limit,
+// not an upper bound on vapor delivered by an ascending parcel.
+export function liftedVaporSupply(localSaturation: number, boundaryVapor: number, plumeFraction: number) {
+  const dry=Math.min(boundaryVapor,.42*localSaturation);
+  return dry+(boundaryVapor-dry)*clamp(plumeFraction);
+}

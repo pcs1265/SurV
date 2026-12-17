@@ -2,7 +2,7 @@ import { substances, type PhysicalSurface } from './planet-formation';
 import type { PlanetAtmosphere } from './atmosphere';
 import type { AtmosphereLayer, AtmosphereOptics } from './space-scene';
 import { gases } from './atmosphere';
-import { clamp, gasThermodynamics, latentHeatJkg, moistLapse, particleOptics, saturationMassFraction, verticalProfile } from './cloud-physics';
+import { clamp, gasThermodynamics, latentHeatJkg, moistLapse, particleOptics, saturationMassFraction, verticalProfile, liftedCloudColumn } from './cloud-physics';
 
 // Material identity is chemical, not a morphology or circulation preset.
 const condensables = [
@@ -40,27 +40,17 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     const lapse = moistLapse(thermo.kappa, referenceTemperature, thermo.gasConstant, thermo.cp, gas,
       vapor, vapor / Math.max(1e-15, groundSaturation));
     const profile = (height: number) => verticalProfile(referenceTemperature, pressureBar, lapse, height);
-    let base = -1, top = 0, peak = 0, peakHeight = 0;
-    // A well-mixed lifted parcel condenses wherever q exceeds q_sat(T,p).
-    for (let height = 0; height <= ceiling; height += .025) {
-      const { pressure, temperature } = profile(height);
-      const condensed = Math.max(0, vapor - saturationMassFraction(gas, temperature, pressure, thermo.molarMass));
-      if (condensed > 1e-10) {
-        if (base < 0) base = height;
-        top = height;
-        if (condensed > peak) { peak = condensed; peakHeight = height; }
-      } else if (base >= 0) break;
-    }
-    if (base < 0 || top <= base || peak <= 1e-10) continue;
-    const altitude = Math.max(.02, base) * scaleHeight;
-    const thickness = Math.min(optics.height - altitude, 2.5 * scaleHeight, (top - base) * scaleHeight);
-    if (!(thickness > 0)) continue;
-    // Use a representative level within the renderable shell, not a peak above it.
-    const height = Math.min(peakHeight, (altitude + thickness * .65) / scaleHeight);
-    const representative = profile(Math.max(altitude / scaleHeight, height));
-    const excess = Math.max(0, vapor - saturationMassFraction(gas, representative.temperature, representative.pressure, thermo.molarMass));
-    const particles = particleOptics(gas, representative.temperature, representative.pressure, thermo.molarMass, gravity,
-      Math.max(1e-12, excess * .035), thickness * radiusKm * 1000);
+    const column=liftedCloudColumn(gas,referenceTemperature,pressureBar,thermo.molarMass,gravity,
+      scaleHeight*radiusKm*1000,lapse,vapor,ceiling);
+    if(!column)continue;
+    const altitude=Math.max(.02,column.base)*scaleHeight;
+    const thickness=Math.min(optics.height-altitude,column.top*scaleHeight-altitude);
+    if(!(thickness>0))continue;
+    const representative={temperature:column.temperature,pressure:column.pressure};
+    const excess=column.condensed;
+    const particles=particleOptics(gas,representative.temperature,representative.pressure,thermo.molarMass,gravity,
+      Math.max(1e-12,excess*.035),thickness*radiusKm*1000);
+    particles.opticalDepth=column.opticalDepth;
     const baseTemperature = profile(altitude / scaleHeight).temperature;
     const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
     const phase = baseTemperature < substances[gas].triple ? 'ice' : topTemperature < substances[gas].triple ? 'mixed' : 'droplets';
