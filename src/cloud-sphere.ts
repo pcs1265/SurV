@@ -115,3 +115,33 @@ export function sphereAtlasMap(mesh:CloudSphere,width:number,height:number){
   }
   const value={indices,weights};if(maps.size>=4)maps.delete(maps.keys().next().value!);maps.set(key,value);return value;
 }
+
+
+// Symmetric exchange of extensive column tracers on each shared edge.
+// Non-negative coefficients and a per-cell bound make the diffusion step
+// a convex combination, preserving both constants and global mass.
+export function sphereMixing(mesh: CloudSphere, strength: number) {
+  const sum = new Float64Array(mesh.count), weights = new Float64Array(mesh.edges.length);
+  for (let k = 0; k < mesh.edges.length; k++) {
+    const {i,j,length} = mesh.edges[k];
+    const separation = Math.acos(clamp(dot(mesh.points[i],mesh.points[j]),-1,1));
+    const w = length / Math.max(1e-12,separation);
+    weights[k]=w; sum[i]+=w/mesh.area[i];sum[j]+=w/mesh.area[j];
+  }
+  for(let k=0;k<mesh.edges.length;k++){
+    const {i,j}=mesh.edges[k];
+    weights[k]*=clamp(strength,0,.45)/Math.max(sum[i],sum[j],1e-12);
+  }
+  return weights;
+}
+export function mixSphereColumns(mesh:CloudSphere,weights:Float64Array,fields:Float64Array[],scratch:Float64Array[]){
+  for(let k=0;k<fields.length;k++)scratch[k].set(fields[k]);
+  for(let e=0;e<mesh.edges.length;e++){
+    const {i,j}=mesh.edges[e],w=weights[e],a=w/mesh.area[i],b=w/mesh.area[j];
+    for(let k=0;k<fields.length;k++){
+      const d=fields[k][j]-fields[k][i];
+      scratch[k][i]+=a*d;scratch[k][j]-=b*d;
+    }
+  }
+  for(let k=0;k<fields.length;k++)fields[k].set(scratch[k]);
+}

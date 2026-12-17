@@ -444,13 +444,14 @@ const optics = /* glsl */ `
             float profile=smoothstep(0.0,.22,h)*(1.0-smoothstep(top-.24,top,h));
             if(profile<=0.0)continue;
             float depth=-log(max(.025,1.0-weather.r*p.z));
-            float optical=depth*profile*ds/(p.w*(top-.23));
+            float optical=depth*profile*ds/(p.w*max(.12,top-.23));
             cloudDepth+=optical;
             illuminatedCloud=true;
             for(int source=0;source<solarCount;source++){
               float l=max(0.0,normalSun[source]);
-              float direct=l>0.0?l*exp(-depth*(top-h)/max(.24,l)):0.0;
-              cloudSource[source]+=layerColors[layer]*optical*(.025+direct);
+              float remaining=depth*max(0.0,top-h)/max(.12,top-.23);
+              float direct=l>0.0?l*(.72*exp(-remaining/max(.24,l))+.28*exp(-remaining*.35/max(.24,l))):0.0;
+              cloudSource[source]+=layerColors[layer]*optical*(.018+direct);
               cloudLight[source]+=layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
             }
           #endif

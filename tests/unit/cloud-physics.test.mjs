@@ -146,3 +146,15 @@ test('cloud dynamics ignores renderer terrain labels for identical physical stat
   const giant=planetAppearance(planets[2]).atmosphere.layers.filter(l=>l.kind==='cloud');
   for(const cloud of giant)assert.equal(cloud.physics.surfaceCoupling,0);
 });
+
+
+test('coupled condensation does not overshoot the latent-heat equilibrium',async()=>{
+  const {coupledCloudPhase}=await import('../../src/cloud-physics.ts');
+  const sat=t=>Math.exp((t-280)/12)*.4;
+  for(const [v,c,t] of [[1,.1,280],[.1,1,290],[.4,.2,280]]){
+    const a=coupledCloudPhase(v,c,t,sat,35,1,.08);
+    assert.ok(Math.abs(a.vapor+a.condensed+a.precipitation-v-c)<1e-12);
+    assert.ok(Math.abs(a.temperature-t-35*a.transfer)<1e-12);
+    assert.ok(Math.abs(a.vapor-sat(a.temperature))<.005 || a.condensed===0);
+  }
+});

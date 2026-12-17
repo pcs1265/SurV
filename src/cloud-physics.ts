@@ -133,3 +133,25 @@ export function cloudCellOpacity(condensate: number, opticalScale: number, subgr
   const fraction = condensate / (condensate + Math.max(1e-9, subgridScale));
   return fraction * -Math.expm1(-condensate * opticalScale / fraction);
 }
+
+
+export function coupledCloudPhase(vapor: number, condensed: number, temperature: number,
+  saturationAt: (kelvin: number) => number, latentKelvin: number, rate: number, fallout: number) {
+  const excess = vapor - saturationAt(temperature);
+  let lo = excess >= 0 ? 0 : -Math.min(condensed, -excess);
+  let hi = excess >= 0 ? Math.min(vapor, excess) : 0;
+  // Monotonic residual: condensation consumes vapor and releases heat,
+  // increasing saturation; evaporation does the opposite.
+  if (hi - lo > 1e-12) {
+    for (let i = 0; i < 9; i++) {
+      const m = (lo + hi) * .5;
+      if (vapor - m > saturationAt(temperature + latentKelvin * m)) lo = m;
+      else hi = m;
+    }
+  }
+  const transfer = (lo + hi) * .5 * clamp(rate);
+  const cloud = Math.max(0, condensed + transfer);
+  const precipitation = cloud * clamp(fallout);
+  return { vapor: vapor - transfer, condensed: cloud - precipitation, transfer, precipitation,
+    temperature: temperature + latentKelvin * transfer };
+}

@@ -21,8 +21,9 @@ function rawElevation(seed: number, x: number, y: number, z: number) {
   const a=x+.37*warp,b=y-.29*warp,c=z+.22*warp;
   const continental = fractalNoise(a,b,c,seed,1.65);
   const regional = fractalNoise(a,b,c,seed+97,4.3);
-  return .78*continental+.22*regional
-    + .023*(noise(x*25,y*25,z*25,seed+193)-.5);
+  const coast=fractalNoise(a,b,c,seed+193,16)-.5;
+  const detail=fractalNoise(a,b,c,seed+311,47)-.5;
+  return .77*continental+.23*regional+.052*coast+.014*detail;
 }
 
 export function physicalElevation(model: PhysicalSurface, seed: number, x: number, y: number, z: number) {
@@ -110,7 +111,9 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const local = noise(x * 8, y * 8, z * 8, seed + 279);
   const oxidation = clamp(model.oxidation + .55 * (local - .5));
   const dust = clamp((1 - model.activity) * (.55 + .65 * local));
-  const shade = .69 + .42 * local + .12 * grain - .28 * model.ironFraction + .15 * dust - .12 * mountain;
+  const mineralDetail=fractalNoise(x,y,z,seed+577,24);
+  const ridge=1-Math.abs(2*noise(x*31,y*31,z*31,seed+629)-1);
+  const shade = .63 + .38 * local + .20 * mineralDetail + .11 * grain - .28 * model.ironFraction + .15 * dust - .18 * mountain;
   const rock = [mix(104, 151, oxidation), mix(104, 82, oxidation), mix(108, 57, oxidation)];
   let totalFrost = 0, red = 0, green = 0, blue = 0;
   for (const species of volatileSpecies) {
@@ -126,15 +129,19 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const moistureClimate = noise(x*2.4,y*2.4,z*2.4,seed+791);
   const vegetation = (model.biosphere ?? 0) * smooth(273, 286, point.temperature)
     * (1 - smooth(310, 331, point.temperature)) * smooth(.17,.62,moistureClimate*.83+local*.17) * (1 - ice);
-  const plantColor = [48, 98, 56];
+  const plantColor = [mix(35,70,1-moistureClimate),mix(76,110,moistureClimate),mix(30,54,moistureClimate)];
   const color = rock.map((channel, i) => {
     const frost = totalFrost > 0 ? iceColor[i] / totalFrost * (.83 + .22 * local) : 0;
-    const liquidColor = point.species ? substances[point.species].liquid[i] * (.85 + .35 * smooth(-.2, 0, elevation)) : 0;
+    const depth = Math.max(0,(limits.find(l=>l.species===point.species)?.level ?? 0)-elevation);
+    // Beer-Lambert-like attenuation of the bottom contribution. Deep liquid
+    // approaches its material color; shallow shelves retain substrate signal.
+    const liquidColor = point.species ? substances[point.species].liquid[i] * (.62+.35*Math.exp(-depth*9))
+      + channel*.22*Math.exp(-depth*55) : 0;
     const ground = mix(channel * shade, plantColor[i] * (.85 + .25 * local), vegetation);
     return Math.round(255 * clamp(mix(mix(ground, frost, ice), liquidColor, liquid) / 255));
   });
   const height = clamp((.11 + .32 * Math.max(0, elevation) + .24 * mountain * model.activity
-    + .035 * (local - .5) + impact * (1 - model.activity)) * model.reliefScale);
+    + .035 * (local - .5) + .028*ridge*mountain*model.activity + impact * (1 - model.activity)) * model.reliefScale);
   return { color, height: mix(height, .075 * model.reliefScale, liquid), liquid,
     roughness: .72 + .64 * local, f0: point.species ? liquidF0(substances[point.species].index) : undefined };
 }

@@ -50,3 +50,17 @@ test('Selene has both transparent and condensed regions, with identical polar sa
   assert.ok(cloudy/total>.015,'clouds must not be removed merely to reveal the surface');
   for(const row of [0,height-1])for(let x=1;x<width;x++)assert.equal(data[4*(row*width+x)],data[4*row*width]);
 });
+
+
+test('symmetric spherical mixing preserves mass and removes grid-scale oscillations',async()=>{
+  const {sphereMixing,mixSphereColumns}=await import('../../src/cloud-sphere.ts');
+  const m=cloudSphere(12),w=sphereMixing(m,.20),n=m.count;
+  const a=Float64Array.from({length:n},(_,i)=>i%2),b=new Float64Array(n).fill(2);
+  const mass=x=>x.reduce((s,v,i)=>s+v*m.area[i],0);
+  const before=mass(a),variance=x=>x.reduce((s,v,i)=>s+(v-.5)**2*m.area[i],0);
+  const v=variance(a);
+  for(let i=0;i<8;i++)mixSphereColumns(m,w,[a,b],[new Float64Array(n),new Float64Array(n)]);
+  assert.ok(Math.abs(mass(a)-before)<1e-10);
+  assert.ok(a.every(x=>x>=0&&x<=1));assert.ok(b.every(x=>x===2));
+  assert.ok(variance(a)<v*.5);
+});
