@@ -15,15 +15,18 @@ type Condensable = typeof condensables[number];
 export type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }> & {
   condensate: Condensable['gas'];
   phase: 'droplets' | 'ice' | 'mixed';
-  physics: NonNullable<Extract<AtmosphereLayer, { kind: 'cloud' }>['physics']>;
+  physics: Extract<AtmosphereLayer, { kind: 'cloud' }>['physics'];
 };
-export interface CloudEnvironment { radiusKm: number; gravity: number; rotationHours: number; physical?: PhysicalSurface; }
+export interface CloudEnvironment { radiusKm: number; gravity: number; rotationHours: number; envelopeFraction?: number; physical?: PhysicalSurface; }
 
 export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, optics: AtmosphereOptics, environment: CloudEnvironment): CloudLayer[] {
   const { pressureBar, composition } = atmosphere;
   const { gravity, radiusKm, rotationHours, physical } = environment;
+  // The physical solid/photosphere transition is already specified by the
+  // formation model. Smoothly attenuate access through a retained envelope.
+  const surfaceCoupling = physical ? (1 - clamp((environment.envelopeFraction ?? 0) / .12)) ** 2 : 0;
   const scaleHeight = optics.molecules.scaleHeight;
-  if (!(pressureBar > 0 && scaleHeight > 0 && gravity > 0 && radiusKm > 0) || !Number.isFinite(temperatureC)) return [];
+  if (!(pressureBar > 0 && scaleHeight > 0 && gravity > 0 && radiusKm > 0 && rotationHours > 0) || !Number.isFinite(temperatureC)) return [];
   const referenceTemperature = Math.max(1, temperatureC + 273.15);
   const thermo = gasThermodynamics(composition);
   if (!(thermo.molarMass > 0 && thermo.cp > 0)) return [];
@@ -71,7 +74,7 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
         vaporMassFraction: vapor, condensedMassFraction: excess,
         meanMolarMass: thermo.molarMass, heatCapacity: thermo.cp, gravity, radiusKm, rotationHours,
         scaleHeightM: scaleHeight * radiusKm * 1000, latentHeat: latentHeatJkg(gas, representative.temperature),
-        thermalContrastK, ...particles,
+        thermalContrastK, surfaceCoupling, ...particles,
       },
     });
   }

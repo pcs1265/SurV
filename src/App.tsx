@@ -51,7 +51,7 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   const isGasGiant = planet.appearance.terrain === 'gas';
   const clouds = condensateClouds(atmosphere, planet.temperatureC,
     atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm), {
-      radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: spin.periodHours, physical: planet.appearance.physical,
+      radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: spin.periodHours, envelopeFraction: planet.bulk?.envelopeFraction, physical: planet.appearance.physical,
     })
     .sort((a, b) => a.altitude - b.altitude);
   const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';

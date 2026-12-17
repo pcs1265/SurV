@@ -123,3 +123,26 @@ test('cloud replay is canonical across seeks, reverse playback and window bounda
   const a=frame(timeline,63.9999),b=frame(timeline,64);
   assert.ok(a.every((v,i)=>Math.abs(v-b[i])<=1),'window blend is continuous');
 });
+
+
+test('the whole cloud field accounts for transport, reference exchange and precipitation',()=>{
+  const p=planets[0], appearance=planetAppearance(p), layer=appearance.atmosphere.layers.find(l=>l.kind==='cloud');
+  const field=createCloudField(layer,43,appearance,32,17);
+  for(let tick=-24;tick<100;tick++)field.step(tick);
+  const b=field.massBudget();
+  assert.ok(b.airborne>0&&b.precipitatedMass>0);
+  assert.ok(Math.abs(b.residual)<1e-9*Math.max(1,b.initialMass,Math.abs(b.suppliedMass)));
+});
+test('cloud dynamics ignores renderer terrain labels for identical physical state',()=>{
+  const p=planets[0], appearance=planetAppearance(p), layer=appearance.atmosphere.layers.find(l=>l.kind==='cloud');
+  function render(terrain) {
+    const model=createCloudField(layer,42,{...appearance,terrain},32,17),data=new Uint8Array(32*17*4);
+    for(let i=-24;i<=0;i++)model.step(i);
+    model.write(data,0,1);return data;
+  }
+  const a=render('rock');
+  for(const terrain of ['ocean','gas','ice','desert'])assert.deepEqual(render(terrain),a);
+  assert.ok(layer.physics.surfaceCoupling>0);
+  const giant=planetAppearance(planets[2]).atmosphere.layers.filter(l=>l.kind==='cloud');
+  for(const cloud of giant)assert.equal(cloud.physics.surfaceCoupling,0);
+});

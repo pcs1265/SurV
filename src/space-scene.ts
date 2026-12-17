@@ -6,7 +6,7 @@ export const rgbWavelengths = [680, 550, 440] as const;
 
 // Layer altitude is measured in planet radii and color is linear RGB.
 export type AtmosphereLayer = { altitude: number; color: Vec3 } & (
-  { kind: 'cloud'; thickness?: number; coverage: number; opacity: number; condensate?: import('./planet-formation').Volatile; physics?: import('./cloud-physics').CloudPhysics }
+  { kind: 'cloud'; thickness?: number; coverage: number; opacity: number; condensate: import('./planet-formation').Volatile; physics: import('./cloud-physics').CloudPhysics }
   | { kind: 'aurora'; latitude: number; intensity: number; peakIntensity?: number; nitrogen?: number; thickness?: number; upperColor?: Vec3; spectrum?: 'hydrogen' }
 );
 

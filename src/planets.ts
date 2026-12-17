@@ -143,7 +143,7 @@ export function planetAppearance(planet: Planet): PlanetAppearance {
   }
   const layers = optics.layers ?? [];
   const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, optics, {
-    radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: planet.spin.periodHours, physical: planet.appearance.physical,
+    radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: planet.spin.periodHours, envelopeFraction: planet.bulk?.envelopeFraction, physical: planet.appearance.physical,
   });
   return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
 }

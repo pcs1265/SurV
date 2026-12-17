@@ -25,6 +25,8 @@ export interface CloudPhysics {
   settlingMps: number;
   opticalDepth: number;
   thermalContrastK: number;
+  // Coupling of the reference atmosphere to an exposed material surface.
+  surfaceCoupling: number;
 }
 
 export function gasThermodynamics(composition: PlanetAtmosphere['composition']) {
