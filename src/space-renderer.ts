@@ -576,6 +576,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(state: RenderFrame): boolean {
     const { progress, overview, flight, view, revision } = state;
     if (progress === 0 && overview) {
+      systemLayer.suspendTextureWork();
       localCapture = undefined;
       const previous = galaxyCapture;
       const last = previous?.frame;

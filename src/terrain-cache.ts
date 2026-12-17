@@ -78,12 +78,7 @@ async function write(store: Store, key: string, data: Terrain) {
       const transaction = db.transaction(store, 'readwrite');
       const entries = transaction.objectStore(store);
       entries.put({ key, used: Date.now(), data } satisfies Entry);
-      // Read keys only, not full texture values. All existing v1 detail
-      // records already encode dimensions and terrain in their keys.
-      const keys = entries.getAllKeys();
-      keys.onsuccess = () => {
-        let excess = keys.result.length - limits[store];
-        let bytes = store === 'detail' ? keys.result.reduce((sum, key) => sum + detailKeyBytes(key), 0) : 0;
+      function trim(excess: number, bytes: number) {
         if (excess <= 0 && bytes <= detailByteLimit) return;
         const cursor = entries.index('used').openKeyCursor();
         cursor.onsuccess = () => {
@@ -94,7 +89,17 @@ async function write(store: Store, key: string, data: Terrain) {
           if (store === 'detail') bytes -= detailKeyBytes(item.primaryKey);
           item.continue();
         };
-      };
+      }
+      if (store === 'base') {
+        const count = entries.count();
+        count.onsuccess = () => trim(count.result - limits.base, 0);
+      } else {
+        // Read keys only, not full texture values. All existing v1 detail
+        // records already encode dimensions and terrain in their keys.
+        const keys = entries.getAllKeys();
+        keys.onsuccess = () => trim(keys.result.length - limits.detail,
+          keys.result.reduce((sum, key) => sum + detailKeyBytes(key), 0));
+      }
       transaction.oncomplete = transaction.onerror = transaction.onabort = () => resolve();
     } catch { resolve(); }
   });

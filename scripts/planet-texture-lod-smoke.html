@@ -47,6 +47,7 @@ try {
   // install its result into the next scene, even for a reused body id.
   await layer.setScene({planets:[{id:'moon',appearance:c,position:[0,0,5],radius:1}]});
   draw();
+  assert(layer.textureLodDiagnostics.pending?.key===surfaceAssetKey(c),'expected pending old scene job');
   await layer.setScene({planets:[{id:'moon',appearance:b,position:[0,0,5],radius:1}]});
   const changed=await settled(d=>!d.pending&&d.bodies[0].width>=d.bodies[0].target);
   assert(changed.bodies[0].key===surfaceAssetKey(b),'wrong shared texture key after switch');

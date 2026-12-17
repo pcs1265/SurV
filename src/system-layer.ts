@@ -12,7 +12,7 @@ import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereAtlasBakeShader, atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture } from './terrain';
-import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, textureEvictions, textureLodBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
+import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, surfaceFootprint, textureEvictions, textureLodBudget, trimTextureBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
 import { validTerrain } from './terrain-cache';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
@@ -683,6 +683,8 @@ export function createSystemLayer(
   let constrained = false;
   let upgrading: TextureUpgrade | undefined;
   const coarsePointer = window.matchMedia('(pointer: coarse)');
+  const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
+  coarsePointer.addEventListener('change', onDeviceChange);
   let lights: readonly SceneLight[] = [];
   let eclipseVersion = 0;
   let lightHours = NaN;
@@ -778,14 +780,27 @@ export function createSystemLayer(
     }
   }
 
-  function scheduleTextureWork(demands: readonly TextureDemand[]) {
-    texturePlan = planTextureLod(demands, detailBudget());
+  function scheduleTextureWork(demands: readonly TextureDemand[], maxWidth: number) {
+    const budget = detailBudget();
+    texturePlan = planTextureLod(demands, budget);
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
+    let changed = false;
+    // A pointer/device-mode change can shrink the budget even if nothing
+    // needs upgrading. Reclaim before scheduling more work.
+    for (const [key, entry] of textures) {
+      if (entry.width > maxWidth) { restoreBaseTexture(key); changed = true; }
+    }
+    const trim = trimTextureBudget(texturePlan, residentTextures(), budget);
+    for (const key of trim ?? []) { restoreBaseTexture(key); changed = true; }
+    if (changed) invalidate();
     if (workerUnavailable) return;
     const next = nextTextureUpgrade(texturePlan, residentTextures());
-    if (upgrading && upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth)) {
-      // Do not keep a newly relevant foreground body waiting for a stale job.
-      if (next) stopTextureUpgrade();
+    if (upgrading && next) {
+      const stale = upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth);
+      const foregroundWaiting = next.key !== upgrading.key && upgrading.width > 512 && next.width <= 512
+        && (textures.get(next.key)?.width ?? baseTextureWidth) < 512;
+      // Do not keep a newly visible unresolved body behind a long refinement.
+      if (stale || foregroundWaiting) stopTextureUpgrade();
     }
     if (!upgrading && next) startTextureUpgrade(next);
   }
@@ -1107,18 +1122,17 @@ export function createSystemLayer(
             const key = bodyTextures.get(id);
             const entry = key === undefined ? undefined : textures.get(key);
             if (key !== undefined && entry && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
-              // The tangent silhouette grows faster than r/depth near the
-              // camera. Bound the demand by the actual drawing-buffer diagonal.
+              // The off-axis tangent silhouette grows near the camera.
+              // Use its actual projected half-extent, not r / centre depth.
               const distance = body.centerInView.length();
-              const angularDepth = Math.sqrt(Math.max(0, distance * distance - scale.x * scale.x));
-              const solidPixels = Math.min(Math.hypot(deckViewport.x, deckViewport.y),
-                perspective ? projection.focalPixels * scale.x / Math.max(1e-9, angularDepth)
-                  : projection.radiusPixels(scale.x, depth));
+              const solidPixels = surfaceFootprint(scale.x, body.centerInView.x, body.centerInView.y, depth,
+                Math.abs(camera.projectionMatrix.elements[0]) * deckViewport.x * .5, projection.focalPixels,
+                Math.hypot(deckViewport.x, deckViewport.y), perspective);
               const demand = demands.get(key);
               const focused = id === focusedBody;
               if (!demand) demands.set(key, { key, terrain: entry.appearance.terrain, radius: solidPixels,
                 distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
-                maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth) });
+                maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth), resident: entry.width });
               else {
                 demand.radius = Math.max(demand.radius, solidPixels);
                 demand.distance = Math.min(demand.distance, Math.max(0, distance - scale.x));
@@ -1149,7 +1163,7 @@ export function createSystemLayer(
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
-      scheduleTextureWork([...demands.values()]);
+      scheduleTextureWork([...demands.values()], maxWidth);
     },
     drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;
@@ -1161,6 +1175,7 @@ export function createSystemLayer(
     },
     dispose() {
       sceneRevision++;
+      coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();
       desiredWidths.clear();
       failedWidths.clear();

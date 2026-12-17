@@ -51,6 +51,20 @@ export function desiredTextureLod(radius: number, previous: number, maximum: num
   return width;
 }
 
+// Exact projected half-extent of a perspective sphere in each screen axis.
+// Projection offsets translate the interval but do not change its extent.
+// A sphere intersecting the camera plane is conservatively screen-sized.
+export function surfaceFootprint(radius: number, x: number, y: number, depth: number,
+  focalX: number, focalY: number, diagonal: number, perspective: boolean) {
+  if (!(radius > 0 && diagonal > 0)) return 0;
+  if (!perspective) return Math.min(diagonal, radius * Math.max(focalX, focalY));
+  if (depth <= radius) return diagonal;
+  const denominator = (depth - radius) * (depth + radius);
+  const horizontal = radius * Math.sqrt(x * x + denominator) / denominator * focalX;
+  const vertical = radius * Math.sqrt(y * y + denominator) / denominator * focalY;
+  return Math.min(diagonal, Math.max(horizontal, vertical));
+}
+
 export interface TextureDemand {
   key: string;
   terrain: Terrain;
@@ -59,6 +73,7 @@ export interface TextureDemand {
   focused: boolean;
   previous: number;
   maximum: number;
+  resident?: number;
 }
 
 export interface ResidentTexture {
@@ -74,16 +89,18 @@ export interface TexturePlan {
   bytes: number;
 }
 
-function rank(a: TextureDemand, b: TextureDemand) {
-  // Focus is a bounded boost, never a reason to suppress other visible bodies.
-  const score = (d: TextureDemand) => d.radius * (d.focused ? 1.5 : 1);
+function rank(a: TextureDemand, b: TextureDemand, tier?: number) {
+  // Bounded focus and residency boosts prevent near-ties from evicting
+  // equivalent detail every frame, without excluding another visible body.
+  const score = (d: TextureDemand) => d.radius * (d.focused ? 1.5 : 1)
+    * (tier !== undefined && (d.resident ?? baseTextureWidth) >= tier ? 1.15 : 1);
   return score(b) - score(a) || a.distance - b.distance || a.key.localeCompare(b.key);
 }
 
 // One demand per shared surface key. Give every visible surface the chance
 // to receive the next tier before spending the budget on still higher tiers.
 export function planTextureLod(demands: readonly TextureDemand[], budget: number): TexturePlan {
-  const sorted = [...demands].sort(rank);
+  const sorted = [...demands].sort((a, b) => rank(a, b));
   const desired = new Map<string, number>();
   const targets = new Map<string, number>();
   let bytes = 0;
@@ -92,7 +109,7 @@ export function planTextureLod(demands: readonly TextureDemand[], budget: number
     targets.set(d.key, baseTextureWidth);
   }
   for (const width of textureLodWidths.slice(1)) {
-    for (const d of sorted) {
+    for (const d of [...sorted].sort((a, b) => rank(a, b, width))) {
       const current = targets.get(d.key)!;
       if (width > desired.get(d.key)! || current !== width / 2) continue;
       const delta = extraTextureBytes(d.terrain, width) - extraTextureBytes(d.terrain, current);
@@ -130,9 +147,15 @@ export function textureEvictions(plan: TexturePlan, residents: readonly Resident
   upgrade: TextureUpgrade, budget: number): string[] | undefined {
   const entry = residents.find(r => r.key === upgrade.key);
   if (!entry || upgrade.width <= entry.width || upgrade.width > (plan.targets.get(entry.key) ?? baseTextureWidth)) return;
-  let bytes = residents.reduce((sum, r) => sum + extraTextureBytes(r.terrain, r.width), 0)
-    + extraTextureBytes(entry.terrain, upgrade.width) - extraTextureBytes(entry.terrain, entry.width);
-  const victims = residents.filter(r => r.key !== entry.key && r.width > (plan.targets.get(r.key) ?? baseTextureWidth))
+  const delta = extraTextureBytes(entry.terrain, upgrade.width) - extraTextureBytes(entry.terrain, entry.width);
+  return trimTextureBudget(plan, residents, budget - delta, entry.key);
+}
+
+// Also enforce a reduced device budget when no new upgrade is requested.
+export function trimTextureBudget(plan: TexturePlan, residents: readonly ResidentTexture[],
+  budget: number, protectedKey?: string): string[] | undefined {
+  let bytes = residents.reduce((sum, r) => sum + extraTextureBytes(r.terrain, r.width), 0);
+  const victims = residents.filter(r => r.key !== protectedKey && r.width > (plan.targets.get(r.key) ?? baseTextureWidth))
     .sort((a, b) => (plan.targets.get(a.key) ?? baseTextureWidth) - (plan.targets.get(b.key) ?? baseTextureWidth)
       || extraTextureBytes(b.terrain, b.width) - extraTextureBytes(a.terrain, a.width)
       || a.key.localeCompare(b.key));

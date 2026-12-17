@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { baseTextureWidth, desiredTextureLod, extraTextureBytes, maximumTextureLod,
-  nextTextureUpgrade, planTextureLod, terrainTextureBytes, textureEvictions, textureLodBudget } from '../../src/planet-texture-lod.ts';
+  nextTextureUpgrade, planTextureLod, surfaceFootprint, terrainTextureBytes, textureEvictions, textureLodBudget, trimTextureBudget } from '../../src/planet-texture-lod.ts';
 
 const demand = (key, radius, extra = {}) => ({ key, radius, terrain:'rock', distance:10, focused:false, previous:64, maximum:2048, ...extra });
 const resident = (key, width, terrain='rock') => ({key,width,terrain});
@@ -97,4 +97,35 @@ test('mixed terrains never exceed planned or installed budget under repeated cha
       assert.equal(nextTextureUpgrade(plan,current),undefined);
     }
   }
+});
+
+test('screen-space footprint handles off-axis perspective, orthographic and near-plane cases', () => {
+  const f = 100;
+  const centered = surfaceFootprint(1,0,0,5,f,f,500,true);
+  assert.ok(Math.abs(centered - 100/Math.sqrt(24)) < 1e-10);
+  assert.ok(surfaceFootprint(1,4,0,5,f,f,500,true) > centered);
+  assert.equal(surfaceFootprint(1,0,0,1,f,f,500,true),500);
+  assert.equal(surfaceFootprint(1,0,0,5,100,200,500,false),200);
+  assert.equal(surfaceFootprint(1,0,0,5,100,200,20,false),20);
+  assert.equal(surfaceFootprint(0,0,0,5,f,f,500,true),0);
+  assert.equal(surfaceFootprint(1,0,0,5,f,f,0,true),0);
+});
+
+test('budget shrink works without a pending upgrade and protects requested detail', () => {
+  const budget = extraTextureBytes('rock',256);
+  const plan = planTextureLod([demand('moon',22)],budget);
+  const current = [resident('moon',256),resident('offscreen',2048)];
+  assert.deepEqual(trimTextureBudget(plan,current,budget),['offscreen']);
+  assert.deepEqual(trimTextureBudget(plan,current.slice(0,1),budget),[]);
+  assert.equal(trimTextureBudget(plan,current,0),undefined);
+});
+
+test('near-tied budget allocations retain a resident tier without starving a stronger demand', () => {
+  const budget=extraTextureBytes('rock',256)+extraTextureBytes('rock',128);
+  const plan=planTextureLod([demand('a',25),demand('b',24,{resident:256})],budget);
+  assert.equal(plan.targets.get('b'),256);
+  assert.equal(plan.targets.get('a'),128);
+  const changed=planTextureLod([demand('a',36),demand('b',24,{resident:256})],budget);
+  assert.equal(changed.targets.get('a'),256);
+  assert.equal(changed.targets.get('b'),128);
 });
