@@ -1,7 +1,7 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits } from './physical-terrain';
 import { condensedSupply, localTemperature, substances } from './planet-formation';
-import { mix, noise, fractalNoise, TAU } from './spherical-noise';
+import { mix, noise, TAU } from './spherical-noise';
 import { clamp, cloudPhaseStep, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, latentHeatJkg } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
 import { cloudSphere, sphereGradient, makeSphereFlux, updateSphereFlux, sphereAtlasMap } from './cloud-sphere';
@@ -23,7 +23,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const pressureMix=p.pressureBar/(p.pressureBar+.3),omega=TAU/(3600*p.rotationHours);
   const speed=clamp(Math.sqrt(R*contrast)*.17,1,sound*.25);
   const rhines=Math.sqrt(speed*radius/Math.max(1e-12,2*omega));
-  const eddyScale=clamp(radius/rhines,2,13),planetScale=clamp(eddyScale*.27,1.15,3.5);
+  const eddyScale=clamp(radius/rhines,2,13),planetScale=clamp(eddyScale*.19,1.05,2.6);
   const drag=1/(3600*(4+30*pressureMix));
   const forcing=new Float64Array(count),terrain=new Float64Array(count),source=new Float64Array(count);
   const thermalWave=new Float64Array(count),phase=new Float64Array(count),stream=new Float64Array(count),potential=new Float64Array(count);
@@ -37,10 +37,11 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     const warp=noise(x*planetScale,y*planetScale,z*planetScale,s0)-.5;
     const planetary=noise(x*planetScale+.65*warp,y*planetScale-.48*warp,z*planetScale+.3*warp,s0+31)-.5;
     const eddy=noise(x*eddyScale+.9*warp,y*eddyScale-.7*warp,z*eddyScale+.5*warp,s0+83)-.5;
+    const humidityWave=noise(x*planetScale*.9+.6*warp,y*planetScale*.9-.5*warp,z*planetScale*.9+.4*warp,s0+217)-.5;
     const annual=physical?localTemperature(physical,y,0)-physical.meanTemperatureK:(1/3-y*y)*contrast;
     // Strong, broad warm/cold anomalies and weak mesoscale perturbations.
-    forcing[i]=clamp(annual*.30+contrast*(1.85*planetary+.28*eddy),-meanT*.30,meanT*.30);
-    stream[i]=planetary+.20*eddy;
+    forcing[i]=clamp(annual*.20+contrast*(2.1*planetary+.16*eddy),-meanT*.30,meanT*.30);
+    stream[i]=planetary+.12*eddy;
     thermalWave[i]=contrast*(.12+.18*Math.abs(planetary));
     phase[i]=TAU*noise(x*1.8,y*1.8,z*1.8,seed+17);
     let reservoir=0;
@@ -55,8 +56,11 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     // The lifted parcel calculation supplies an upper bound, not a globally
     // saturated cloud deck. Dry entrainment and moist reservoirs compete.
     const referenceSat=saturationMassFraction(p.species,meanT,p.pressureBar,p.meanMolarMass)/qScale;
-    const available=clamp(.42+.70*smooth(-.26,.22,planetary)+.26*reservoir,0,1.45);
-    source[i]=Math.max(.015,Math.min(1.6,referenceSat*available));
+    // Cold ascending air and coherent humid air masses have more available
+    // condensate; neighbouring warm descending air remains undersaturated.
+    const moistureAnomaly=-.65*planetary+.72*humidityWave;
+    const available=clamp(.48+1.25*smooth(-.24,.24,moistureAnomaly)+.32*reservoir,0,1.9);
+    source[i]=Math.max(.015,Math.min(1.9,referenceSat*available));
     vapor[i]=source[i];heat[i]=forcing[i];
   }
   const windInterval=4,transport=makeSphereFlux(mesh);
@@ -71,7 +75,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       // A weak rotational (non-divergent in the continuum) component
       // approximates unresolved pressure eddies. Continuous in latitude;
       // its scale follows Rhines length, not a preselected storm mask.
-      const curl=speed*.62/planetScale;
+      const curl=speed*.95/planetScale;
       east[i]=clamp(u+curl*sy,-sound*.24,sound*.24);
       south[i]=clamp(-v-curl*sx,-sound*.24,sound*.24);
       const [hx,hy]=sphereGradient(mesh,terrain,i);
@@ -88,10 +92,10 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   // Terminal settling plus parameterized conversion into precipitation.
   // The latter is an explicit sink, not unexplained loss of tracer mass.
   const sedimentation=p.settlingMps/Math.max(1,(layer.thickness??.012)*radius);
-  const fallout=clamp(1-Math.exp(-cloudStepSeconds*(sedimentation+1/26000)),0,.5);
+  const fallout=clamp(1-Math.exp(-cloudStepSeconds*(sedimentation+1/45000)),0,.5);
   const freezing=substances[p.species].triple,solidLatent=latentHeatJkg(p.species,freezing-1)*qScale/p.heatCapacity,liquidLatent=latentHeatJkg(p.species,freezing+1)*qScale/p.heatCapacity;
   const opticalScale=Math.max(.05,p.opticalDepth)/Math.max(.025,p.condensedMassFraction/qScale*.035);
-  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.12+.20*p.condensedMassFraction/qScale;
+  const opacity=Math.max(1e-5,layer.opacity),subgridScale=.10+.14*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;
   const density=new Float32Array(count),top=new Float32Array(count);
@@ -103,8 +107,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       for(let i=0;i<count;i++){
         const convergence=clamp(transport.received[i]-1,-.35,.35),disturbance=thermalWave[i]*Math.sin(tick*.026+phase[i]);
         const carriedHeat=nextHeat[i]/Math.max(.15,transport.received[i]);
-        const temperature=clamp(mix(carriedHeat,forcing[i]+disturbance,.06)-uplift[i]-meanT*.095*convergence,-meanT*.45,meanT*.45);
-        const mixed=mix(Math.max(0,nextVapor[i]),source[i],.035),advectedCloud=Math.max(0,nextCloud[i]),absolute=meanT+temperature;
+        const temperature=clamp(mix(carriedHeat,forcing[i]+disturbance,.06)-uplift[i]-meanT*.045*convergence,-meanT*.45,meanT*.45);
+        const mixed=mix(Math.max(0,nextVapor[i]),source[i],.055),advectedCloud=Math.max(0,nextCloud[i]),absolute=meanT+temperature;
         const result=cloudPhaseStep(mixed,advectedCloud,sat(absolute),phaseRate,phaseRate,fallout);
         suppliedMass+=(mixed-nextVapor[i]+advectedCloud-nextCloud[i])*mesh.area[i];precipitatedMass+=result.precipitation*mesh.area[i];
         nextVapor[i]=result.vapor;nextCloud[i]=result.condensed;

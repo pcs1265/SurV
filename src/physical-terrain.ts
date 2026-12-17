@@ -15,9 +15,14 @@ export function surfaceLiquidLimits(model: PhysicalSurface): LiquidLimit[] {
 }
 
 function rawElevation(seed: number, x: number, y: number, z: number) {
-  const warp = noise(x * 3, y * 3, z * 3, seed + 71) - .5;
-  return fractalNoise(x + .31 * warp, y - .22 * warp, z + .17 * warp, seed, 3.7)
-    + .055 * (noise(x * 25, y * 25, z * 25, seed + 193) - .5);
+  // Long-wavelength relief builds connected basins and continental shelves;
+  // higher-frequency topography is a smaller perturbation, not separate islands.
+  const warp = noise(x * 1.8, y * 1.8, z * 1.8, seed + 71) - .5;
+  const a=x+.37*warp,b=y-.29*warp,c=z+.22*warp;
+  const continental = fractalNoise(a,b,c,seed,1.65);
+  const regional = fractalNoise(a,b,c,seed+97,4.3);
+  return .78*continental+.22*regional
+    + .023*(noise(x*25,y*25,z*25,seed+193)-.5);
 }
 
 export function physicalElevation(model: PhysicalSurface, seed: number, x: number, y: number, z: number) {
@@ -118,8 +123,9 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const ice = Math.min(1, totalFrost);
   const iceColor = [red, green, blue];
   const liquid = point.liquid;
-  const vegetation = (model.biosphere ?? 0) * smooth(273, 290, point.temperature)
-    * (1 - smooth(307, 327, point.temperature)) * smooth(.27, .67, local) * (1 - ice);
+  const moistureClimate = noise(x*2.4,y*2.4,z*2.4,seed+791);
+  const vegetation = (model.biosphere ?? 0) * smooth(273, 286, point.temperature)
+    * (1 - smooth(310, 331, point.temperature)) * smooth(.17,.62,moistureClimate*.83+local*.17) * (1 - ice);
   const plantColor = [48, 98, 56];
   const color = rock.map((channel, i) => {
     const frost = totalFrost > 0 ? iceColor[i] / totalFrost * (.83 + .22 * local) : 0;
