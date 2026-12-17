@@ -62,7 +62,6 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
     const phase = baseTemperature < substances[gas].triple ? 'ice' : topTemperature < substances[gas].triple ? 'mixed' : 'droplets';
     const thermalContrastK = physical?.temperatureContrast ?? referenceTemperature * .18;
-    const strength = clamp(Math.log1p(particles.opticalDepth) / 4);
     layers.push({
       kind: 'cloud', altitude, thickness, color, condensate: gas, phase,
       coverage: clamp(.12 + .72 * excess / Math.max(1e-15, vapor)),

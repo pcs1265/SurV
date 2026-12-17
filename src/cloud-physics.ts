@@ -105,3 +105,29 @@ export function diagnosticWind(eastAcceleration: number, northAcceleration: numb
   const scale = Math.min(1, speedLimit / Math.max(1e-12, Math.hypot(u, v)));
   return [u * scale, v * scale] as const;
 }
+
+
+// Exact step of linear pressure-gradient, Coriolis and drag acceleration
+// with forcing held fixed over the interval. Avoid an explicit Euler
+// instability on rapidly rotating worlds; velocity is capped subsonically.
+export function advanceCloudWind(u: number, v: number, ax: number, ay: number,
+  latitudeSin: number, rotationHours: number, drag: number, dt: number, speedLimit: number) {
+  const f = 4 * Math.PI * latitudeSin / (3600 * Math.max(.1, rotationHours));
+  const [eqU, eqV] = diagnosticWind(ax, ay, latitudeSin, rotationHours, drag, Infinity);
+  const decay = Math.exp(-drag * dt), angle = f * dt;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const du = u - eqU, dv = v - eqV;
+  const nextU = eqU + decay * (c * du + s * dv);
+  const nextV = eqV + decay * (c * dv - s * du);
+  const cap = Math.min(1, speedLimit / Math.max(1e-12, Math.hypot(nextU, nextV)));
+  return [nextU * cap, nextV * cap] as const;
+}
+
+// Mean optical transmittance of an unresolved cloud fraction. Condensate
+// column mass fixes optical depth; subgrid condensate variability keeps
+// optically thick but sparsely occupied cells from becoming solid masks.
+export function cloudCellOpacity(condensate: number, opticalScale: number, subgridScale: number) {
+  if (!(condensate > 0)) return 0;
+  const fraction = condensate / (condensate + Math.max(1e-9, subgridScale));
+  return fraction * -Math.expm1(-condensate * opticalScale / fraction);
+}

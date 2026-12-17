@@ -1,5 +1,5 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
-import { createCloudField } from './cloud-field';
+import { createCloudTimeline } from './cloud-timeline';
 import { auroraSimulation, auroraWidth, auroraCurtainCount, auroraHistorySteps } from './aurora-field';
 export { auroraWidth, auroraCurtainCount, initialAuroraState } from './aurora-field';
 
@@ -8,7 +8,6 @@ const cloudWidth = 256;
 const cloudHeight = 128;
 const stepHours = .05;
 const cloudTimeScale = .16;
-const cloudHistorySteps = 24;
 const textureFramesPerStep = 64;
 // Every cloud uses the same grid; the former terrain-selected 2x allocation is removed.
 function cloudGrid() {
@@ -22,9 +21,8 @@ interface LayerSimulation {
 
 export function initialCloudState(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance) {
   const { width, height } = cloudGrid();
-  const model = createCloudField(layer, seed, planet, width, height);
+  const model = createCloudTimeline(layer, seed, planet, width, height);
   const data = new Uint8Array(width * height * 4);
-  for (let tick = 1 - cloudHistorySteps; tick <= 1; tick++) model.step(tick);
   model.write(data, 0, 0);
   return { data, width, height };
 }
@@ -42,12 +40,11 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
     const row = height;
     height += layer.kind === 'cloud' ? grid.height : 2 * auroraCurtainCount;
     const layerSeed = planet.seed + (index + 1) * 31337;
-    const create = () => layer.kind === 'cloud'
-      ? createCloudField(layer, layerSeed, planet, width, grid.height)
-      : auroraSimulation(layerSeed, layer.spectrum === 'hydrogen', width);
-    const history = layer.kind === 'cloud' ? cloudHistorySteps : auroraHistorySteps;
+    const create = () => auroraSimulation(layerSeed, layer.kind === 'aurora' && layer.spectrum === 'hydrogen', width);
+    const cloud = layer.kind === 'cloud' ? () => createCloudTimeline(layer, layerSeed, planet, width, grid.height) : undefined;
     return {
-      create, model: undefined as LayerSimulation | undefined, row, tick: -history, history, textureFrame: NaN,
+      create, cloud, timeline: undefined as ReturnType<typeof createCloudTimeline> | undefined,
+      model: undefined as LayerSimulation | undefined, row, tick: -auroraHistorySteps, history: auroraHistorySteps, textureFrame: NaN,
       kind: layer.kind,
     };
   });
@@ -63,6 +60,13 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
         const textureFrame = atmosphereFrame(hours, simulation.kind);
         if (textureFrame === simulation.textureFrame) continue;
         const position = textureFrame / textureFramesPerStep;
+        if (simulation.cloud) {
+          simulation.timeline ??= simulation.cloud();
+          simulation.timeline.write(data, simulation.row * width * 4, position);
+          simulation.textureFrame = textureFrame;
+          changed = true;
+          continue;
+        }
         const whole = Math.floor(position);
         const target = whole + 1;
         // A newly opened system can start at an already-running simulation clock.

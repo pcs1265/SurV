@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gasThermodynamics, verticalProfile, moistLapse, saturationMassFraction, cloudPhaseStep, diagnosticWind } from '../../src/cloud-physics.ts';
-import { makeCloudTransport, transportCloudFields } from '../../src/cloud-transport.ts';
+import { gasThermodynamics, verticalProfile, moistLapse, saturationMassFraction, cloudPhaseStep, diagnosticWind, advanceCloudWind, cloudCellOpacity } from '../../src/cloud-physics.ts';
+import { makeCloudTransport, updateCloudTransport, transportCloudFields } from '../../src/cloud-transport.ts';
 import { createCloudField } from '../../src/cloud-field.ts';
 import { condensateClouds } from '../../src/cloud-climate.ts';
 import { atmosphereOptics } from '../../src/atmosphere.ts';
@@ -78,4 +78,48 @@ test('single cloud field is deterministic, evolves, and responds to rotation',()
   assert.deepEqual(a,b);assert.ok(a.some((v,i)=>i%4===0&&v>0));
   assert.notDeepEqual(a,render(layer.physics,31));
   assert.notDeepEqual(a,render({...layer.physics,rotationHours:6}));
+});
+
+
+test('linear wind integration is stable, rotational and relaxes toward force balance',()=>{
+  const start=[12,-7], dt=1800;
+  const after=advanceCloudWind(...start,0,0,.8,8,.00002,dt,1000);
+  assert.ok(Math.abs(Math.hypot(...after)-Math.hypot(...start)*Math.exp(-.00002*dt))<1e-12);
+  const eq=diagnosticWind(.002,-.001,.5,12,.0001,1000);
+  const relaxed=advanceCloudWind(0,0,.002,-.001,.5,12,.0001,1e6,1000);
+  assert.ok(Math.hypot(eq[0]-relaxed[0],eq[1]-relaxed[1])<1e-10);
+  assert.ok(Math.hypot(...advanceCloudWind(0,0,1,1,0,2,.0001,10000,20))<=20+1e-12);
+});
+test('moving wind reuses mesh geometry while preserving tracer mass',()=>{
+  const w=8,h=5,n=w*h, east=new Float64Array(n).fill(12), north=new Float64Array(n).fill(-8);
+  const t=makeCloudTransport(w,h,east,north,6371000,1125);
+  const before=t.fraction.slice(), area=t.area;
+  east.fill(-70);north.fill(31);
+  updateCloudTransport(t,east,north,1125);
+  assert.equal(t.area,area);assert.notDeepEqual(t.fraction,before);
+  const fields=[0,1,2].map(k=>Float64Array.from({length:n},(_,i)=>.1+Math.sin(i+k)**2));
+  const out=fields.map(()=>new Float64Array(n));
+  transportCloudFields(t,...fields,...out);
+  const sum=a=>a.reduce((s,v,i)=>s+v*area[i],0);
+  for(let k=0;k<3;k++) assert.ok(Math.abs(sum(fields[k])-sum(out[k]))<1e-11);
+});
+test('subgrid optical opacity remains continuous and avoids opaque sparse cells',()=>{
+  assert.equal(cloudCellOpacity(0,100,.1),0);
+  const a=cloudCellOpacity(.001,10000,.1);
+  assert.ok(a>0&&a<.02);
+  assert.ok(cloudCellOpacity(.2,10,.1)>cloudCellOpacity(.1,10,.1));
+  assert.ok(cloudCellOpacity(.2,10,.1)>cloudCellOpacity(.2,1,.1));
+});
+test('cloud replay is canonical across seeks, reverse playback and window boundaries',async()=>{
+  const {createCloudTimeline}=await import('../../src/cloud-timeline.ts');
+  const p=planets[0], appearance=planetAppearance(p), layer=appearance.atmosphere.layers.find(l=>l.kind==='cloud');
+  const w=24,h=13,make=()=>createCloudTimeline(layer,42,appearance,w,h);
+  const timeline=make();
+  function frame(model,position){const data=new Uint8Array(w*h*4);model.write(data,0,position);return data;}
+  for(const pos of [-65.25,-1,0,55.5,59.25,63.99,64,80.5,1000.125,59.25]){
+    const direct=frame(make(),pos), played=frame(timeline,pos);
+    assert.deepEqual(played,direct);
+  }
+  const a=frame(timeline,63.9999),b=frame(timeline,64);
+  assert.ok(a.every((v,i)=>Math.abs(v-b[i])<=1),'window blend is continuous');
 });

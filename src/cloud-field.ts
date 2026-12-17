@@ -1,9 +1,9 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
-import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, physicalElevation } from './physical-terrain';
+import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits } from './physical-terrain';
 import { condensedSupply, localTemperature } from './planet-formation';
-import { hash, mix, noise, TAU } from './spherical-noise';
-import { clamp, cloudPhaseStep, diagnosticWind, saturationMassFraction, type CloudPhysics } from './cloud-physics';
-import { makeCloudTransport, transportCloudFields } from './cloud-transport';
+import { mix, noise, TAU } from './spherical-noise';
+import { clamp, cloudPhaseStep, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, type CloudPhysics } from './cloud-physics';
+import { makeCloudTransport, updateCloudTransport, transportCloudFields } from './cloud-transport';
 
 type Layer = Extract<AtmosphereLayer, { kind: 'cloud' }>;
 export const cloudStepSeconds = 1125; // .05 simulation tick / .16 playback scale, hours -> seconds
@@ -20,9 +20,9 @@ function referencePhysics(layer: Layer): CloudPhysics {
   };
 }
 
-// One reduced atmospheric field for every condensate. Winds are diagnostic
-// rather than a time-integrated momentum equation. Seeded thermal perturbations
-// are continuous on the sphere; no bands, fronts, sheets or storm templates.
+// One reduced atmospheric field for every condensate. The local momentum
+// equation evolves from pressure gradients, rotation and drag; seeded thermal
+// perturbations are continuous on the sphere, not morphology templates.
 export function createCloudField(layer: Layer, seed: number, planet: PlanetAppearance, width: number, height: number) {
   const p = layer.physics ?? referencePhysics(layer);
   const count = width * height, radius = p.radiusKm * 1000;
@@ -75,22 +75,39 @@ export function createCloudField(layer: Layer, seed: number, planet: PlanetAppea
       heat[i] = forcing[i];
     }
   }
+  const windInterval = 4;
+  const rowGradient = new Float64Array(height), columnGradient = new Float64Array(height), latitudeSin = new Float64Array(height);
   for (let row = 0; row < height; row++) {
-    const latitude = row * dlat - Math.PI / 2, ring = Math.max(.04, Math.cos(latitude)), y = Math.sin(latitude);
-    for (let col = 0; col < width; col++) {
-      const i = row * width + col, left = row * width + (col + width - 1) % width, right = row * width + (col + 1) % width;
-      const down = Math.max(0, row - 1) * width + col, up = Math.min(height - 1, row + 1) * width + col;
-      const dx = 2 * radius * ring * dlon, dy = (row === 0 || row === height - 1 ? 1 : 2) * radius * dlat;
-      const pressureGradient = gasConstant * .8;
-      const [u, v] = diagnosticWind(-pressureGradient * (forcing[right] - forcing[left]) / dx,
-        -pressureGradient * (forcing[up] - forcing[down]) / dy, y, p.rotationHours, drag, sound * .22);
-      east[i] = row === 0 || row === height - 1 ? 0 : u;
-      north[i] = row === 0 || row === height - 1 ? 0 : v;
-      const slope = u * (heightField[right] - heightField[left]) / dx + v * (heightField[up] - heightField[down]) / dy;
-      uplift[i] = clamp(slope * cloudStepSeconds * p.gravity / p.heatCapacity, -meanT * .03, meanT * .03);
+    const latitude = row * dlat - Math.PI / 2;
+    rowGradient[row] = 1 / ((row === 0 || row === height - 1 ? 1 : 2) * radius * dlat);
+    columnGradient[row] = 1 / (2 * radius * Math.max(.04, Math.cos(latitude)) * dlon);
+    latitudeSin[row] = Math.sin(latitude);
+  }
+  function evolveWind(initial: boolean) {
+    for (let row = 0; row < height; row++) {
+      const dx = columnGradient[row], dy = rowGradient[row], y = latitudeSin[row];
+      for (let col = 0; col < width; col++) {
+        const i = row * width + col, left = row * width + (col + width - 1) % width, right = row * width + (col + 1) % width;
+        const down = Math.max(0, row - 1) * width + col, up = Math.min(height - 1, row + 1) * width + col;
+        const gradient = gasConstant * .8;
+        // Background thermal thickness plus transported sensible/latent heat.
+        // A bounded anomaly prevents a numerical cell from driving supersonic flow.
+        const ax = -gradient * dx * (.68 * (forcing[right] - forcing[left]) + .32 * (heat[right] - heat[left]));
+        const ay = -gradient * dy * (.68 * (forcing[up] - forcing[down]) + .32 * (heat[up] - heat[down]));
+        // Texture row increases towards the south. Convert row velocity to
+        // north-positive geographic velocity for the Coriolis equation.
+        const [u, v] = initial ? diagnosticWind(ax, -ay, -y, p.rotationHours, drag, sound * .22)
+          : advanceCloudWind(east[i], -north[i], ax, -ay, -y, p.rotationHours, drag, windInterval * cloudStepSeconds, sound * .22);
+        east[i] = row === 0 || row === height - 1 ? 0 : u;
+        north[i] = row === 0 || row === height - 1 ? 0 : -v;
+        const slope = east[i] * (heightField[right] - heightField[left]) * dx + north[i] * (heightField[up] - heightField[down]) * dy;
+        uplift[i] = clamp(slope * cloudStepSeconds * p.gravity / p.heatCapacity, -meanT * .03, meanT * .03);
+      }
     }
   }
+  evolveWind(true);
   const transport = makeCloudTransport(width, height, east, north, radius, cloudStepSeconds);
+  let windAge = 0;
   // Saturation is tabulated in physical Kelvin for a fixed reference layer.
   const minT = Math.max(1, meanT * .45), maxT = meanT * 1.55, table = new Float64Array(512);
   for (let i = 0; i < table.length; i++)
@@ -104,8 +121,16 @@ export function createCloudField(layer: Layer, seed: number, planet: PlanetAppea
   const latent = p.latentHeat * qScale / p.heatCapacity;
   const opticalScale = Math.max(.05, p.opticalDepth) / Math.max(.025, p.condensedMassFraction / qScale * .15);
   const opacity = Math.max(1e-5, layer.opacity);
+  // Mean optical depth does not imply 100% subgrid cloud coverage.
+  // An unresolved condensate-scale prior varies with expected layer excess.
+  const subgridScale = .035 + .18 * p.condensedMassFraction / qScale;
   return {
     step(tick: number) {
+      if (++windAge >= windInterval) {
+        evolveWind(false);
+        updateCloudTransport(transport, east, north, cloudStepSeconds);
+        windAge = 0;
+      }
       transportCloudFields(transport, vapor, cloud, heat, nextVapor, nextCloud, nextHeat);
       for (let i = 0; i < count; i++) {
         // Convergent horizontal column flux promotes ascent and adiabatic cooling.
@@ -127,8 +152,7 @@ export function createCloudField(layer: Layer, seed: number, planet: PlanetAppea
     write(data: Uint8Array, offset: number, blend: number) {
       for (let i = 0; i < count; i++) {
         const amount = mix(nextCloud[i], cloud[i], blend);
-        const tau = Math.max(0, amount * opticalScale);
-        data[offset + 4 * i] = Math.round(255 * clamp((1 - Math.exp(-tau)) / opacity));
+        data[offset + 4 * i] = Math.round(255 * clamp(cloudCellOpacity(amount, opticalScale, subgridScale) / opacity));
         data[offset + 4 * i + 1] = Math.round(255 * clamp(.18 + .55 * (1 - Math.exp(-amount * 3)) + .18 * Math.max(0, uplift[i]) / Math.max(1, meanT * .03)));
         data[offset + 4 * i + 2] = 0; data[offset + 4 * i + 3] = 0;
       }
