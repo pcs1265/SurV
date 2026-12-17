@@ -98,7 +98,7 @@ async function write(store: Store, key: string, data: Terrain) {
         // records already encode dimensions and terrain in their keys.
         const keys = entries.getAllKeys();
         keys.onsuccess = () => trim(keys.result.length - limits.detail,
-          keys.result.reduce((sum, key) => sum + detailKeyBytes(key), 0));
+          keys.result.reduce<number>((sum, key) => sum + detailKeyBytes(key), 0));
       }
       transaction.oncomplete = transaction.onerror = transaction.onabort = () => resolve();
     } catch { resolve(); }

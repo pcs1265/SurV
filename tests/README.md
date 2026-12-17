@@ -61,3 +61,5 @@ Each cycle discards 13 warm-up requests and records 64 camera steps followed by 
 ### Surface texture LOD
 
 `tests/unit/planet-texture-lod.test.mjs` exercises independent parent/moon allocation, staged upgrades, shared budgets, hysteresis, device caps, cache eviction and repeated mixed-terrain demand changes. `scripts/planet-texture-lod-smoke.html` uses the production system layer and real worker in WebGL; CI runs it alongside the existing proxy smoke. It checks an overlapping foreground moon with a larger projected parent, offscreen/re-entry retention, scene replacement during worker activity and recovery-mode budget. The policy budget is estimated texel storage, not measured driver VRAM. For visual inspection run the app on a physical GPU, observe a moon crossing its parent, pause and zoom around tier boundaries, then repeat on mobile.
+
+The texture LOD smoke uses `tests/browser/planet-texture-lod.mjs` and the existing CDP harness in CI, because virtual time can expire before an actual Worker or IndexedDB operation completes. It starts with the parent already detailed and moves the foreground moon into view to reproduce the original starvation condition.

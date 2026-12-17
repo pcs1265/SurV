@@ -6,6 +6,8 @@ import { createRadiancePolicy } from '/src/radiance-policy.ts';
 import { surfaceAssetKey } from '/src/startup-assets.ts';
 import { createGlobeTexture } from '/src/terrain.ts';
 const result=document.getElementById('result');
+window.addEventListener('error',event=>{result.textContent='FAIL: '+event.message});
+window.addEventListener('unhandledrejection',event=>{result.textContent='FAIL: '+String(event.reason)});
 let renderer,layer;
 try {
   renderer=new WebGLRenderer({antialias:false});
@@ -18,7 +20,7 @@ try {
   layer=createSystemLayer(renderer,{value:1},policy,()=>{},()=>{},assets,undefined);
   layer.resize(480,320);
   const world={planets:[{id:'planet',appearance:a,position:[0,0,0],radius:2},
-    {id:'moon',appearance:b,position:[.65,0,3],radius:.65}]};
+    {id:'moon',appearance:b,position:[200,0,3],radius:.65}]};
   const pose={projection:'perspective',position:[0,0,10],target:[0,0,0],near:.1,far:100,verticalFov:48,center:[.5,.5]};
   await layer.setScene(world);
   const draw=()=>layer.draw(pose,0,[0,0,0],()=>{renderer.setRenderTarget(null);renderer.clear()},1,false,false);
@@ -34,9 +36,15 @@ try {
     }
     throw Error('texture upgrade timeout '+JSON.stringify(layer.textureLodDiagnostics));
   };
+  // Reproduce the original starvation: the larger planet is already
+  // detailed when the foreground moon enters the same view.
+  const initial=await settled(d=>!d.pending&&d.bodies.find(x=>x.id==='planet').width>64
+    && d.bodies.find(x=>x.id==='planet').width>=d.bodies.find(x=>x.id==='planet').target);
+  assert(initial.bodies.find(x=>x.id==='moon').width===64,'offscreen moon was upgraded');
+  layer.setPlanetPosition('moon',[.65,0,3]);
   const both=await settled(d=>!d.pending&&d.bodies.every(x=>x.target>64&&x.width>=x.target));
   const p=both.bodies.find(x=>x.id==='planet'),m=both.bodies.find(x=>x.id==='moon');
-  assert(p.width>m.width&&m.width>64,'foreground moon failed to receive its own detail');
+  assert(p.width===initial.bodies.find(x=>x.id==='planet').width&&p.width>m.width&&m.width>64,'foreground moon failed to receive its own detail');
   layer.setPlanetPosition('moon',[200,0,3]);
   draw();
   assert(layer.textureLodDiagnostics.bodies.find(x=>x.id==='moon').target===undefined,'offscreen moon requested');
