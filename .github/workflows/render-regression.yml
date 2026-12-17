@@ -118,6 +118,11 @@ jobs:
             budget: 20000
             timeout: 90
             gpu: true
+          - name: planet-texture-lod
+            page: planet-texture-lod-smoke
+            budget: 45000
+            timeout: 180
+            gpu: true
           - name: asteroid-density
             page: asteroid-density-smoke
             budget: 10000

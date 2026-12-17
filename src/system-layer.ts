@@ -11,7 +11,9 @@ import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type At
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereAtlasBakeShader, atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
-import { type createGlobeTexture, textureWidth } from './terrain';
+import { type createGlobeTexture } from './terrain';
+import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, textureEvictions, textureLodBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
+import { validTerrain } from './terrain-cache';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
@@ -37,7 +39,6 @@ import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
 
-const detailTextureLimit = 2;
 const atmosphereBakeVertex = /* glsl */ `
   varying vec3 viewPoint;
   void main() {
@@ -670,13 +671,18 @@ export function createSystemLayer(
   const textures = new Map<string, {
     appearance: ScenePlanet['appearance'];
     globe: GlobeTextures;
+    width: number;
   }>();
-  const detailedTextures = new Set<string>();
+  const desiredWidths = new Map<string, number>();
+  const failedWidths = new Map<string, number>();
+  let texturePlan: TexturePlan | undefined;
+  let focusedBody: string | undefined;
   const bodyTextures = new Map<string, string>();
   let worker: Worker | undefined;
   let workerUnavailable = false;
   let constrained = false;
-  let upgrading: string | undefined;
+  let upgrading: TextureUpgrade | undefined;
+  const coarsePointer = window.matchMedia('(pointer: coarse)');
   let lights: readonly SceneLight[] = [];
   let eclipseVersion = 0;
   let lightHours = NaN;
@@ -686,26 +692,47 @@ export function createSystemLayer(
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
 
-  function replaceTexture(key: string, globe: GlobeTextures) {
+  function residentTextures() {
+    return [...textures].map(([key, entry]) => ({ key, terrain: entry.appearance.terrain, width: entry.width }));
+  }
+
+  function detailBudget() { return textureLodBudget(coarsePointer.matches, constrained); }
+
+  function replaceTexture(key: string, globe: GlobeTextures, width: number) {
     const entry = textures.get(key)!;
-    disposeGlobe(entry.globe);
+    const previous = entry.globe;
     entry.globe = globe;
+    entry.width = width;
     for (const [id, textureKey] of bodyTextures) {
       if (textureKey === key) bodies.get(id)?.setTexture(globe);
     }
+    disposeGlobe(previous);
   }
 
-  function finishTextureUpgrade({ key, texture }: PlanetTextureResult) {
-    if (upgrading !== key) return;
+  function restoreBaseTexture(key: string) {
+    const prepared = startupAssets.surfaces.get(key);
+    if (prepared) replaceTexture(key, globeTexture(prepared), baseTextureWidth);
+  }
+
+  function finishTextureUpgrade(message: PlanetTextureResult) {
+    if (!upgrading || upgrading.key !== message.key || upgrading.width !== message.width) return;
+    const job = upgrading;
     upgrading = undefined;
-    if (!textures.has(key)) return;
-    if (detailedTextures.size >= (constrained ? 1 : detailTextureLimit)) {
-      const oldest = detailedTextures.values().next().value!;
-      replaceTexture(oldest, globeTexture(startupAssets.surfaces.get(oldest)!));
-      detailedTextures.delete(oldest);
+    const entry = textures.get(job.key);
+    if (!entry) return;
+    if (message.kind === 'error' || !validTerrain(message.texture, entry.appearance, job.width)) {
+      // Fall back to a smaller tier on this surface only; do not disable all
+      // moons because one generator request failed. Retry after scene change.
+      failedWidths.set(job.key, job.width / 2);
+      invalidate();
+      return;
     }
-    replaceTexture(key, globeTexture(texture));
-    detailedTextures.add(key);
+    const victims = texturePlan && textureEvictions(texturePlan, residentTextures(), job, detailBudget());
+    if (victims) {
+      for (const key of victims) restoreBaseTexture(key);
+      replaceTexture(job.key, globeTexture(message.texture), job.width);
+    }
+    // Even a discarded result must wake the idle renderer for the next job.
     invalidate();
   }
 
@@ -715,24 +742,24 @@ export function createSystemLayer(
     upgrading = undefined;
   }
 
+  function suspendTextureWork() {
+    stopTextureUpgrade();
+    texturePlan = undefined;
+  }
+
   function disableWorker(event?: Event) {
     if (event && event.currentTarget !== worker) return;
     stopTextureUpgrade();
     workerUnavailable = true;
   }
 
-  function prioritizePlanetTexture(id: string) {
-    const key = bodyTextures.get(id);
-    if (key === undefined || upgrading === key || workerUnavailable) return;
-    if (detailedTextures.delete(key)) {
-      detailedTextures.add(key);
-      return;
-    }
-    if (upgrading) stopTextureUpgrade();
-    startTextureUpgrade(key);
+  function prioritizePlanetTexture(id?: string) {
+    if (focusedBody === id) return;
+    focusedBody = id;
+    invalidate();
   }
 
-  function startTextureUpgrade(key: string) {
+  function startTextureUpgrade(job: TextureUpgrade) {
     try {
       if (!worker) {
         worker = new Worker(new URL('./planet-texture-worker.ts', import.meta.url), { type: 'module' });
@@ -742,15 +769,25 @@ export function createSystemLayer(
         worker.addEventListener('error', disableWorker);
         worker.addEventListener('messageerror', disableWorker);
       }
-      const { appearance } = textures.get(key)!;
-      const width = Math.min(textureWidth, renderer.capabilities.maxTextureSize,
-        constrained || window.matchMedia('(pointer: coarse)').matches ? 1024 : textureWidth);
-      const request: PlanetTextureRequest = { key, appearance, width };
-      upgrading = key;
+      const { appearance } = textures.get(job.key)!;
+      const request: PlanetTextureRequest = { ...job, appearance };
+      upgrading = job;
       worker.postMessage(request);
     } catch {
       disableWorker();
     }
+  }
+
+  function scheduleTextureWork(demands: readonly TextureDemand[]) {
+    texturePlan = planTextureLod(demands, detailBudget());
+    for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
+    if (workerUnavailable) return;
+    const next = nextTextureUpgrade(texturePlan, residentTextures());
+    if (upgrading && upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth)) {
+      // Do not keep a newly relevant foreground body waiting for a stale job.
+      if (next) stopTextureUpgrade();
+    }
+    if (!upgrading && next) startTextureUpgrade(next);
   }
 
   function disposeBlackHole() {
@@ -802,8 +839,17 @@ export function createSystemLayer(
 
   return {
     prioritizePlanetTexture,
+    suspendTextureWork,
+    get textureLodDiagnostics() {
+      const residents = residentTextures();
+      return { budgetBytes: detailBudget(), residentBytes: residents.reduce((sum, r) => sum + extraTextureBytes(r.terrain, r.width), 0),
+        pending: upgrading && { ...upgrading }, unavailable: workerUnavailable,
+        bodies: [...bodyTextures].map(([id, key]) => ({ id, key, width: textures.get(key)?.width,
+          desired: texturePlan?.desired.get(key), target: texturePlan?.targets.get(key) })) };
+    },
     releaseGraphics() {
       sceneRevision++;
+      suspendTextureWork();
       for (const body of bodies.values()) body.releaseGraphics(true);
       for (const material of warmMaterials) material.dispose();
       warmMaterials.length = 0;
@@ -833,20 +879,22 @@ export function createSystemLayer(
       if (constrained) return;
       constrained = true;
       stellarSurfaceMap.releaseGraphics();
-      if (upgrading) stopTextureUpgrade();
+      suspendTextureWork();
       startupAssets.detailedSurfaces.clear();
       solarBaker.trimIdle(0);
       scatteringBaker.trimIdle(0);
-      for (const key of detailedTextures) {
-        replaceTexture(key, globeTexture(startupAssets.surfaces.get(key)!));
-      }
-      detailedTextures.clear();
+      for (const [key, entry] of textures) if (entry.width > baseTextureWidth) restoreBaseTexture(key);
+      desiredWidths.clear();
     },
     async prepareInitialHorizon(id: string, run: (work: () => void) => Promise<void>) {
       if (!constrained && lights.length) await bodies.get(id)?.prepareHorizon(run);
     },
     async setScene(world: SpaceScene, initialPlanetId?: string) {
       const revision = ++sceneRevision;
+      suspendTextureWork();
+      desiredWidths.clear();
+      failedWidths.clear();
+      focusedBody = undefined;
       lights = world.lights ?? [];
       frameLights = lights.map(light => light.positionAt ? { ...light } : light);
       lightHours = NaN;
@@ -869,11 +917,9 @@ export function createSystemLayer(
           const detail = !constrained && planet.id === initialPlanetId
             ? startupAssets.detailedSurfaces.get(key) : undefined;
           const globe = globeTexture(detail ?? prepared);
-          if (detail) {
-            detailedTextures.add(key);
-            startupAssets.detailedSurfaces.delete(key);
-          }
-          entry = { appearance, globe };
+          if (detail) startupAssets.detailedSurfaces.delete(key);
+          const width = detail ? detail.faces ? Math.round(detail.size * 16 / 5) : detail.width : baseTextureWidth;
+          entry = { appearance, globe, width };
           textures.set(key, entry);
         }
         let body = bodies.get(planet.id);
@@ -893,9 +939,7 @@ export function createSystemLayer(
         if (inUse.has(key)) continue;
         disposeGlobe(globe);
         textures.delete(key);
-        detailedTextures.delete(key);
       }
-      if (upgrading !== undefined && !textures.has(upgrading)) stopTextureUpgrade();
       const activeBodies = [...bodies.values()];
       await Promise.all(activeBodies.map(body => body.columnReady));
       for (const body of activeBodies) {
@@ -1044,9 +1088,8 @@ export function createSystemLayer(
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       deckInstances.length = deckBodies.length = 0;
-      const selectTexture = !upgrading && !workerUnavailable;
-      let largestTexture: string | undefined;
-      let largestRadius = 48;
+      const demands = new Map<string, TextureDemand>();
+      const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
       if (bodies.size) {
         let horizonBakeBudget = 1;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
@@ -1059,13 +1102,27 @@ export function createSystemLayer(
           if (visible) {
             const depth = -projection.toView(camera, position, body.centerInView).z;
             const screenRadius = projection.radiusPixels(radius, depth);
-            // Only test the tighter solid sphere for plausible candidates.
-            // Keep the largest resident detail pinned to avoid LRU churn.
-            if (selectTexture && screenRadius > largestRadius) {
-              const solidPixels = projection.radiusPixels(scale.x, depth);
-              if (solidPixels > largestRadius && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
-                largestRadius = solidPixels;
-                largestTexture = bodyTextures.get(id);
+            // Evaluate every visible solid surface independently of mesh LOD,
+            // atmosphere size and the presence of a larger parent planet.
+            const key = bodyTextures.get(id);
+            const entry = key === undefined ? undefined : textures.get(key);
+            if (key !== undefined && entry && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
+              // The tangent silhouette grows faster than r/depth near the
+              // camera. Bound the demand by the actual drawing-buffer diagonal.
+              const distance = body.centerInView.length();
+              const angularDepth = Math.sqrt(Math.max(0, distance * distance - scale.x * scale.x));
+              const solidPixels = Math.min(Math.hypot(deckViewport.x, deckViewport.y),
+                perspective ? projection.focalPixels * scale.x / Math.max(1e-9, angularDepth)
+                  : projection.radiusPixels(scale.x, depth));
+              const demand = demands.get(key);
+              const focused = id === focusedBody;
+              if (!demand) demands.set(key, { key, terrain: entry.appearance.terrain, radius: solidPixels,
+                distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
+                maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth) });
+              else {
+                demand.radius = Math.max(demand.radius, solidPixels);
+                demand.distance = Math.min(demand.distance, Math.max(0, distance - scale.x));
+                demand.focused ||= focused;
               }
             }
             // Shared mesh tiers for every planet and atmosphere. The new
@@ -1092,7 +1149,7 @@ export function createSystemLayer(
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
-      if (largestTexture !== undefined && !detailedTextures.has(largestTexture)) startTextureUpgrade(largestTexture);
+      scheduleTextureWork([...demands.values()]);
     },
     drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;
@@ -1104,7 +1161,9 @@ export function createSystemLayer(
     },
     dispose() {
       sceneRevision++;
-      stopTextureUpgrade();
+      suspendTextureWork();
+      desiredWidths.clear();
+      failedWidths.clear();
       for (const body of bodies.values()) body.dispose();
       for (const { globe } of textures.values()) disposeGlobe(globe);
       geometry.dispose();
