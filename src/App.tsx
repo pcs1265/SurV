@@ -49,8 +49,10 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
   const { atmosphere, orbit, spin } = planet;
   const { moons, ring } = companionsOf(system, planet);
   const isGasGiant = planet.appearance.terrain === 'gas';
-  const clouds = condensateClouds(atmosphere, planet.temperatureC, planet.appearance.terrain,
-    atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm), planet.appearance.physical)
+  const clouds = condensateClouds(atmosphere, planet.temperatureC,
+    atmosphereOptics(atmosphere, surfaceGravity(planet), planet.temperatureC, planet.radiusKm), {
+      radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: spin.periodHours, physical: planet.appearance.physical,
+    })
     .sort((a, b) => a.altitude - b.altitude);
   const rotationSense = spin.tiltDegrees > 90 ? '역행' : '순행';
   return (

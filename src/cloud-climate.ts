@@ -1,73 +1,80 @@
-import { saturationBar, substances, type PhysicalSurface } from './planet-formation';
+import { substances, type PhysicalSurface } from './planet-formation';
 import type { PlanetAtmosphere } from './atmosphere';
-import type { AtmosphereLayer, AtmosphereOptics, Terrain } from './space-scene';
+import type { AtmosphereLayer, AtmosphereOptics } from './space-scene';
+import { gases } from './atmosphere';
+import { clamp, gasThermodynamics, latentHeatJkg, moistLapse, particleOptics, saturationMassFraction, verticalProfile } from './cloud-physics';
 
-// Triple points and approximate molar latent heats (kJ/mol), from NIST Chemistry WebBook.
-// Linear RGB tints help distinguish the condensates in the rendered atmosphere.
+// Material identity is chemical, not a morphology or circulation preset.
 const condensables = [
   { gas: 'water', color: [.94, .96, 1] },
   { gas: 'ammonia', color: [.98, .88, .75] },
   { gas: 'methane', color: [.69, .86, .96] },
   { gas: 'carbonDioxide', color: [.91, .83, .98] },
 ] as const;
-
 type Condensable = typeof condensables[number];
-type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }> & {
+export type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }> & {
   condensate: Condensable['gas'];
   phase: 'droplets' | 'ice' | 'mixed';
+  physics: NonNullable<Extract<AtmosphereLayer, { kind: 'cloud' }>['physics']>;
 };
+export interface CloudEnvironment { radiusKm: number; gravity: number; rotationHours: number; physical?: PhysicalSurface; }
 
-export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, terrain: Terrain, optics: AtmosphereOptics, physical?: PhysicalSurface): CloudLayer[] {
+export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, optics: AtmosphereOptics, environment: CloudEnvironment): CloudLayer[] {
   const { pressureBar, composition } = atmosphere;
+  const { gravity, radiusKm, rotationHours, physical } = environment;
   const scaleHeight = optics.molecules.scaleHeight;
-  if (!(pressureBar > 0) || !Number.isFinite(temperatureC)) return [];
+  if (!(pressureBar > 0 && scaleHeight > 0 && gravity > 0 && radiusKm > 0) || !Number.isFinite(temperatureC)) return [];
   const referenceTemperature = Math.max(1, temperatureC + 273.15);
-  const hydrogenRich = (composition.find(({ gas }) => gas === 'hydrogen')?.percent ?? 0) > 50;
-  const circulation = hydrogenRich ? 'jets' : terrain === 'ocean' ? 'fronts' : 'sheets';
-  // The catalog supplies one reference temperature. Use a cooling lower atmosphere
-  // and an isothermal upper atmosphere to estimate where each vapor first condenses.
-  const lapseRate = hydrogenRich ? .26 : circulation === 'fronts' ? .23 : .19;
-  const profile = (height: number) => ({
-    pressure: pressureBar * Math.exp(-height),
-    temperature: referenceTemperature * Math.max(.58, 1 - lapseRate * height),
-  });
-  const ceiling = Math.min(12, optics.height / scaleHeight);
+  const thermo = gasThermodynamics(composition);
+  if (!(thermo.molarMass > 0 && thermo.cp > 0)) return [];
   const layers: CloudLayer[] = [];
-  for (const species of condensables) {
-    // Water vapor is variable over the ocean. Other supplies come from the listed gas fractions.
-    const fraction = species.gas === 'water' && !physical
-      ? terrain === 'ocean' ? Math.min(.12, .74 * saturationBar(species.gas, referenceTemperature) / pressureBar) : 0
-      : (composition.find(({ gas }) => gas === species.gas)?.percent ?? 0) / 100;
-    if (!(fraction > 0)) continue;
-
-    let base = -1, peakCondensateBar = 0, top = 0;
+  const ceiling = Math.min(12, optics.height / scaleHeight);
+  for (const { gas, color } of condensables) {
+    const moleFraction = (composition.find(entry => entry.gas === gas)?.percent ?? 0) / 100;
+    const vapor = clamp(moleFraction * gases[gas].molarMass / thermo.molarMass);
+    if (!(vapor > 0)) continue;
+    const groundSaturation = saturationMassFraction(gas, referenceTemperature, pressureBar, thermo.molarMass);
+    const lapse = moistLapse(thermo.kappa, referenceTemperature, thermo.gasConstant, thermo.cp, gas,
+      vapor, vapor / Math.max(1e-15, groundSaturation));
+    const profile = (height: number) => verticalProfile(referenceTemperature, pressureBar, lapse, height);
+    let base = -1, top = 0, peak = 0, peakHeight = 0;
+    // A well-mixed lifted parcel condenses wherever q exceeds q_sat(T,p).
     for (let height = 0; height <= ceiling; height += .025) {
       const { pressure, temperature } = profile(height);
-      const condensedBar = pressure * fraction - saturationBar(species.gas, temperature);
-      if (condensedBar > 0) {
+      const condensed = Math.max(0, vapor - saturationMassFraction(gas, temperature, pressure, thermo.molarMass));
+      if (condensed > 1e-10) {
         if (base < 0) base = height;
         top = height;
-        peakCondensateBar = Math.max(peakCondensateBar, condensedBar);
-      } else if (base >= 0) {
-        break;
-      }
+        if (condensed > peak) { peak = condensed; peakHeight = height; }
+      } else if (base >= 0) break;
     }
-    if (peakCondensateBar < 1e-7 || top <= base) continue;
-
+    if (base < 0 || top <= base || peak <= 1e-10) continue;
     const altitude = Math.max(.02, base) * scaleHeight;
     const thickness = Math.min(optics.height - altitude, 2.5 * scaleHeight, (top - base) * scaleHeight);
-    if (thickness <= 0) continue;
-    // Optical coefficients are illustrative. Partial pressure only scales the available condensate.
-    const strength = Math.min(1, Math.log1p(peakCondensateBar * 5000) / 4);
+    if (!(thickness > 0)) continue;
+    // Use a representative level within the renderable shell, not a peak above it.
+    const height = Math.min(peakHeight, (altitude + thickness * .65) / scaleHeight);
+    const representative = profile(Math.max(altitude / scaleHeight, height));
+    const excess = Math.max(0, vapor - saturationMassFraction(gas, representative.temperature, representative.pressure, thermo.molarMass));
+    const particles = particleOptics(gas, representative.temperature, representative.pressure, thermo.molarMass, gravity,
+      Math.max(1e-12, excess * .15), thickness * radiusKm * 1000);
     const baseTemperature = profile(altitude / scaleHeight).temperature;
     const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
-    const phase = baseTemperature < substances[species.gas].triple ? 'ice' : topTemperature < substances[species.gas].triple ? 'mixed' : 'droplets';
+    const phase = baseTemperature < substances[gas].triple ? 'ice' : topTemperature < substances[gas].triple ? 'mixed' : 'droplets';
+    const thermalContrastK = physical?.temperatureContrast ?? referenceTemperature * .18;
+    const strength = clamp(Math.log1p(particles.opticalDepth) / 4);
     layers.push({
-      kind: 'cloud', circulation: physical && !hydrogenRich ? physical.liquids.includes(species.gas) ? 'fronts' : 'sheets' : circulation, altitude, thickness, color: species.color,
-      condensate: species.gas, phase,
-      coverage: hydrogenRich ? .47 + .35 * strength : .22 + .36 * strength,
-      opacity: hydrogenRich ? .15 + .26 * strength : .12 + .66 * strength,
+      kind: 'cloud', altitude, thickness, color, condensate: gas, phase,
+      coverage: clamp(.12 + .72 * excess / Math.max(1e-15, vapor)),
+      opacity: clamp(1 - Math.exp(-particles.opticalDepth), 0, .96),
+      physics: {
+        species: gas, temperatureK: representative.temperature, pressureBar: representative.pressure,
+        vaporMassFraction: vapor, condensedMassFraction: excess,
+        meanMolarMass: thermo.molarMass, heatCapacity: thermo.cp, gravity, radiusKm, rotationHours,
+        scaleHeightM: scaleHeight * radiusKm * 1000, latentHeat: latentHeatJkg(gas, representative.temperature),
+        thermalContrastK, ...particles,
+      },
     });
   }
-  return layers.sort((a, b) => b.opacity - a.opacity);
+  return layers.filter(layer => layer.opacity > 1e-5).sort((a, b) => b.opacity - a.opacity);
 }

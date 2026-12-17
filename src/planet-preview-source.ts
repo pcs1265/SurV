@@ -37,7 +37,7 @@ function useMainThread() {
 
 export function loadPlanetPreview(appearance: PlanetAppearance, size: number): Promise<string | undefined> {
   const layers = orderedAtmosphereLayers(appearance.atmosphere);
-  const key = JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant, appearance.liquidOptics, appearance.physical ?? null, layers, size]);
+  const key = JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant, appearance.liquidOptics, appearance.physical ?? null, layers, size, 2]);
   const cached = previews.get(key);
   if (cached) return Promise.resolve(cached);
   return new Promise(resolve => {
