@@ -3,6 +3,7 @@ import type { AtmosphereLayer, AtmosphereOptics, Vec3 } from './space-scene';
 // Rayleigh values are at 550 nm. Absorption uses the three representative wavelengths.
 // Coefficients are in 10^-31 m² per molecule. Absorption is illustrative.
 export const gases = {
+  water: { name: '수증기', formula: 'H₂O', molarMass: 18.015, rayleigh: 3.6 },
   nitrogen: { name: '질소', formula: 'N₂', molarMass: 28.01, rayleigh: 5.1 },
   oxygen: { name: '산소', formula: 'O₂', molarMass: 32, rayleigh: 4.5 },
   argon: { name: '아르곤', formula: 'Ar', molarMass: 39.95, rayleigh: 4.6 },

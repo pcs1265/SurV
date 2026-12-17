@@ -19,7 +19,7 @@ let database: Promise<IDBDatabase | undefined> | undefined;
 // Version the generator, not the application build. A terrain-model change
 // must bump this version; dimensions and all generator inputs are in the key.
 export function terrainCacheKey(appearance: PlanetAppearance, width: number) {
-  return JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, width]);
+  return JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, width, appearance.physical ?? null]);
 }
 
 export function validTerrain(data: Terrain | undefined, appearance: PlanetAppearance, width: number) {

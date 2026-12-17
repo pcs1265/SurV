@@ -4,7 +4,7 @@ import { loadOrCreateTerrain } from './terrain-cache';
 import type { PlanetAppearance } from './space-scene';
 
 const surfaceAssetKey = (appearance: PlanetAppearance) =>
-  JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0]);
+  JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, appearance.physical ?? null]);
 
 export type InitialDetail = { appearance: PlanetAppearance; width: number };
 export type StartupRequest =

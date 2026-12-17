@@ -1,4 +1,5 @@
-import { planets, planetPhysicalMetrics, type Planet } from './planets';
+import { planets, type Planet } from './planets';
+import { samplePlanetBulk, derivePlanetEnvironment } from './planet-formation';
 import { createSystemSimulation } from './system-simulation';
 import { stellarWind, addWind, maximumWind } from './space-weather';
 import { auInSceneUnits, luminosityOf, solarRadiusAu, star, type Orbit, type Star } from './stellar-system';
@@ -65,92 +66,54 @@ function between(random: () => number, [min, max]: readonly [number, number]) {
   return min + random() * (max - min);
 }
 
-const rocky: Planet = {
-  ...planets[1], type: '화산 행성', radiusKm: 3740, massEarth: .22, bondAlbedo: .16,
-  appearance: { terrain: 'rock', seed: 0 },
-  atmosphere: {
-    ...planets[1].atmosphere, pressureBar: .016,
-    optics: {
-      aerosols: { ...planets[1].atmosphere.optics.aerosols, opticalDepth550: .003 },
-    },
-  },
-  description: '검은 용암 지각 사이로 주황색 화산 지대가 이어집니다.',
-  resources: ['철', '규산염', '황'],
-};
-
 function generatePlanets(count: number, code: string, name: string, luminosity: number, seed: number,
   binaryLayout?: { innerAxis: number; firstSlot: number; plane: Orbit; hostMassSolar?: number },
 ) {
   const random = seededRandom(seed);
   const profileIndex = Math.floor(random() * architectures.length);
   const profile = architectures[profileIndex];
-  const giantSlot = Math.floor(random() * count);
+  const diskMass = .45 + 2.8 * random() ** 1.6;
   const gapSlot = 1 + Math.floor(random() * (count - 1));
   const plane = Math.round(random() * 360);
-  let distance = Math.sqrt(luminosity) * between(random, profile.innerOrbit);
-  distance = binaryLayout?.innerAxis ?? distance;
+  let distance = binaryLayout?.innerAxis ?? Math.sqrt(luminosity) * between(random, profile.innerOrbit);
   let outerEdge = 0;
   let previousMassEarth = 0;
-  const lastSurfaceVariant = new Map<Planet['appearance']['terrain'], number>();
 
   const children = Array.from({ length: count }, (_, slot): Planet => {
     const sampledEccentricity = round(between(random, profile.eccentricity), 3);
     const eccentricity = binaryLayout ? Math.min(.08, sampledEccentricity) : sampledEccentricity;
     const gap = slot === gapSlot && profileIndex === 1 ? between(random, [2.4, 3.8]) : between(random, profile.spacing);
-    const axis = round(slot === 0 ? distance : Math.max(distance, outerEdge * gap / (1 - eccentricity)), 4);
-    const temperature = 278.3 * luminosity ** .25 / Math.sqrt(axis);
-    const preset = profileIndex === 1 && (slot === giantSlot || (slot > giantSlot && random() < .42))
-      ? planets[2] : profileIndex === 3 ? (slot === 0 && random() < .3 ? planets[2] : planets[3])
-      : temperature > 375 ? (random() < .72 ? rocky : planets[1]) : temperature > 310 ? planets[1]
-      : temperature > 225 ? planets[0] : (profileIndex === 2 && random() < .44 ? planets[2] : planets[3]);
-    const radiusScale = between(random, preset === planets[2] ? [.48, 1.5] : [.65, 1.48]);
-    const firstVariant = Math.floor(random() * 4);
-    const previousVariant = lastSurfaceVariant.get(preset.appearance.terrain);
-    const surfaceVariant = (previousVariant === undefined ? firstVariant : (previousVariant + 1) % 4) as 0 | 1 | 2 | 3;
-    lastSurfaceVariant.set(preset.appearance.terrain, surfaceVariant);
-    const { atmosphere } = preset;
-    const opticalDensity = between(random, [.35, 1.8]);
+    let axis = round(slot === 0 ? distance : Math.max(distance, outerEdge * gap / (1 - eccentricity)), 4);
     const number = (binaryLayout?.firstSlot ?? 1) + slot;
+    const materialRandom = seededRandom(seed ^ Math.imul(number, 0x9e3779b1));
+    const bulk = samplePlanetBulk(materialRandom, luminosity / axis ** 2, diskMass);
+    if (slot > 0) {
+      // Five mutual Hill radii at the adjacent radial ranges.
+      const hostMass = binaryLayout?.hostMassSolar ?? Math.max(.12, luminosity ** .25);
+      const hill = 2.5 * Math.cbrt((previousMassEarth + bulk.massEarth) / (3 * hostMass * 332946));
+      const minimumAxis = (outerEdge + hill * distance) / Math.max(.12, 1 - eccentricity - hill);
+      axis = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
+    }
+    const periodHours = round(5 * 18 ** materialRandom(), 1);
+    const environment = derivePlanetEnvironment(bulk, luminosity, axis, Math.floor(materialRandom() * 2147483647), periodHours);
     const planet: Planet = {
-      ...preset, fieldMicrotesla: undefined, id: `p-${number}`, name: `${name} ${String.fromCharCode(97 + number)}`,
-      code: `${code}-${String(number).padStart(2, '0')}`,
-      appearance: { ...preset.appearance, seed: Math.floor(random() * 1000000), surfaceVariant },
-      atmosphere: {
-        ...atmosphere, pressureBar: round(atmosphere.pressureBar * opticalDensity, 3),
-        optics: { ...atmosphere.optics, aerosols: {
-          ...atmosphere.optics.aerosols, opticalDepth550: atmosphere.optics.aerosols.opticalDepth550 * between(random, [.35, 1.7]),
-        } },
-      },
-      radiusKm: Math.round(preset.radiusKm * radiusScale),
-      massEarth: round(preset.massEarth * radiusScale ** 3, 3),
+      ...environment, bulk, id: 'p-' + number, name: name + ' ' + String.fromCharCode(97 + number),
+      code: code + '-' + String(number).padStart(2, '0'),
+      massEarth: bulk.massEarth, radiusKm: bulk.radiusKm,
       orbit: {
         semiMajorAxisAu: axis, eccentricity,
-        inclinationDegrees: round(random() * profile.tilt, 1),
-        ascendingNodeDegrees: Math.round(plane + random() * (profileIndex === 2 ? 180 : 34)) % 360,
+        inclinationDegrees: binaryLayout?.plane.inclinationDegrees ?? round(random() * profile.tilt, 1),
+        ascendingNodeDegrees: binaryLayout?.plane.ascendingNodeDegrees ?? Math.round(plane + random() * (profileIndex === 2 ? 180 : 34)) % 360,
         periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
       },
       spin: {
-        tiltDegrees: round(random() * 85, 1), azimuthDegrees: Math.round(random() * 360),
-        primeMeridianDegrees: Math.round(random() * 360), periodHours: Math.round(preset.spin.periodHours * (.65 + random() * 1.1)),
+        tiltDegrees: round(Math.acos(1 - 2 * materialRandom()) * 180 / Math.PI, 1),
+        azimuthDegrees: Math.round(materialRandom() * 360), primeMeridianDegrees: Math.round(materialRandom() * 360), periodHours,
       },
     };
-    if (binaryLayout) {
-      planet.orbit.inclinationDegrees = binaryLayout.plane.inclinationDegrees;
-      planet.orbit.ascendingNodeDegrees = binaryLayout.plane.ascendingNodeDegrees;
-      if (binaryLayout.hostMassSolar && slot > 0) {
-        // Require five mutual Hill radii between the adjacent radial ranges.
-        const earthMassesPerSolarMass = 332946;
-        const hillFactor = 2.5 * Math.cbrt((previousMassEarth + planet.massEarth)
-          / (3 * binaryLayout.hostMassSolar * earthMassesPerSolarMass));
-        const minimumAxis = (outerEdge + hillFactor * distance) / (1 - eccentricity - hillFactor);
-        planet.orbit.semiMajorAxisAu = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
-      }
-    }
-    const { equilibriumTemperatureK } = planetPhysicalMetrics(planet, luminosity);
-    planet.temperatureC = Math.round(equilibriumTemperatureK - 273.15 + (preset === planets[0] ? 25 : 0));
-    distance = planet.orbit.semiMajorAxisAu;
+    distance = axis;
     outerEdge = distance * (1 + eccentricity);
-    previousMassEarth = planet.massEarth;
+    previousMassEarth = bulk.massEarth;
     return planet;
   });
   return { architecture: profile.name, planets: children };

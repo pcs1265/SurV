@@ -1,3 +1,4 @@
+import type { PhysicalSurface } from './planet-formation';
 import type { PlanetAtmosphere } from './atmosphere';
 import type { AtmosphereLayer, AtmosphereOptics, Terrain } from './space-scene';
 
@@ -22,7 +23,7 @@ function saturationPressure(species: Condensable, kelvin: number) {
   return species.bar * Math.exp(heat / .008314 * (1 / species.kelvin - 1 / kelvin));
 }
 
-export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, terrain: Terrain, optics: AtmosphereOptics): CloudLayer[] {
+export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, terrain: Terrain, optics: AtmosphereOptics, physical?: PhysicalSurface): CloudLayer[] {
   const { pressureBar, composition } = atmosphere;
   const scaleHeight = optics.molecules.scaleHeight;
   if (!(pressureBar > 0) || !Number.isFinite(temperatureC)) return [];
@@ -40,7 +41,7 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
   const layers: CloudLayer[] = [];
   for (const species of condensables) {
     // Water vapor is variable over the ocean. Other supplies come from the listed gas fractions.
-    const fraction = species.gas === 'water'
+    const fraction = species.gas === 'water' && !physical
       ? terrain === 'ocean' ? Math.min(.12, .74 * saturationPressure(species, referenceTemperature) / pressureBar) : 0
       : (composition.find(({ gas }) => gas === species.gas)?.percent ?? 0) / 100;
     if (!(fraction > 0)) continue;

@@ -4,7 +4,7 @@ import type { InitialDetail, StartupRequest, StartupResponse } from './startup-a
 
 export type StartupProgress = { label: string; shaderTask?: string; completed?: number; total?: number; ready?: boolean };
 export const surfaceAssetKey = (appearance: PlanetAppearance) =>
-  JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0]);
+  JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, appearance.physical ?? null]);
 
 export function createStartupAssets() {
   const surfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();

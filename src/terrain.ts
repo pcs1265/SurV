@@ -1,4 +1,5 @@
 import { clamp } from './planets';
+import { physicalElevation, physicalMaterial } from './physical-terrain';
 import type { PlanetAppearance, Vec3 } from './space-scene';
 import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
@@ -252,11 +253,15 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
   });
   const { seed, surfaceVariant = 0 } = planet;
   const terrainScale = surfaceScales[surfaceVariant];
-  const craters = planet.terrain === 'rock' ? impactCraters(seed) : [];
+  const craters = planet.terrain === 'rock' || (planet.physical && planet.terrain !== 'gas') ? impactCraters(seed) : [];
   const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
   const ocean = planet.terrain === 'ocean';
-  const ranges = ocean || planet.terrain === 'rock' ? mountainRanges(seed, ocean ? surfaceVariant : undefined) : [];
-  const bandScale = [1, .54, .77, 1.32][surfaceVariant];
+  const ranges = ocean || planet.terrain === 'rock' ? mountainRanges(seed, ocean && !planet.physical ? surfaceVariant : undefined) : [];
+  const bandScale = planet.physical?.bandScale ?? [1, .54, .77, 1.32][surfaceVariant];
+  const physicalGasPalette = planet.physical && planet.terrain === 'gas' ? {
+    dark: planet.physical.gasColor.map(c => c * .45), light: planet.physical.gasColor.map(c => Math.min(255, c * 1.25 + 22)),
+    cloud: planet.physical.gasColor.map(c => Math.min(255, .45 * c + 140)),
+  } : undefined;
   const detailWeight = clamp((detailWidth - 192) / 384, 0, 1);
   const fineWeight = clamp((detailWidth - 768) / 768, 0, 1);
 
@@ -279,11 +284,25 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
         ? [radius * longitude.cos, centerY, radius * longitude.sin]
         : cubeDirection(face, u, v, 1 / Math.sqrt(1 + u * u + v * v));
       const offset = (row * width + column) * 4;
-      const relief = ocean
+      const relief = planet.physical && planet.terrain !== 'gas' ? physicalElevation(planet.physical, seed, x, y, z) : ocean
         ? oceanElevation(x, y, z, seed, surfaceVariant)
         : fractalNoise(x, y, z, seed, terrainScale);
       const grain = (detailWeight > 0 ? detailWeight * (noise(x * 113, y * 113, z * 113, seed + 8) - .5) : 0)
         + (fineWeight > 0 ? fineWeight * .35 * (noise(x * 235, y * 235, z * 235, seed + 83) - .5) : 0);
+      if (planet.physical && planet.terrain !== 'gas') {
+        let impact = 0;
+        for (const crater of rowCraters) {
+          const squared = 2 - 2 * (x * crater.x + y * crater.y + z * crater.z);
+          if (squared >= crater.radius ** 2) continue;
+          const d = Math.sqrt(Math.max(0, squared)) / crater.radius;
+          impact += crater.radius * (.37 * smoothstep(.60, .79, d) * (1 - smoothstep(.82, 1, d)) - .77 * (1 - smoothstep(.28, .78, d)));
+        }
+        const material = physicalMaterial(planet.physical, seed, x, y, z, relief, grain, mountainHeight(x, y, z, seed, rowRanges), impact);
+        texture.set(material.color, offset);
+        texture[offset + 3] = Math.round(material.height * 255);
+        if (liquidMask) encodeLiquidMaterial(liquidMask, offset / 4, material.liquid, material.roughness);
+        continue;
+      }
       const clouds = ocean ? 0 : fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);
 
       switch (planet.terrain) {
@@ -301,7 +320,7 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
           break;
         }
         case 'gas': {
-          const palette = palettes.gas[surfaceVariant];
+          const palette = physicalGasPalette ?? palettes.gas[surfaceVariant];
           const drift = clouds * (.21 + surfaceVariant * .07) + relief * .11;
           const bandPhase = (latitude + drift) * bandScale;
           const band = Math.sin(bandPhase * 22) * .22 + Math.sin(bandPhase * 61) * .105 + Math.sin(bandPhase * 144) * .069;

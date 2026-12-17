@@ -55,6 +55,7 @@ export interface PlanetAppearance {
   terrain: Terrain;
   seed: number;
   surfaceVariant?: 0 | 1 | 2 | 3;
+  physical?: import('./planet-formation').PhysicalSurface;
   // Optional visible-light dielectric parameters for exposed liquid regions.
   liquidOptics?: { refractiveIndex: number; roughness: number };
   atmosphere?: AtmosphereOptics;

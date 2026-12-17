@@ -1,5 +1,6 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { oceanElevation } from './terrain';
+import { physicalSurfacePoint } from './physical-terrain';
 import { hash, mix, noise, TAU } from './spherical-noise';
 import { auroraSimulation, auroraWidth, auroraCurtainCount, auroraHistorySteps } from './aurora-field';
 export { auroraWidth, auroraCurtainCount, initialAuroraState } from './aurora-field';
@@ -123,7 +124,7 @@ function cloudSimulation(
         wind[index * 2] = prevailing * (.15 - .46 * Math.cos(latitude * 4)) + (flow - .5) * .38;
         wind[index * 2 + 1] *= .30;
         const elevation = oceanElevation(x, y, z, planet.seed, variant);
-        const sea = clamp(.5 - elevation * 32);
+        const sea = planet.physical ? physicalSurfacePoint(planet.physical, planet.seed, x, y, z).liquid : clamp(.5 - elevation * 32);
         moistureSource[index] = (.042 * sea - .023) * horizontal;
       }
       warmth[index] = 2 * horizontal - 1;

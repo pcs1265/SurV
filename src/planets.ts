@@ -6,6 +6,7 @@ import { condensateClouds } from './cloud-climate';
 import { auInSceneUnits, planetPosition, star, earthGravityParameter, standardGravity, stellarLuminosity, type Orbit } from './stellar-system';
 
 export interface Planet {
+  bulk?: import('./planet-formation').PlanetBulk;
   id: string;
   name: string;
   code: string;
@@ -125,7 +126,7 @@ export function planetAppearance(planet: Planet): PlanetAppearance {
     }
   }
   const layers = optics.layers ?? [];
-  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain, optics);
+  const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, planet.appearance.terrain, optics, planet.appearance.physical);
   return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
 }
 
