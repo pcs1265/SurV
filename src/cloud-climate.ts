@@ -60,14 +60,14 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     const representative = profile(Math.max(altitude / scaleHeight, height));
     const excess = Math.max(0, vapor - saturationMassFraction(gas, representative.temperature, representative.pressure, thermo.molarMass));
     const particles = particleOptics(gas, representative.temperature, representative.pressure, thermo.molarMass, gravity,
-      Math.max(1e-12, excess * .15), thickness * radiusKm * 1000);
+      Math.max(1e-12, excess * .035), thickness * radiusKm * 1000);
     const baseTemperature = profile(altitude / scaleHeight).temperature;
     const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
     const phase = baseTemperature < substances[gas].triple ? 'ice' : topTemperature < substances[gas].triple ? 'mixed' : 'droplets';
     const thermalContrastK = physical?.temperatureContrast ?? referenceTemperature * .18;
     layers.push({
       kind: 'cloud', altitude, thickness, color, condensate: gas, phase,
-      coverage: clamp(.12 + .72 * excess / Math.max(1e-15, vapor)),
+      coverage: clamp(.10 + .50 * excess / Math.max(1e-15, vapor)),
       opacity: clamp(1 - Math.exp(-particles.opticalDepth), 0, .96),
       physics: {
         species: gas, temperatureK: representative.temperature, pressureBar: representative.pressure,

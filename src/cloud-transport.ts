@@ -69,7 +69,7 @@ export function makeCloudTransport(width: number, height: number, east: ArrayLik
   return t;
 }
 
-export function transportCloudFields(transport: CloudTransport, vapor: Float64Array, condensate: Float64Array, heat: Float64Array,
+export function transportCloudFields(transport: Pick<CloudTransport, 'area' | 'donor' | 'receiver' | 'fraction'>, vapor: Float64Array, condensate: Float64Array, heat: Float64Array,
   outVapor: Float64Array, outCondensate: Float64Array, outHeat: Float64Array) {
   const { area, donor, receiver, fraction } = transport;
   outVapor.set(vapor); outCondensate.set(condensate); outHeat.set(heat);

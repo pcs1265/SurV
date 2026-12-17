@@ -7,6 +7,7 @@ import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
 function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
+  // Rotate the observation direction consistently for surface and atmosphere.
   const longitude = Math.atan2(x, z) / TAU + .23;
   const latitude = Math.asin(Math.max(-1, Math.min(1, -y))) / Math.PI + .5;
   const u = (longitude * width + width) % width;
@@ -146,7 +147,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const sample = textureSample(mask, layerTextureWidth, layerTextureHeight, layerTextureChannels, x / sampleRadius, y / sampleRadius, z / sampleRadius);
         const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
-          const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.3, z / radius));
+          const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.45, z / radius));
           const shade = Math.max(0, sun);
           for (let channel = 0; channel < 3; channel++) {
             color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);

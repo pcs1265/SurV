@@ -320,7 +320,9 @@ const optics = /* glsl */ `
         float eddy = cloudNoise(parcel * 81.0);
         float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
         float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
-        weather.r = clamp(weather.r + detail * 1.6 * weather.r * (1.0 - weather.r), 0.0, 1.0);
+        // Subgrid texture refines resolved cloud edges; it cannot paint an
+        // independent, uniformly mottled planet-wide cloud layer.
+        weather.r = clamp(weather.r + detail * 0.8 * weather.r * (1.0 - weather.r), 0.0, 1.0);
         weather.g = clamp(weather.g + 0.22 * detail, 0.0, 1.0);
       }
       return weather;
