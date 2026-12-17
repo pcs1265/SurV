@@ -114,7 +114,7 @@ export const planets: Planet[] = ([
   },
 ] satisfies Observation[]).map(observedPlanet);
 
-export function surfaceGravity(planet: Planet) {
+export function surfaceGravity(planet: Pick<Planet, 'massEarth' | 'radiusKm'>) {
   return earthGravityParameter * planet.massEarth / planet.radiusKm ** 2 * 1000;
 }
 
@@ -142,9 +142,14 @@ export function planetAppearance(planet: Planet): PlanetAppearance {
       if (!source.airglow) optics.airglow.emission = [0, 0, 0];
     }
   }
+  return cloudyAppearance(planet, optics, planet.spin.periodHours);
+}
+
+export function cloudyAppearance(planet: Pick<Planet, 'appearance' | 'radiusKm' | 'massEarth' | 'atmosphere' | 'temperatureC' | 'bulk'>,
+  optics: ReturnType<typeof atmosphereOptics>, rotationHours: number): PlanetAppearance {
   const layers = optics.layers ?? [];
   const clouds = condensateClouds(planet.atmosphere, planet.temperatureC, optics, {
-    radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours: planet.spin.periodHours, envelopeFraction: planet.bulk?.envelopeFraction, physical: planet.appearance.physical,
+    radiusKm: planet.radiusKm, gravity: surfaceGravity(planet), rotationHours, envelopeFraction: planet.bulk?.envelopeFraction, physical: planet.appearance.physical,
   });
   return { ...planet.appearance, atmosphere: { ...optics, layers: [...layers, ...clouds] } };
 }

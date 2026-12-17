@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { orionSystem, systems } from '../../src/galaxy.ts';
 import { companionsOf, createSystemSimulation } from '../../src/system-simulation.ts';
 import { earthRadiusKm } from '../../src/stellar-system.ts';
-import { moonBasis, satellites } from '../../src/satellites.ts';
+import { moonBasis, satellites, shadowFraction } from '../../src/satellites.ts';
 import { ringProfile, ringResolution, ringTransmissions, stepsPerOctave, transmissionLayers } from '../../src/ring-profile.ts';
 import { readRoute } from '../../src/navigation.ts';
 
@@ -15,6 +15,8 @@ test('satellites clear their parent, rings and neighbouring orbits throughout th
       if (ring) assert.ok(ring.outer > ring.inner && ring.inner > 1 && ring.opticalDepth > 0);
       let edge = planet.radiusKm * (ring?.outer ?? 1);
       for (const moon of moons) {
+        assert.ok(moon.climateEnergy.converged, moon.code);
+        assert.ok(Number.isFinite(moon.appearance.physical.body.gravity));
         assert.ok(!ids.has(moon.id));
         ids.add(moon.id);
         assert.ok(moon.distanceKm - moon.radiusKm > edge);
@@ -115,4 +117,30 @@ test('ring shadow filtering preserves transparent gaps and tracks oblique optica
       if (!depth) assert.equal(actual, 1);
     }
   }
+});
+
+test('satellites solve their own material, climate and atmosphere from the parent orbit', () => {
+  const parent = orionSystem.planets.find(p => p.id === 'nereid');
+  const { moons } = companionsOf(orionSystem, parent);
+  const renamed = satellites({ ...parent, id: 'other', name: 'other' }, orionSystem.star.massSolar, orionSystem.luminosity);
+  assert.deepEqual(renamed.moons.map(m => m.appearance), moons.map(m => m.appearance));
+  assert.equal(new Set(moons.map(m => m.appearance.seed)).size, moons.length);
+  const hotter = companionsOf({ ...orionSystem, luminosity: orionSystem.luminosity * 4 }, parent);
+  for (const [i, moon] of moons.entries()) {
+    assert.ok(moon.massEarth > 0 && moon.massEarth < parent.massEarth);
+    assert.equal(moon.appearance.physical.radiusKm, moon.radiusKm);
+    assert.equal(moon.appearance.physical.climate.substellar, undefined);
+    assert.ok(Math.abs(moon.appearance.physical.climate.omega * moon.periodHours * 3600 - 2*Math.PI) < 1e-12);
+    assert.ok(moon.surfaceSurvey.frostFraction > 0);
+    assert.ok(hotter.moons[i].temperatureC > moon.temperatureC);
+    assert.ok(moon.appearance.atmosphere);
+    for (const layer of moon.appearance.atmosphere.layers)
+      assert.equal(layer.physics.radiusKm, moon.radiusKm);
+  }
+});
+
+test('an equatorial moon sees shorter eclipse seasons at high axial tilt', () => {
+  assert.ok(Math.abs(shadowFraction(.2, 0) - Math.asin(.2) / Math.PI) < 1e-12);
+  assert.ok(shadowFraction(.2, 75) < shadowFraction(.2, 0));
+  assert.equal(shadowFraction(0, 0), 0);
 });

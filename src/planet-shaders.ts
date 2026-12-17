@@ -257,8 +257,8 @@ const optics = /* glsl */ `
     vec2 uv = terrainUv(direction);
     float latitudeWarp = sin(asin(clamp(-direction.y,-1.0,1.0)) * jetWaveNumber + phase);
     float poleFade = 1.0 - direction.y * direction.y;
-    uv.x += drift + poleFade * 0.22 * latitudeWarp / max(1.0, jetWaveNumber);
-    uv.y += 0.012 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
+    uv.x += drift + poleFade * 0.075 * latitudeWarp / max(1.0, jetWaveNumber);
+    uv.y += 0.002 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
     return uv;
   }
 
@@ -321,7 +321,12 @@ const optics = /* glsl */ `
       // The ordered shell integral handles attenuation towards the camera.
       weather.b /= weather.r;
       if (cloudDetail && weather.r > 0.0) {
-        vec3 parcel = rotatedParcel + float(layer) * 2.74;
+        // Stretch unresolved condensate along the flow. Warp longitude
+        // continuously through the seam and taper the shear near the poles.
+        float shear = float(gasGiant) * smoothstep(0.0, 12.0, jetWaveNumber);
+        float a = shear * .24 * sin(rotatedParcel.y * jetWaveNumber);
+        vec2 advected = mat2(cos(a),sin(a),-sin(a),cos(a)) * rotatedParcel.xz;
+        vec3 parcel = vec3(advected.x, rotatedParcel.y*(1.0+2.0*shear), advected.y) + float(layer)*2.74;
         float eddy = cloudNoise(parcel * 81.0);
         float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
         float detail = 0.68 * eddy + 0.32 * wisps - 0.5;

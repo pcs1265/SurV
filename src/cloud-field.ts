@@ -1,4 +1,4 @@
-import { zonalFlow } from './zonal-flow';
+import { jetAt, zonalFlow } from './zonal-flow';
 import { cloudShear } from './cloud-shear';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceIceCoverage } from './physical-terrain';
@@ -52,6 +52,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const strength=Math.tanh(equatorToPole/Math.max(1,contrast));
   const overturning=new Float64Array(count),stormTrack=new Float64Array(count);
   const jets=physical && zonalFlow(physical);
+  const deep = jets ? (1-coupling)*jets.coherence : 0;
+  const jetWind = new Float64Array(count);
   const s0=seed+519;
   for(let i=0;i<count;i++){
     const [x,y,z]=mesh.points[i];
@@ -108,6 +110,18 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     // The lifted parcel calculation supplies an upper bound, not a globally
     // saturated cloud deck. Dry entrainment and moist reservoirs compete.
     moisture[i]=-.40*planetary+.60*humidityWave;
+    if (jets && deep > 0) {
+      const jet = jetAt(x,y,z,planet.seed,jets);
+      const rise = jet.ascent;
+      jetWind[i] = (1-coupling)*jet.shear;
+      // Deep upwelling supplies moist, cooler parcels. Downwelling warms
+      // and dries neighbouring belts without imposing any opacity mask.
+      forcing[i] = mix(forcing[i],contrast*(.35*synoptic-.65*rise),deep);
+      overturning[i] = mix(overturning[i],.04+.45*rise,deep);
+      moisture[i] = mix(moisture[i],.38*rise+.24*humidityWave+.23*synoptic,deep);
+      ascentPotential[i] = mix(ascentPotential[i],.42*rise+.28*synoptic+.14*eddy,deep);
+      reservoir = deep * clamp(.42+.42*rise);
+    }
     surfaceSupply[i]=reservoir;
     heat[i]=forcing[i];
   }
@@ -159,7 +173,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       // approximates unresolved pressure eddies. Continuous in latitude;
       // its scale follows Rhines length, not a preselected storm mask.
       const curl=speed*1.0/Math.max(1,eddyScale*.5);
-      const jet=jets ? (1-coupling)*jets.coherence*Math.cos(Math.asin(y))*Math.sin(Math.asin(y)*jets.waveNumber) : 0;
+      const jet=jetWind[i];
       east[i]=clamp(u+curl*sy+speed*jet,-sound*.20,sound*.20);
       south[i]=clamp(-v-curl*sx,-sound*.20,sound*.20);
       const [tx,ty]=sphereGradient(mesh,forcing,i);
@@ -209,7 +223,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   // condensation, not additional simulated mass. Sample on the sphere so
   // it has no longitude seams or polar stretching. Store it once per window.
   const textureCount=width*height;
-  const shear=replay?.shear ?? cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed);
+  const shear=replay?.shear ?? cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
   if(replay)replay.shear=shear;
   const {fineA,fineB}=shear;
   const textureArea=new Float64Array(textureCount),textureWeights=new Float64Array(textureCount);

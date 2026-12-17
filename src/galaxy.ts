@@ -1,3 +1,4 @@
+import { seededRandom } from './seeded-random';
 import { evolvedSpin } from './planet-dynamics';
 import { planets, type Planet } from './planets';
 import { samplePlanetBulk, derivePlanetEnvironment } from './planet-formation';
@@ -8,6 +9,8 @@ import type { Vec3 } from './space-scene';
 import { blackHole, type BlackHole } from './black-hole';
 import { binaryStabilityLimits } from './binary-stability';
 import { armPosition } from './galaxy-arms';
+
+export { seededRandom };
 
 export type StarSystem = {
   id: string;
@@ -23,16 +26,6 @@ export type StarSystem = {
 
 // Coordinates are in light-years and are separate from each system's AU-scale scene.
 export const galaxyRadius = 48000;
-
-export function seededRandom(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ state >>> 15, state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
-    return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296;
-  };
-}
 
 const names = [
   '아르카', '리라', '키그누스', '페가수스', '아퀼라', '델피누스', '안드로메다', '카시오페아',
@@ -265,7 +258,7 @@ export const systems: readonly StarSystem[] = [
 // The single-star periapsis bound excludes permanently dark shells.
 for (const system of systems) {
   if (!system.star || system === orionSystem) continue;
-  const states = createSystemSimulation(system).stateAt(0);
+  const states = createSystemSimulation(system, false).stateAt(0);
   const sources = (system.binary ? [system.star, system.binary.companion] : [system.star])
     .map(body => ({ wind: stellarWind(body), position: states.get(body.id)!.position }));
   for (const planet of system.planets) {

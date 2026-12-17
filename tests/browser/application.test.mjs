@@ -256,6 +256,10 @@ test('production application navigation and rendering', {timeout:900000}, async(
       stage='planet '+id;
       await go('#system/orion/planet/'+id);await sceneReady('행성 관측',name);await record('planet-'+id);
     }
+    stage='satellite surfaces';
+    for(const [id,name] of [['selene-moon-1','셀레네 I'],['nereid-moon-2','네레이드 II']]){
+      await go('#system/orion/moon/'+id);await sceneReady('위성 관측',name);await record(id);
+    }
     stage='orbit map';
     await go('#system/orion/orbits');await sceneReady('궤도 지도');await record('orbits');
     stage='minor bodies';

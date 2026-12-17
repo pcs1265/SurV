@@ -15,7 +15,7 @@ import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereAtlasBakeShader, atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture } from './terrain';
 import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, surfaceFootprint, textureEvictions, textureLodBudget, trimTextureBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
-import { validTerrain } from './terrain-cache';
+import { loadOrCreateTerrain, validTerrain } from './terrain-cache';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
@@ -913,6 +913,17 @@ export function createSystemLayer(
     },
     async setScene(world: SpaceScene, initialPlanetId?: string) {
       const revision = ++sceneRevision;
+      // Unique satellite maps are requested only for the current system.
+      // Yield between cold cache misses and discard superseded destinations.
+      for (const { appearance } of world.planets) {
+        const key = surfaceAssetKey(appearance);
+        if (startupAssets.surfaces.has(key)) continue;
+        const data = await loadOrCreateTerrain(appearance, baseTextureWidth);
+        if (revision !== sceneRevision) return;
+        startupAssets.surfaces.set(key, data);
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (revision !== sceneRevision) return;
+      }
       suspendTextureWork();
       desiredWidths.clear();
       failedWidths.clear();

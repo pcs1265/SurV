@@ -46,7 +46,9 @@ try {
 async function setup() {
   const { createSpaceRenderer } = await import('/src/space-renderer.ts');
   const { orionSystem } = await import('/src/galaxy.ts');
-  const { moonSurfaces } = await import('/src/satellites.ts');
+  const { companionsOf } = await import('/src/system-simulation.ts');
+  const moonSurfaces = orionSystem.planets.flatMap(parent =>
+    companionsOf(orionSystem, parent).moons.map(moon => moon.appearance));
   const { graphicsPresets } = await import('/src/graphics-settings.ts');
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:320px;height:180px';

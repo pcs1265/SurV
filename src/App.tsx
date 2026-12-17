@@ -138,6 +138,9 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
         {moons.map(moon => <div className="moon-info" key={moon.id}>
           <a className="details-link" href={systemHref(system, 'moon/' + moon.id)}>{moon.name} 관측</a>
           <Metrics entries={[
+            ['표면', moon.type.replace('자연 위성 · ', '')],
+            ['평균 온도', moon.temperatureC.toFixed(1) + ' °C'],
+            ['표면 중력', surfaceGravity(moon).toFixed(2) + ' m/s²'],
             ['위성 반지름', number.format(moon.radiusKm) + ' km'],
             ['궤도 반지름', number.format(Math.round(moon.distanceKm)) + ' km'],
             ['공전 주기', moon.periodHours.toFixed(1) + '시간'],

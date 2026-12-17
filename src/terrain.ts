@@ -251,8 +251,8 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
   const liquidLimits = planet.physical ? surfaceLiquidLimits(planet.physical) : [];
   const frostLimits = planet.physical ? surfaceFrostLimits(planet.physical) : undefined;
   const physicalGasPalette = planet.physical && planet.terrain === 'gas' ? {
-    dark: planet.physical.gasColor.map(c => c * .45), light: planet.physical.gasColor.map(c => Math.min(255, c * 1.25 + 22)),
-    cloud: planet.physical.gasColor.map(c => Math.min(255, .45 * c + 140)),
+    dark: planet.physical.gasColor.map(c => c * .65), light: planet.physical.gasColor.map(c => Math.min(255, c * 1.18 + 58)),
+    cloud: planet.physical.gasColor.map(c => Math.min(255, .26 * c + 193)),
   } : undefined;
   const detailWeight = clamp((detailWidth - 192) / 384, 0, 1);
   const fineWeight = clamp((detailWidth - 768) / 768, 0, 1);

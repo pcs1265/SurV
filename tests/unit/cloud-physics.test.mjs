@@ -198,3 +198,25 @@ test('thicker sunlit columns reflect more light without exceeding extinction',()
   assert.equal(cloudCellReflectance(0,100,.1),0);
   assert.ok(cloudCellReflectance(1,100,.1)>.8);
 });
+
+test('ammonia condensate follows rising zones in the same circulation as the deep deck', async () => {
+  const { jetAt, zonalFlow } = await import('../../src/zonal-flow.ts');
+  const appearance = planetAppearance(planets.find(p => p.id === 'nereid'));
+  const layer = appearance.atmosphere.layers.find(l => l.condensate === 'ammonia');
+  const flow = zonalFlow(appearance.physical);
+  const w = 192, h = 97, data = new Uint8Array(w*h*4);
+  const field = createCloudField(layer, 42, appearance, w, h);
+  for (let tick = -72; tick <= 0; tick++) field.step(tick);
+  field.write(data, 0, 1);
+  let rising = 0, sinking = 0, up = 0, down = 0;
+  for (let row=0; row<h; row++) for (let col=0; col<w; col++) {
+    const lat = (row/(h-1)-.5)*Math.PI, lon = 2*Math.PI*col/w, r = Math.cos(lat);
+    const { ascent } = jetAt(r*Math.cos(lon), Math.sin(lat), r*Math.sin(lon), appearance.seed, flow);
+    const mass = data[4*(row*w+col)] * r;
+    if (ascent > .5) { rising += mass; up += r; }
+    if (ascent < -.5) { sinking += mass; down += r; }
+  }
+  assert.ok(rising/up > 2*sinking/down);
+  const b = field.massBudget();
+  assert.ok(Math.abs(b.residual) < 1e-9*Math.max(1,b.initialMass,Math.abs(b.suppliedMass)));
+});

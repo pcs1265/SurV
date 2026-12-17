@@ -1,29 +1,37 @@
 import { noise, fractalNoise, TAU } from './spherical-noise';
 import type { PhysicalSurface } from './planet-formation';
 
-// Inverse angular Rhines length at the equator and circulation in turns/hour.
+// Angular jet spacing is twice the equatorial Rhines length. A full
+// wavelength spans a prograde and retrograde pair.
 export function zonalFlow(model: PhysicalSurface) {
-  const radius = model.radiusKm*1000;
+  const radius = model.radiusKm * 1000;
   const { speed, omega } = model.climate;
-  const waveNumber = Math.sqrt(2*omega*radius/speed);
-  return { waveNumber, drift: speed*3600/(TAU*radius), coherence: waveNumber**2/(waveNumber**2+12) };
+  const inverseLength = Math.sqrt(2 * omega * radius / speed);
+  return { waveNumber: .68 * Math.PI * inverseLength, drift: speed * 3600 / (TAU * radius),
+    coherence: inverseLength ** 2 / (inverseLength ** 2 + 12) };
 }
 
-// Differential zonal advection of the deep deck. Sample a warped spherical
-// tracer along the shear, with one-dimensional fluctuations in jet spacing.
-// No storm list or special longitude is needed.
-export function deckPoint(x: number, y: number, z: number, seed: number, flow: ReturnType<typeof zonalFlow>) {
+// Deep circulation sets both the visible deck and the lifting of condensates.
+// Sample in geographic coordinates so different chemicals share the jets.
+export function jetAt(x: number, y: number, z: number, seed: number, flow: ReturnType<typeof zonalFlow>) {
   const { waveNumber, coherence } = flow;
-  const horizontal = Math.sqrt(Math.max(0,1-y*y));
-  const scale = Math.max(1, waveNumber*.45);
-  const wave = noise(scale*x,scale*y,scale*z,seed+612)-.5;
-  const phase = waveNumber*Math.asin(y) + .9*wave*horizontal + noise(0,y*scale,0,seed+31);
-  const shear = coherence*Math.sin(phase);
-  const angle = 3*shear/scale;
+  const horizontal = Math.sqrt(Math.max(0, 1-y*y));
+  const scale = Math.max(1, waveNumber * .32);
+  const wave = noise(scale*x, scale*y, scale*z, seed+612) - .5;
+  const phase = waveNumber * Math.asin(y) + 1.3*wave*horizontal + 1.75*noise(0,y*scale,0,seed+31);
+  const shear = coherence * Math.sin(phase) * horizontal;
+  const ascent = coherence * Math.cos(phase);
+  return { phase, shear, ascent, scale, wave };
+}
+
+export function deckPoint(x: number, y: number, z: number, seed: number, flow: ReturnType<typeof zonalFlow>) {
+  const { phase, shear, ascent, scale, wave } = jetAt(x, y, z, seed, flow);
+  const angle = 4 * shear / scale;
   const a = x*Math.cos(angle)-z*Math.sin(angle), c = z*Math.cos(angle)+x*Math.sin(angle);
   const eddy = fractalNoise(a+wave/scale,y,c-wave/scale,seed+781,scale*1.7)-.5;
   const tracer = fractalNoise(a,y*2.8+eddy/scale,c,seed+93,scale*4)-.5;
   const belt = noise(phase*.8,0,0,seed+149)-.5;
-  const ascent = coherence*(.33*Math.cos(phase)+.5*belt);
-  return { shade: .52+ascent+.64*eddy+.54*tracer, cloud: .13+.48*ascent+.65*tracer+.36*eddy };
+  const filament = Math.cos(phase*3 + eddy*3 + tracer) * flow.coherence;
+  const lift = .31*ascent + .36*flow.coherence*belt + .06*filament;
+  return { shade: .57+lift+.47*eddy+.42*tracer, cloud: .22+.7*lift+.48*tracer+.32*eddy };
 }

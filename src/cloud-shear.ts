@@ -6,7 +6,7 @@ import { noise, TAU } from './spherical-noise';
 // Use the curl of a scalar stream function, so converging winds that already
 // contributed to condensation do not concentrate the column a second time.
 export function cloudShear(mesh: CloudSphere, stream: Float64Array, width: number, height: number,
-  speed: number, radius: number, lifetime: number, eddyScale: number, seed: number) {
+  speed: number, radius: number, lifetime: number, eddyScale: number, seed: number, jetStrength = 0) {
   const velocity = new Float64Array(3 * mesh.count);
   let power = 0;
   for (let i = 0; i < mesh.count; i++) {
@@ -50,10 +50,15 @@ export function cloudShear(mesh: CloudSphere, stream: Float64Array, width: numbe
       const source = sphereSample(mesh,[x,y,z]);
       indices.set(source.indices,4*i);
       weights.set(source.weights,4*i);
+      // The deformation of unresolved eddies increases with zonal coherence.
+      // Stretch in the east-west direction, fading to isotropy at the poles.
+      const stretch = jetStrength * r * r;
+      const along = 1 - .45 * stretch;
+      x *= along; z *= along; y += 3.5 * jetStrength * y * (1 - y*y / 3);
       const detail = (s: number) => 8*(noise(x*16,y*16,z*16,s)-.5)
         + 5*(noise(x*38,y*38,z*38,s+17)-.5);
-      fineA[i] = detail(seed+947) + 2.8*grainA;
-      fineB[i] = detail(seed+1013) + 2.8*grainB;
+      fineA[i] = detail(seed+947) + (2.8-2*stretch)*grainA;
+      fineB[i] = detail(seed+1013) + (2.8-2*stretch)*grainB;
     }
   }
   return { indices, weights, fineA, fineB };

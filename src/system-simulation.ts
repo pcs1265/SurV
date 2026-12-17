@@ -2,7 +2,7 @@ import { satellites, moonBasis } from './satellites';
 import type { StarSystem } from './galaxy';
 import type { Planet } from './planets';
 import type { Vec3 } from './space-scene';
-import { orbitalState, orbitPath, orbitBasis } from './stellar-system';
+import { luminosityOf, orbitalState, orbitPath, orbitBasis } from './stellar-system';
 
 interface BodyState {
   // Distances are in Earth radii and velocities are in Earth radii per hour.
@@ -20,18 +20,24 @@ export function planetHostMass(system: StarSystem, planet: Planet) {
   return primary.massSolar + (planet.orbitCenter === 'primary' ? 0 : system.binary?.companion.massSolar ?? 0);
 }
 
-const companions = new WeakMap<Planet, ReturnType<typeof satellites>>();
+const companions = new WeakMap<StarSystem, WeakMap<Planet, ReturnType<typeof satellites>>>();
 
 export function companionsOf(system: StarSystem, planet: Planet) {
-  let value = companions.get(planet);
+  let cache = companions.get(system);
+  if (!cache) {
+    cache = new WeakMap();
+    companions.set(system, cache);
+  }
+  let value = cache.get(planet);
   if (!value) {
-    value = satellites(planet, planetHostMass(system, planet));
-    companions.set(planet, value);
+    const luminosity = planet.orbitCenter === 'primary' && system.star ? luminosityOf(system.star) : system.luminosity;
+    value = satellites(planet, planetHostMass(system, planet), luminosity);
+    cache.set(planet, value);
   }
   return value;
 }
 
-export function createSystemSimulation(system: StarSystem) {
+export function createSystemSimulation(system: StarSystem, includeMoons = true) {
   const primary = system.blackHole ?? system.star;
   const binary = system.binary;
   const companionMass = binary?.companion.massSolar ?? 0;
@@ -61,7 +67,7 @@ export function createSystemSimulation(system: StarSystem) {
         velocity: add(primaryState.velocity, relative.velocity),
       } : relative);
     }
-    for (const planet of system.planets) {
+    if (includeMoons) for (const planet of system.planets) {
       const parent = frame.get(planet.id)!;
       for (const moon of companionsOf(system, planet).moons) {
         const [offset, tangent] = moonBasis(moon, hours);
