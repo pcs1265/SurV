@@ -1,5 +1,5 @@
 import { clamp } from './planets';
-import { physicalElevation, physicalMaterial } from './physical-terrain';
+import { physicalElevation, physicalMaterial, surfaceLiquidLimits } from './physical-terrain';
 import type { PlanetAppearance, Vec3 } from './space-scene';
 import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
@@ -258,6 +258,7 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
   const ocean = planet.terrain === 'ocean';
   const ranges = ocean || planet.terrain === 'rock' ? mountainRanges(seed, ocean && !planet.physical ? surfaceVariant : undefined) : [];
   const bandScale = planet.physical?.bandScale ?? [1, .54, .77, 1.32][surfaceVariant];
+  const liquidLimits = planet.physical ? surfaceLiquidLimits(planet.physical) : [];
   const physicalGasPalette = planet.physical && planet.terrain === 'gas' ? {
     dark: planet.physical.gasColor.map(c => c * .45), light: planet.physical.gasColor.map(c => Math.min(255, c * 1.25 + 22)),
     cloud: planet.physical.gasColor.map(c => Math.min(255, .45 * c + 140)),
@@ -297,10 +298,10 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
           const d = Math.sqrt(Math.max(0, squared)) / crater.radius;
           impact += crater.radius * (.37 * smoothstep(.60, .79, d) * (1 - smoothstep(.82, 1, d)) - .77 * (1 - smoothstep(.28, .78, d)));
         }
-        const material = physicalMaterial(planet.physical, seed, x, y, z, relief, grain, mountainHeight(x, y, z, seed, rowRanges), impact);
+        const material = physicalMaterial(planet.physical, seed, x, y, z, relief, grain, mountainHeight(x, y, z, seed, rowRanges), impact, liquidLimits);
         texture.set(material.color, offset);
         texture[offset + 3] = Math.round(material.height * 255);
-        if (liquidMask) encodeLiquidMaterial(liquidMask, offset / 4, material.liquid, material.roughness);
+        if (liquidMask) encodeLiquidMaterial(liquidMask, offset / 4, material.liquid, material.roughness, material.f0);
         continue;
       }
       const clouds = ocean ? 0 : fractalNoise(x + .4, y * 1.65, z - .8, seed + 26, 7.5);

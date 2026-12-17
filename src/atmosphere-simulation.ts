@@ -1,6 +1,6 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { oceanElevation } from './terrain';
-import { physicalSurfacePoint } from './physical-terrain';
+import { physicalSurfacePoint, surfaceLiquidLimits } from './physical-terrain';
 import { hash, mix, noise, TAU } from './spherical-noise';
 import { auroraSimulation, auroraWidth, auroraCurtainCount, auroraHistorySteps } from './aurora-field';
 export { auroraWidth, auroraCurtainCount, initialAuroraState } from './aurora-field';
@@ -88,6 +88,7 @@ function cloudSimulation(
   let warmth = new Float32Array(count), nextWarmth = new Float32Array(count);
   const ocean = planet.terrain === 'ocean';
   const variant = planet.surfaceVariant ?? 0;
+  const liquidLimits = planet.physical ? surfaceLiquidLimits(planet.physical) : [];
   const prevailing = hash(1, 0, 0, seed) > .5 ? 1 : -1;
 
   for (let row = 0; row < height; row++) {
@@ -123,8 +124,9 @@ function cloudSimulation(
         frontCos[index] *= .30;
         wind[index * 2] = prevailing * (.15 - .46 * Math.cos(latitude * 4)) + (flow - .5) * .38;
         wind[index * 2 + 1] *= .30;
-        const elevation = oceanElevation(x, y, z, planet.seed, variant);
-        const sea = planet.physical ? physicalSurfacePoint(planet.physical, planet.seed, x, y, z).liquid : clamp(.5 - elevation * 32);
+        const point = planet.physical ? physicalSurfacePoint(planet.physical, planet.seed, x, y, z, undefined, liquidLimits) : undefined;
+        const sea = point ? (!layer.condensate || layer.condensate === point.species ? point.liquid : 0)
+          : clamp(.5 - oceanElevation(x, y, z, planet.seed, variant) * 32);
         moistureSource[index] = (.042 * sea - .023) * horizontal;
       }
       warmth[index] = 2 * horizontal - 1;

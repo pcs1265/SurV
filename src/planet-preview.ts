@@ -1,7 +1,7 @@
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
-import { defaultLiquidOptics, liquidF0, previewLiquidReflection, liquidMaterialChannels, decodeLiquidRoughness } from './liquid-reflection';
+import { defaultLiquidOptics, liquidF0, previewLiquidReflection, liquidMaterialChannels, decodeLiquidRoughness, decodeLiquidF0 } from './liquid-reflection';
 import { mix, TAU } from './spherical-noise';
 import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
@@ -128,7 +128,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         let diffuse = direct, specular = 0;
         if (liquid > 0 && direct > 0) {
           const roughness = Math.max(.02, liquidOptics.roughness) * decodeLiquidRoughness(liquid, material?.(1) ?? 0);
-          const reflection = previewLiquidReflection([normalX, normalY, z], sun, f0, roughness);
+          const reflection = previewLiquidReflection([normalX, normalY, z], sun, decodeLiquidF0(liquid, material?.(2) ?? 0, material?.(3) ?? 0, f0), roughness);
           diffuse = direct * mix(1, reflection.diffuse, liquid);
           specular = .9 * liquid * reflection.specular * Math.min(1, direct / Math.max(1e-6, solarElevation(normalX, normalY, z)));
         }

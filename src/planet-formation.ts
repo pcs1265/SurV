@@ -154,12 +154,12 @@ export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface) {
     && surfacePhase(species, localTemperature(model, .85, 0), pressureBar) === 'solid');
   const characteristics = gas ? ['기체 외피', ...(temperature < 180 ? ['저온'] : temperature > 700 ? ['고온'] : [])]
     : [bulk.ironFraction > .42 ? '금속 풍부' : '암석질',
-      ...(model.liquid ? [volatileNames[model.liquid] + ' 액체층'] : []),
+      ...model.liquids.map(species => volatileNames[species] + ' 액체층'),
       ...(frozenSpecies.length ? ['얼음 분포'] : []), ...(pressureBar < .01 ? ['희박 대기'] : []),
       ...(temperature > 700 ? ['고온'] : []), ...(bulk.activity > .75 ? ['지질 활동'] : []),
       ...(model.biosphere ? ['생물권'] : [])];
   const resources = gas ? ['수소', '헬륨'] : ['규산염', ...(bulk.ironFraction > .15 ? ['철'] : [])];
-  if (!gas && model.liquid) resources.push(volatileNames[model.liquid]);
+  if (!gas) for (const species of model.liquids) resources.push(volatileNames[species]);
   if (!gas) for (const species of frozenSpecies) resources.push(volatileNames[species] + ' 얼음');
   if (model.biosphere) resources.push('바이오매스');
   const terrain = gas ? 'gas' as const : model.liquid ? 'ocean' as const : 'rock' as const;

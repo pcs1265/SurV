@@ -760,12 +760,13 @@ export const surfaceShader = /* glsl */ `
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
-    vec2 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy).rg : vec2(0.0);
+    vec4 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy) : vec4(0.0);
+    float surfaceF0 = liquidMaterialF0(liquidMaterial, liquidOptics.x);
     float liquid = liquidMaterial.r;
     float waterRoughness = liquidOptics.y;
     vec3 waterEast = vec3(0.0);
     if (liquid > 0.0) {
-      waterRoughness *= liquidRoughness(liquidMaterial);
+      waterRoughness *= liquidRoughness(liquidMaterial.rg);
       waterEast = cross(transpose(viewToBody) * vec3(0.0, 1.0, 0.0), radialNormal);
     }
     vec3 reflected = vec3(0.0);
@@ -787,7 +788,7 @@ export const surfaceShader = /* glsl */ `
     float skyFresnel = 0.0;
     if (liquid > .001 && atmosphereRadius > 1.0) {
       float nv = max(0.0, dot(radialNormal, ray.towardCamera));
-      skyFresnel = liquid * liquidFresnel(nv, liquidOptics.x);
+      skyFresnel = liquid * liquidFresnel(nv, surfaceF0);
       skyDirection = reflect(-ray.towardCamera, radialNormal);
       #if USE_SOLAR_TRANSMISSION_TABLE == 1
         skyLoss = vec3(1.0) - sunTransmission(radiusSquared, inverseRadius, max(0.0, dot(point, skyDirection)), solarRow);
@@ -839,7 +840,7 @@ export const surfaceShader = /* glsl */ `
       vec3 incident = visibility * sunlight[source] * transmitted;
       if (liquid > 0.0 && liquidDirect > 0.0) {
         vec2 reflection = liquidReflection(radialNormal, ray.towardCamera, sunDirection[source], waterEast,
-          liquidOptics.x, waterRoughness, solarAngularRadius[source]);
+          surfaceF0, waterRoughness, solarAngularRadius[source]);
         reflected += liquid * reflection.x * incident;
         direct = mix(direct, liquidDirect * reflection.y, liquid);
       } else {

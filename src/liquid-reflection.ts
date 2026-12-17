@@ -2,18 +2,26 @@
 // and Smith masking. Roughness is the slope scale (not perceptual roughness).
 // These are illustrative water parameters; other liquids can override them.
 export const defaultLiquidOptics = { refractiveIndex: 1.333, roughness: .075 } as const;
-export const liquidMaterialChannels = 2;
+export const liquidMaterialChannels = 4;
+const fresnelEncodingScale = .1;
 const roughnessMin = .52;
 const roughnessMax = 1.65;
 const windAspect = 1.22;
 
-// G stores normalized roughness premultiplied by R (liquid coverage).
-// Filtering or mipmapping therefore averages only the actual water surface.
-export function encodeLiquidMaterial(data: Uint8Array, pixel: number, coverage: number, roughness: number) {
+// RG store coverage and premultiplied roughness; BA store premultiplied F0 and
+// its valid coverage. Mipmaps average optical properties only over liquid.
+// Legacy single-liquid callers retain their uniform F0 through zero A.
+export function encodeLiquidMaterial(data: Uint8Array, pixel: number, coverage: number, roughness: number, f0?: number) {
   const index = pixel * liquidMaterialChannels;
   data[index] = Math.round(255 * coverage);
   data[index + 1] = Math.min(data[index], Math.round(255 * coverage * Math.max(0,
     Math.min(1, (roughness - roughnessMin) / (roughnessMax - roughnessMin)))));
+  data[index + 2] = f0 === undefined ? 0 : Math.min(data[index], Math.round(255 * coverage * Math.max(0, Math.min(1, f0 / fresnelEncodingScale))));
+  data[index + 3] = f0 === undefined ? 0 : data[index];
+}
+
+export function decodeLiquidF0(coverage: number, encodedF0: number, encodedCoverage: number, fallback: number) {
+  return coverage > 0 ? (fresnelEncodingScale * encodedF0 + fallback * Math.max(0, coverage - encodedCoverage)) / coverage : fallback;
 }
 
 export function decodeLiquidRoughness(coverage: number, encoded: number) {
@@ -36,6 +44,10 @@ export const liquidReflectionShader = /* glsl */ `
 
   float liquidRoughness(vec2 material) {
     return mix(${roughnessMin}, ${roughnessMax}, clamp(material.g / max(material.r, 1e-6), 0.0, 1.0));
+  }
+
+  float liquidMaterialF0(vec4 material, float fallback) {
+    return material.r > 0.0 ? (${fresnelEncodingScale} * material.b + fallback * max(0.0, material.r - material.a)) / material.r : fallback;
   }
 
   vec2 liquidReflection(vec3 n, vec3 v, vec3 l, vec3 east, float f0, float roughness, float starRadius) {

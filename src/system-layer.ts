@@ -60,10 +60,9 @@ type GlobeTextures = { surface: DataTexture | CubeTexture; liquid?: CubeTexture 
 function globeTexture(data: ReturnType<typeof createGlobeTexture>): GlobeTextures {
   if (!data.faces) return { surface: sceneTexture(data.surface, data.width, data.height) };
   const makeCube = (faces: Uint8Array[], liquid = false) => {
-    const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size, liquid ? RGFormat : undefined)));
+    const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size)));
     if (liquid) {
-      texture.format = RGFormat;
-      texture.internalFormat = 'RG8';
+      texture.internalFormat = 'RGBA8';
       texture.unpackAlignment = 1;
     }
     texture.generateMipmaps = true;

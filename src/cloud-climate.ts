@@ -69,7 +69,7 @@ export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: num
     const topTemperature = profile((altitude + thickness) / scaleHeight).temperature;
     const phase = baseTemperature < species.kelvin ? 'ice' : topTemperature < species.kelvin ? 'mixed' : 'droplets';
     layers.push({
-      kind: 'cloud', circulation, altitude, thickness, color: species.color,
+      kind: 'cloud', circulation: physical && !hydrogenRich ? physical.liquids.includes(species.gas) ? 'fronts' : 'sheets' : circulation, altitude, thickness, color: species.color,
       condensate: species.gas, phase,
       coverage: hydrogenRich ? .47 + .35 * strength : .22 + .36 * strength,
       opacity: hydrogenRich ? .15 + .26 * strength : .12 + .66 * strength,

@@ -56,3 +56,25 @@ test('physical surface texture and cache respond to material changes', () => {
   assert.notDeepEqual(createTexture(appearance, 32, 16), createTexture(altered, 32, 16));
   assert.ok(validTerrain(createGlobeTexture(appearance, 64), appearance, 64));
 });
+
+test('local phase and dielectric data permit different liquids on one world', async () => {
+  const { physicalSurfacePoint, surfaceLiquidLimits } = await import('../../src/physical-terrain.ts');
+  const { encodeLiquidMaterial, decodeLiquidF0, liquidF0, liquidMaterialChannels } = await import('../../src/liquid-reflection.ts');
+  const bulk = { ...samplePlanetBulk(seededRandom(12), 1, 1), envelopeFraction: 0,
+    volatileInventory: { water: .5, methane: .45, ammonia: 0, carbonDioxide: 0 } };
+  const { physicalSurfaceModel } = await import('../../src/planet-formation.ts');
+  const model = physicalSurfaceModel(bulk, 250, 4, 24);
+  model.temperatureContrast = 225;
+  model.liquids = ['water','methane'];
+  const limits = surfaceLiquidLimits(model);
+  assert.equal(physicalSurfacePoint(model, 8, 1, 0, 0, -.2, limits).species, 'water');
+  assert.equal(physicalSurfacePoint(model, 8, 0, 1, 0, -.2, limits).species, 'methane');
+  const data = new Uint8Array(liquidMaterialChannels * 2);
+  encodeLiquidMaterial(data, 0, .6, 1, liquidF0(1.333));
+  encodeLiquidMaterial(data, 1, .6, 1, liquidF0(1.29));
+  for (let i = 0; i < 2; i++) {
+    const index = i * liquidMaterialChannels;
+    const actual = decodeLiquidF0(data[index] / 255, data[index+2] / 255, data[index+3] / 255, .04);
+    assert.ok(Math.abs(actual - liquidF0(i ? 1.29 : 1.333)) < .001);
+  }
+});
