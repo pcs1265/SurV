@@ -36,7 +36,8 @@ export interface Planet {
 type Observation = Omit<Planet, 'appearance' | 'type' | 'bulk'> & { seed: number; interior: Omit<PlanetBulk, 'massEarth' | 'radiusKm'>; biosphere?: number };
 function observedPlanet({ seed, interior, biosphere, ...observed }: Observation): Planet {
   const bulk = { ...interior, massEarth: observed.massEarth, radiusKm: observed.radiusKm };
-  const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere, observed.spin.tiltDegrees);
+  const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere, observed.spin.tiltDegrees,
+    undefined, undefined, undefined, { composition: observed.atmosphere.composition });
   const { terrain, type, survey } = characterizeSurface(bulk, physical, seed);
   return { ...observed, bulk, type, surfaceSurvey: survey, appearance: { terrain, seed, physical,
     ...(physical.liquid ? { liquidOptics: { refractiveIndex: substances[physical.liquid].index, roughness: .09 } } : {}) } };

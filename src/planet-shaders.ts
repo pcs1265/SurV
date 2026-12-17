@@ -1,3 +1,4 @@
+import { thermalShader } from './thermal-radiance';
 import { eclipseShader } from './eclipse';
 import { ringResolution, stepsPerOctave, transmissionLayers } from './ring-profile';
 import { terrainRelief } from './terrain';
@@ -218,6 +219,7 @@ const optics = /* glsl */ `
   }
   // Longitude drift in turns and the gas deck's weather phase in radians.
   uniform vec2 atmosphereMotion;
+  uniform float jetWaveNumber;
 
   #if ATMOSPHERE_LAYERS > 0
     uniform sampler2D weatherMap;
@@ -253,9 +255,9 @@ const optics = /* glsl */ `
 
   vec2 cloudUv(vec3 direction, float drift, float phase) {
     vec2 uv = terrainUv(direction);
-    float latitudeWarp = sin(direction.y * 12.0 + phase);
+    float latitudeWarp = sin(asin(clamp(-direction.y,-1.0,1.0)) * jetWaveNumber + phase);
     float poleFade = 1.0 - direction.y * direction.y;
-    uv.x += drift + 0.034 * latitudeWarp;
+    uv.x += drift + poleFade * 0.22 * latitudeWarp / max(1.0, jetWaveNumber);
     uv.y += 0.012 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
     return uv;
   }
@@ -689,6 +691,7 @@ export const surfaceShader = /* glsl */ `
   ${optics}
   ${atmosphereAtlasSampling}
   varying vec3 localPoint;
+  ${thermalShader}
   uniform samplerCube surfaceTerrain;
   uniform samplerCube liquidMask;
   uniform bool hasLiquid;
@@ -856,7 +859,7 @@ export const surfaceShader = /* glsl */ `
       }
       illumination += direct * incident;
     }
-    vec3 surface = albedo * illumination + reflected;
+    vec3 surface = albedo * illumination + reflected + thermalRadiance(textureDirection);
     if (atmosphereRadius > 1.0) {
       AtmosphereSample atmosphere = sampleAtmosphere(ray, sqrt(max(0.0, 1.0 - ray.radialSquared)));
       surface = surface * atmosphere.transmission + atmosphere.light;

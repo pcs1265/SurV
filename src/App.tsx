@@ -87,7 +87,8 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
         <Metrics entries={[
           ['액체 표면', `${number.format(100 * planet.surfaceSurvey.liquidFraction)}%`],
           ['얼음 및 서리', `${number.format(100 * planet.surfaceSurvey.frostFraction)}%`],
-          ['노출된 고체 지표', `${number.format(100 * planet.surfaceSurvey.bareFraction)}%`],
+          ['노출된 고체 지표', `${number.format(100 * (planet.surfaceSurvey.bareFraction - planet.surfaceSurvey.meltFraction))}%`],
+          ['용융 암석', `${number.format(100 * planet.surfaceSurvey.meltFraction)}%`],
         ]} />
         <p className="cloud-layer-reference">등면적 표본 {planet.surfaceSurvey.samples}개에서 추정한 면적입니다.</p>
       </section>}

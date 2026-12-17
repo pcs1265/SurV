@@ -1,7 +1,8 @@
+import { zonalFlow } from './zonal-flow';
 import { cloudShear } from './cloud-shear';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceIceCoverage } from './physical-terrain';
-import { localTemperature, substances } from './planet-formation';
+import { irradiatedTemperature, localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
 import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
@@ -50,6 +51,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const cellWidth=Math.atan(Math.sqrt(5*rossby/3));
   const strength=Math.tanh(equatorToPole/Math.max(1,contrast));
   const overturning=new Float64Array(count),stormTrack=new Float64Array(count);
+  const jets=physical && zonalFlow(physical);
   const s0=seed+519;
   for(let i=0;i<count;i++){
     const [x,y,z]=mesh.points[i];
@@ -65,7 +67,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     const synoptic=noise(sx*eddyScale*.68+.45*warp,y*eddyScale*.92,sz*eddyScale*.68-.4*warp,s0+421)-.5;
     const mesoscale=noise(sx*eddyScale*1.55,y*eddyScale*1.8,sz*eddyScale*1.55,s0+591)-.5;
     ascentPotential[i]=.78*synoptic+.22*mesoscale;
-    const annual=physical?localTemperature(physical,y,0)-physical.meanTemperatureK:(1/3-y*y)*contrast;
+    const annual=physical?irradiatedTemperature(physical,x,y,z)-physical.meanTemperatureK:(1/3-y*y)*contrast;
     // Strong, broad warm/cold anomalies and weak mesoscale perturbations.
     forcing[i]=clamp(annual*.15+contrast*(1.05*planetary+.68*synoptic+.16*eddy),-meanT*.30,meanT*.30);
     // Rising moist air feeds a narrow, meandering convergence zone.
@@ -76,7 +78,9 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     const distance=displaced/Math.max(.035,cellWidth);
     const rise=Math.exp(-((distance/.124)**2));
     const sink=Math.exp(-(((Math.abs(distance)-.86)/.45)**2));
-    overturning[i]=strength*(rise*(.68+1.05*mesoscale+.56*humidityWave)-.12*sink);
+    overturning[i]=physical?.climate.substellar
+      ? Math.tanh(annual/contrast)*(.55+.32*humidityWave)
+      : strength*(rise*(.68+1.05*mesoscale+.56*humidityWave)-.12*sink);
     const coriolis=2*omega*y;
     const rotation=coriolis/Math.hypot(coriolis,drag+speed*eddyScale/radius);
     const storm=smooth(.62,1.55,Math.abs(distance))*Math.abs(rotation);
@@ -155,7 +159,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       // approximates unresolved pressure eddies. Continuous in latitude;
       // its scale follows Rhines length, not a preselected storm mask.
       const curl=speed*1.0/Math.max(1,eddyScale*.5);
-      east[i]=clamp(u+curl*sy,-sound*.20,sound*.20);
+      const jet=jets ? (1-coupling)*jets.coherence*Math.cos(Math.asin(y))*Math.sin(Math.asin(y)*jets.waveNumber) : 0;
+      east[i]=clamp(u+curl*sy+speed*jet,-sound*.20,sound*.20);
       south[i]=clamp(-v-curl*sx,-sound*.20,sound*.20);
       const [tx,ty]=sphereGradient(mesh,forcing,i);
       // Warm-air advection across a thermal gradient is a proxy for

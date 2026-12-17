@@ -1,5 +1,5 @@
 import { crustAt } from './crust';
-import { condensedSupply, localTemperature, liquidMaximumTemperature, substances, volatileSpecies, type PhysicalSurface, type Volatile, type Volatiles } from './planet-formation';
+import { irradiatedTemperature, condensedSupply, localTemperature, liquidMaximumTemperature, substances, volatileSpecies, type PhysicalSurface, type Volatile, type Volatiles } from './planet-formation';
 import { fractalNoise, mix, noise } from './spherical-noise';
 import { liquidF0 } from './liquid-reflection';
 
@@ -9,8 +9,8 @@ const smooth = (a: number, b: number, value: number) => {
 };
 type LiquidLimit = { species: Volatile; maximum: number; level: number };
 export function surfaceLiquidLimits(model: PhysicalSurface): LiquidLimit[] {
-  return model.liquids.map(species => ({ species,
-    maximum: liquidMaximumTemperature(species, model.pressureBar),
+  return volatileSpecies.filter(species=>condensedSupply(model,species)>.002).map(species => ({ species,
+    maximum: model.liquids.includes(species) ? liquidMaximumTemperature(species, model.pressureBar) : 0,
     level: .30 + .40 * Math.sqrt(condensedSupply(model, species)) - model.seaLevel,
   }));
 }
@@ -20,7 +20,7 @@ function elevationOf(model: PhysicalSurface, crust: ReturnType<typeof crustAt>) 
 }
 
 export function physicalElevation(model: PhysicalSurface, seed: number, x: number, y: number, z: number) {
-  return elevationOf(model, crustAt(seed, x, y, z));
+  return elevationOf(model, crustAt(seed, x, y, z, model.body.plateCount));
 }
 
 // Regional annual climate. The zonal radiative solution is a background,
@@ -32,8 +32,8 @@ export function regionalSurfaceClimate(model: PhysicalSurface, seed: number, x: 
   if (!model.latitudeInsolation) return { temperature: localTemperature(model,y,elevation), seasonalAmplitude:0, moisture:.5, heightM:13000*Math.max(0,elevation)*model.reliefScale };
   const basinLevel=limits.length ? Math.max(...limits.map(l=>l.level)) : -Infinity;
   const maritime=limits.length ? 1-smooth(-.065,.11,elevation-basinLevel) : 0;
-  const atmosphere=model.pressureBar/(model.pressureBar+.18);
-  const zonal=localTemperature(model,y,0)-model.meanTemperatureK;
+  const atmosphere=model.climate.mixing;
+  const zonal=irradiatedTemperature(model,x,y,z)-model.meanTemperatureK;
   const warp=noise(x*2.1,y*2.1,z*2.1,seed+1523)-.5;
   const broad=noise(x*3.2+.9*warp,y*3.2-.65*warp,z*3.2+.4*warp,seed+1571)-.5;
   const regional=noise(x*8.2+.7*warp,y*8.2-.5*warp,z*8.2+.6*warp,seed+1601)-.5;
@@ -44,12 +44,16 @@ export function regionalSurfaceClimate(model: PhysicalSurface, seed: number, x: 
   const altitude=Math.max(0,elevation-(Number.isFinite(basinLevel)?basinLevel:0));
   // Convert normalized relief to metres once for both lapse and uplift.
   const heightM=13000*altitude*model.reliefScale;
-  const lapse=.0065*heightM;
+  const lapse=model.climate.lapse*heightM;
   const temperature=Math.max(1,model.meanTemperatureK+zonal*(1-.30*maritime*atmosphere)+transport-lapse);
   const tilt=Math.abs(Math.sin((model.obliquityDegrees??23.4)*Math.PI/180));
   const seasonalAmplitude=Math.min(model.meanTemperatureK*.33, model.meanTemperatureK*tilt*(.045+.26*Math.abs(y))
     *(1-.68*maritime)*(.8+.2/(1+model.pressureBar)));
-  const moisture=clamp(.42+.45*maritime+.62*broad+.25*regional);
+  // The surface reservoir feeds evaporation. Cooling to the dew point
+  // increases precipitation efficiency and potential for erosion.
+  const reservoir = Math.sqrt(Math.max(0,...limits.map(l=>condensedSupply(model,l.species))));
+  const moisture=clamp((.42+.45*maritime+.62*broad+.25*regional)
+    * Math.min(1,2*reservoir)*atmosphere + model.iceFraction*.35);
   return {temperature,seasonalAmplitude,moisture,heightM};
 }
 
@@ -71,19 +75,23 @@ export function physicalSurfacePoint(model: PhysicalSurface, seed: number, x: nu
   let frozenLiquid=0,frozenSpecies:Volatile|undefined,frozenScore=0;
   for (const limit of limits) {
     const substance=substances[limit.species];
-    const coverage = 1 - smooth(-.008, .008, e - limit.level);
+    const coverage = (1 - smooth(-.008, .008, e - limit.level))
+      * smooth(.002,.04,condensedSupply(model,limit.species));
     if (coverage <= 0) continue;
     const localSupply = .65 + .7 * noise(x * 4, y * 4, z * 4, seed + 401 + volatileSpecies.indexOf(limit.species) * 79);
     const supply=condensedSupply(model,limit.species)*localSupply;
     // Integrated freezing and thawing degree-days of a sinusoidal year.
     // A brief cold spell cannot sustain the same ice area as a cold winter.
     const delta = substance.triple - temperature;
-    const winter = coldSeasonFraction(temperature, seasonalAmplitude, substance.triple);
-    const seasonal = seasonalAmplitude * Math.sin(Math.PI * winter) / Math.PI;
+    // Include unresolved local temperature variance in the annual
+    // distribution even for zero-tilt synchronous rotators.
+    const spread = Math.hypot(seasonalAmplitude,.005*substance.triple);
+    const winter = coldSeasonFraction(temperature, spread, substance.triple);
+    const seasonal = spread * Math.sin(Math.PI * winter) / Math.PI;
     const freeze = Math.max(0, delta * winter + seasonal);
     const thaw = Math.max(0, seasonal - delta * (1 - winter));
     const frozen = freeze + thaw > 0 ? freeze / (freeze + thaw) : winter;
-    const boiling=1-coldSeasonFraction(temperature,seasonalAmplitude,limit.maximum);
+    const boiling=1-coldSeasonFraction(temperature,spread,limit.maximum);
     const liquidCoverage=coverage*Math.max(0,1-frozen-boiling);
     const liquidWeight=liquidCoverage*supply;
     if(liquidWeight>score){liquid=liquidCoverage;species=limit.species;score=liquidWeight;}
@@ -115,7 +123,7 @@ export function surfaceFrostLimits(model: PhysicalSurface): Volatiles {
 type SurfacePoint=ReturnType<typeof physicalSurfacePoint>;
 function frostWeight(model: PhysicalSurface, species: Volatile, point:SurfacePoint, local:number, limits:Volatiles) {
   const limit=limits[species],inventory=condensedSupply(model,species);
-  const cold=coldSeasonFraction(point.temperature,point.seasonalAmplitude,limit);
+  const cold=coldSeasonFraction(point.temperature,Math.hypot(point.seasonalAmplitude,.005*limit),limit);
   if(cold<=0||inventory<=.035)return 0;
   const amount=inventory*(1.45-.55*smooth(-.08,.18,point.elevation)+.3*model.iceFraction);
   // On exposed land, ice/snow accumulation depends on moisture availability
@@ -139,46 +147,57 @@ export function surfaceIceCoverage(model:PhysicalSurface,point:SurfacePoint,loca
     (species===point.frozenSpecies?point.frozenLiquid:0)])) as Volatiles;
 }
 
-export interface SurfaceSurvey { liquids: Volatiles; frost: Volatiles; liquidFraction: number; frostFraction: number; bareFraction: number; samples: number; }
+// A broad solidus-to-liquidus interval represents a rock mixture.
+export function silicateMelt(model: PhysicalSurface, temperature: number) {
+  const solidus = 1450 - 180*model.ironFraction + 3e-3*model.pressureBar;
+  return smooth(solidus, solidus+480, temperature);
+}
+
+export interface SurfaceSurvey { meltFraction: number; liquids: Volatiles; frost: Volatiles; liquidFraction: number; frostFraction: number; bareFraction: number; samples: number; }
 
 // Fibonacci sphere: equal-area deterministic samples, independent of texture LOD.
 // The static geometry is evaluated once and reused by the climate iteration.
-export function prepareSurfaceSurvey(seed: number, samples = 384) {
+export function prepareSurfaceSurvey(seed: number, samples = 384, plateCount = 22) {
   if (!Number.isInteger(samples) || samples < 1) throw new RangeError('Invalid surface sample count');
   return Array.from({ length: samples }, (_, i) => {
     const y = 1 - 2 * (i + .5) / samples, r = Math.sqrt(1 - y * y);
     const longitude = Math.PI * (3 - Math.sqrt(5)) * i;
     const x = r * Math.cos(longitude), z = r * Math.sin(longitude);
-    return { x, y, z, crust: crustAt(seed, x, y, z), local: noise(x * 8, y * 8, z * 8, seed + 279) };
+    return { x, y, z, crust: crustAt(seed, x, y, z, plateCount), local: noise(x * 8, y * 8, z * 8, seed + 279) };
   });
 }
 
 export function surveyPhysicalSurface(model: PhysicalSurface, seed: number, samples = 384,
-  geometry = prepareSurfaceSurvey(seed, samples)): SurfaceSurvey {
+  geometry = prepareSurfaceSurvey(seed, samples, model.body.plateCount)): SurfaceSurvey {
   if (geometry.length !== samples || !Number.isInteger(samples) || samples < 1) throw new RangeError('Invalid surface sample count');
   const empty = (): Volatiles => ({ water: 0, methane: 0, ammonia: 0, carbonDioxide: 0 });
   const liquids = empty(), frost = empty();
   const limits = surfaceLiquidLimits(model), frostLimits = surfaceFrostLimits(model);
-  let liquidFraction = 0, frostFraction = 0;
+  let liquidFraction = 0, frostFraction = 0, meltFraction = 0;
   for (const { x, y, z, crust, local } of geometry) {
     const point = physicalSurfacePoint(model, seed, x, y, z, elevationOf(model, crust), limits);
     if (point.species) liquids[point.species] += point.liquid / samples;
     liquidFraction += point.liquid / samples;
     const weights=surfaceIceCoverage(model,point,local,frostLimits);
+    const exposed = Math.max(0,1-point.liquid-weights.water-weights.ammonia-weights.methane-weights.carbonDioxide);
+    meltFraction += exposed*silicateMelt(model,point.temperature)/samples;
     for(const species of volatileSpecies){const fraction=weights[species]/samples;frost[species]+=fraction;frostFraction+=fraction;}
   }
-  return { liquids, frost, liquidFraction, frostFraction, bareFraction: Math.max(0, 1 - liquidFraction - frostFraction), samples };
+  const bareFraction = Math.max(0, 1-liquidFraction-frostFraction);
+  return { liquids, frost, meltFraction: Math.min(meltFraction,bareFraction), liquidFraction, frostFraction, bareFraction, samples };
 }
 
 export function physicalMaterial(model: PhysicalSurface, seed: number, x: number, y: number, z: number,
   grain: number, impact: number, limits: LiquidLimit[], frostLimits = surfaceFrostLimits(model)) {
-  const crust = crustAt(seed, x, y, z);
+  const crust = crustAt(seed, x, y, z, model.body.plateCount);
   const elevation = elevationOf(model, crust);
   const mountain = crust.ridge * model.activity;
   const point = physicalSurfacePoint(model, seed, x, y, z, elevation, limits);
   const local = noise(x * 8, y * 8, z * 8, seed + 279);
   const oxidation = clamp(model.oxidation + .55 * (local - .5));
-  const dust = clamp((1 - model.activity) * (.55 + .65 * local));
+  const dust = clamp((1 - model.activity) * (.55 + .65 * local)*(1-point.moisture));
+  const weathering = point.moisture * model.climate.mixing;
+  const melt = silicateMelt(model,point.temperature);
   const mineralDetail=fractalNoise(x,y,z,seed+577,24);
   const sediment=fractalNoise(x,y,z,seed+1249,6.4);
   const strata=fractalNoise(x,y,z,seed+1277,53);
@@ -218,12 +237,12 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
     // approaches its material color; shallow shelves retain substrate signal.
     const liquidColor = point.species ? substances[point.species].liquid[i] * (.54+.53*Math.exp(-depth*16))
       + channel*.28*Math.exp(-depth*65) : 0;
-    const soil = mix(channel, sand[i], alluvium);
+    const soil = mix(mix(channel, sand[i], alluvium), 40, melt);
     const ground = mix(soil * shade * sedimentBrightness, plantColor[i] * (.72 + .42 * mineralDetail), vegetation);
     return Math.round(255 * clamp(mix(mix(ground, frost, ice), liquidColor, liquid) / 255));
   });
   const height = clamp((.075 + .78 * Math.max(0, elevation)
-    + .035 * (local - .5) + impact * (1 - model.activity)) * model.reliefScale);
-  return { color, height: mix(height, .075 * model.reliefScale, clamp(liquid+point.frozenLiquid)), liquid,
+    + .035 * (local - .5) + impact * (1 - model.activity) * (1-weathering) * Math.exp(-model.pressureBar)) * model.reliefScale);
+  return { color, height: mix(height, .075 * model.reliefScale, clamp(liquid+point.frozenLiquid+melt)), liquid,
     roughness: .72 + .64 * local, f0: point.species ? liquidF0(substances[point.species].index) : undefined };
 }

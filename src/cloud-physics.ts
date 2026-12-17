@@ -1,10 +1,8 @@
 import { saturationBar, substances, type Volatile } from './planet-formation';
-import { gases, type PlanetAtmosphere } from './atmosphere';
+import { gases } from './atmosphere';
 
 const R = 8.314462618;
 export const clamp = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
-const heatCapacity = { hydrogen: 28.84, helium: 20.79, nitrogen: 29.12, oxygen: 29.38,
-  argon: 20.79, water: 33.58, methane: 35.69, ammonia: 35.06, carbonDioxide: 37.14, ozone: 39.2 } as const;
 const particleDensity = { water: 940, methane: 510, ammonia: 760, carbonDioxide: 1450 } as const;
 
 export interface CloudPhysics {
@@ -31,16 +29,7 @@ export interface CloudPhysics {
   surfaceCoupling: number;
 }
 
-export function gasThermodynamics(composition: PlanetAtmosphere['composition']) {
-  let molarMass = 0, cpMolar = 0;
-  for (const { gas, percent } of composition) {
-    molarMass += gases[gas].molarMass * percent / 100;
-    cpMolar += heatCapacity[gas] * percent / 100;
-  }
-  const gasConstant = R / Math.max(.001, molarMass / 1000);
-  const cp = cpMolar / Math.max(.001, molarMass / 1000);
-  return { molarMass, gasConstant, cp, kappa: clamp(R / Math.max(R, cpMolar), .10, .40) };
-}
+export { gasThermodynamics } from './atmosphere';
 
 export function latentHeatJkg(species: Volatile, temperatureK: number) {
   const s = substances[species];

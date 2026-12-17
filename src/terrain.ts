@@ -1,3 +1,4 @@
+import { deckPoint, zonalFlow } from './zonal-flow';
 import { clamp } from './planets';
 import { physicalMaterial, surfaceLiquidLimits, surfaceFrostLimits } from './physical-terrain';
 import type { PlanetAppearance, Vec3 } from './space-scene';
@@ -58,16 +59,6 @@ function impactCraters(seed: number) {
     const radius = .035 + hash(index, 2, 0, seed) ** 3 * .23;
     return { x: horizontal * Math.cos(longitude), y, z: horizontal * Math.sin(longitude), radius };
   });
-}
-
-function gasStorms(seed: number) {
-  return Array.from({ length: 6 }, (_, index) => ({
-    longitude: hash(index, 4, 0, seed) * TAU,
-    latitude: (hash(index, 5, 0, seed) - .5) * 2.1,
-    width: .14 + hash(index, 6, 0, seed) * .23,
-    height: .045 + hash(index, 7, 0, seed) * .085,
-    spin: hash(index, 8, 0, seed) < .5 ? -1 : 1,
-  }));
 }
 
 function paintPixel(buffer: Uint8Array, offset: number, low: number[], high: number[], weight: number, overlay = high, opacity = 0) {
@@ -254,10 +245,9 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
   const { seed, surfaceVariant = 0 } = planet;
   const terrainScale = surfaceScales[surfaceVariant];
   const craters = planet.terrain === 'rock' || (planet.physical && planet.terrain !== 'gas') ? impactCraters(seed) : [];
-  const storms = planet.terrain === 'gas' ? gasStorms(seed) : [];
+  const flow = planet.physical ? zonalFlow(planet.physical) : { waveNumber: 10, coherence: .8, drift: 0 };
   const ocean = planet.terrain === 'ocean';
   const ranges = !planet.physical && (ocean || planet.terrain === 'rock') ? mountainRanges(seed, ocean ? surfaceVariant : undefined) : [];
-  const bandScale = planet.physical?.bandScale ?? [1, .54, .77, 1.32][surfaceVariant];
   const liquidLimits = planet.physical ? surfaceLiquidLimits(planet.physical) : [];
   const frostLimits = planet.physical ? surfaceFrostLimits(planet.physical) : undefined;
   const physicalGasPalette = planet.physical && planet.terrain === 'gas' ? {
@@ -278,7 +268,6 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
     const minY = Math.min(centerY, edgeY), maxY = Math.max(centerY, edgeY);
     const rowRanges = ranges.filter(range => minY < range.center[1] + range.reach && maxY > range.center[1] - range.reach);
     const rowCraters = craters.filter(crater => minY < crater.y + crater.radius && maxY > crater.y - crater.radius);
-    const rowStorms = storms.filter(storm => Math.abs(latitude - storm.latitude) < storm.height);
     for (let column = 0; column < width; column++) {
       const longitude = longitudes[column];
       const u = 2 * (column + .5) / width - 1;
@@ -302,6 +291,12 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
         if (liquidMask) encodeLiquidMaterial(liquidMask, offset / 4, material.liquid, material.roughness, material.f0);
         continue;
       }
+      if (planet.terrain === 'gas') {
+        const palette = physicalGasPalette ?? palettes.gas[surfaceVariant];
+        const { shade, cloud } = deckPoint(x,y,z,seed,flow);
+        paintPixel(texture, offset, palette.dark, palette.light, clamp(shade,0,1), palette.cloud, clamp(cloud,0,1));
+        continue;
+      }
       const relief = ocean
         ? oceanElevation(x, y, z, seed, surfaceVariant)
         : fractalNoise(x, y, z, seed, terrainScale);
@@ -319,26 +314,6 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
           const duneField = smoothstep(.32, .65, clouds);
           const height = .26 * relief + (.004 + .011 * duneField) * Math.sin(dunePhase);
           texture[offset + 3] = Math.round(height * 255);
-          break;
-        }
-        case 'gas': {
-          const palette = physicalGasPalette ?? palettes.gas[surfaceVariant];
-          const drift = clouds * (.21 + surfaceVariant * .07) + relief * .11;
-          const bandPhase = (latitude + drift) * bandScale;
-          const band = Math.sin(bandPhase * 22) * .22 + Math.sin(bandPhase * 61) * .105 + Math.sin(bandPhase * 144) * .069;
-          let stormDetail = 0;
-          for (const storm of rowStorms) {
-            const vertical = (latitude - storm.latitude) / storm.height;
-            const delta = longitude.angle - storm.longitude;
-            const horizontal = (delta - TAU * Math.round(delta / TAU)) / storm.width;
-            const distance = Math.hypot(horizontal, vertical);
-            if (distance >= 1) continue;
-            const spiral = Math.sin(Math.atan2(vertical, horizontal) * 2 + storm.spin * distance * 17 + relief * 4);
-            stormDetail += (1 - distance) ** 1.5 * (.17 + .29 * spiral);
-          }
-          const filaments = Math.sin(bandPhase * 285 + clouds * 9) * .028 * detailWeight;
-          const shade = clamp(.53 + band + filaments + grain * .08 + (relief - .5) * .75 + stormDetail, 0, 1);
-          paintPixel(texture, offset, palette.dark, palette.light, shade, palette.cloud, clamp((clouds - .47) * 1.1, 0, .55));
           break;
         }
         case 'rock': {

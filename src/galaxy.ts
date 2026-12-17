@@ -1,3 +1,4 @@
+import { evolvedSpin } from './planet-dynamics';
 import { planets, type Planet } from './planets';
 import { samplePlanetBulk, derivePlanetEnvironment } from './planet-formation';
 import { createSystemSimulation } from './system-simulation';
@@ -95,24 +96,31 @@ function generatePlanets(count: number, code: string, name: string, luminosity: 
       const minimumAxis = (outerEdge + hill * distance) / Math.max(.12, 1 - eccentricity - hill);
       axis = Math.max(axis, Math.ceil(minimumAxis * 10000) / 10000);
     }
-    const periodHours = round(5 * 18 ** materialRandom(), 1);
+    const initialHours = round(5 * 18 ** materialRandom(), 1);
     const surfaceSeed = Math.floor(materialRandom() * 2147483647);
-    const tiltDegrees = round(Math.acos(1 - 2 * materialRandom()) * 180 / Math.PI, 1);
-    const environment = derivePlanetEnvironment(bulk, luminosity, axis, surfaceSeed, periodHours, { eccentricity, tiltDegrees });
+    const initialTilt = round(Math.acos(1 - 2 * materialRandom()) * 180 / Math.PI, 1);
+    const orbit = {
+      semiMajorAxisAu: axis, eccentricity,
+      inclinationDegrees: binaryLayout?.plane.inclinationDegrees ?? round(random() * profile.tilt, 1),
+      ascendingNodeDegrees: binaryLayout?.plane.ascendingNodeDegrees ?? Math.round(plane + random() * (profileIndex === 2 ? 180 : 34)) % 360,
+      periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
+    };
+    const { periodHours, tiltDegrees, synchronous } = evolvedSpin(bulk, axis,
+      binaryLayout?.hostMassSolar ?? hostMassSolar, initialHours, initialTilt);
+    const azimuthDegrees = Math.round(materialRandom() * 360);
+    const primeMeridianDegrees = Math.round(materialRandom() * 360);
+    // In the orbit plane, body +Z maps to texture +X. Use the mean
+    // substellar longitude, allowing orbital libration for eccentric paths.
+    const phase = (orbit.periapsisDegrees + orbit.epochMeanAnomalyDegrees
+      - azimuthDegrees - primeMeridianDegrees) * Math.PI / 180;
+    const environment = derivePlanetEnvironment(bulk, luminosity, axis, surfaceSeed, periodHours, {
+      eccentricity, tiltDegrees, substellar: synchronous ? [Math.sin(phase), 0, -Math.cos(phase)] : undefined,
+    });
     const planet: Planet = {
       ...environment, bulk, id: 'p-' + number, name: name + ' ' + String.fromCharCode(97 + number),
       code: code + '-' + String(number).padStart(2, '0'),
       massEarth: bulk.massEarth, radiusKm: bulk.radiusKm,
-      orbit: {
-        semiMajorAxisAu: axis, eccentricity,
-        inclinationDegrees: binaryLayout?.plane.inclinationDegrees ?? round(random() * profile.tilt, 1),
-        ascendingNodeDegrees: binaryLayout?.plane.ascendingNodeDegrees ?? Math.round(plane + random() * (profileIndex === 2 ? 180 : 34)) % 360,
-        periapsisDegrees: Math.round(random() * 360), epochMeanAnomalyDegrees: Math.round(random() * 360),
-      },
-      spin: {
-        tiltDegrees,
-        azimuthDegrees: Math.round(materialRandom() * 360), primeMeridianDegrees: Math.round(materialRandom() * 360), periodHours,
-      },
+      orbit, spin: { tiltDegrees, azimuthDegrees, primeMeridianDegrees, periodHours },
     };
     distance = axis;
     outerEdge = distance * (1 + eccentricity);

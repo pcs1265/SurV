@@ -1,3 +1,4 @@
+import { thermalField, thermalRadiance } from './thermal-radiance';
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
 import { createTexture, terrainRelief } from './terrain';
@@ -73,6 +74,8 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const texture = createTexture(appearance, textureWidth, textureHeight, liquidMask);
   const liquidOptics = appearance.liquidOptics ?? defaultLiquidOptics;
   const f0 = liquidF0(Math.max(1, liquidOptics.refractiveIndex));
+  const field = thermalField(appearance.physical);
+  const thermalVisible = field[3]+Math.hypot(field[0],field[1],field[2]) > 350**4;
   const gasGiant = appearance.terrain === 'gas';
   const deckHeight = Math.max(1e-6, appearance.atmosphere?.molecules.scaleHeight ?? .0004);
   const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
@@ -146,6 +149,11 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         }
         const shade = diffuse * .9 * (.20+.80*cloudTransmission);
         for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular*cloudTransmission) * alpha;
+        if (thermalVisible) {
+          const a = .23*TAU;
+          const thermal = thermalRadiance(field,[z*Math.cos(a)-normalX*Math.sin(a),-normalY,z*Math.sin(a)+normalX*Math.cos(a)]);
+          for (let c=0;c<3;c++) color[c]+=thermal[c]*alpha;
+        }
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
       for (const { layer, radius, halfSlice, mask, bands } of shells) {

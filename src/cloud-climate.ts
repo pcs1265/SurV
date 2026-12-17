@@ -22,9 +22,7 @@ export interface CloudEnvironment { radiusKm: number; gravity: number; rotationH
 export function condensateClouds(atmosphere: PlanetAtmosphere, temperatureC: number, optics: AtmosphereOptics, environment: CloudEnvironment): CloudLayer[] {
   const { pressureBar, composition } = atmosphere;
   const { gravity, radiusKm, rotationHours, physical } = environment;
-  // The physical solid/photosphere transition is already specified by the
-  // formation model. Smoothly attenuate access through a retained envelope.
-  const surfaceCoupling = physical ? (1 - clamp((environment.envelopeFraction ?? 0) / .12)) ** 2 : 0;
+  const surfaceCoupling = physical && !physical.body.buried ? physical.body.transmission : 0;
   const scaleHeight = optics.molecules.scaleHeight;
   if (!(pressureBar > 0 && scaleHeight > 0 && gravity > 0 && radiusKm > 0 && rotationHours > 0) || !Number.isFinite(temperatureC)) return [];
   const referenceTemperature = Math.max(1, temperatureC + 273.15);

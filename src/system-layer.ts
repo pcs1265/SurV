@@ -1,3 +1,5 @@
+import { thermalField } from './thermal-radiance';
+import { zonalFlow } from './zonal-flow';
 import { FrameProjection, canUsePlanetProxy } from './render-frame';
 import { atmosphereGrid } from './atmosphere-grid';
 import { createEclipseFrame } from './eclipse';
@@ -134,6 +136,8 @@ function opticalUniforms() {
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
     atmosphereMotion: { value: new Vector2() },
+    jetWaveNumber: { value: 0 },
+    thermalPower: { value: new Vector4(0,0,0,0) },
     cloudRotation: { value: new Vector2(1, 0) },
     sampleQuality: { value: 1 },
     solarTransmissionTable: { value: null as Texture | null },
@@ -398,7 +402,10 @@ function createPlanetMesh(
       optics.liquidOptics.value.set(liquidF0(Math.max(1, liquid.refractiveIndex)), Math.max(.02, liquid.roughness));
       const gasGiant = planet.appearance.terrain === 'gas';
       const seed = planet.appearance.seed;
-      wind = (.012 + .012 * hash(0, 0, 0, seed)) * (hash(1, 0, 0, seed) < .5 ? -1 : 1);
+      optics.thermalPower.value.set(...thermalField(planet.appearance.physical));
+      const flow = planet.appearance.physical && zonalFlow(planet.appearance.physical);
+      wind = flow?.drift ?? .012;
+      optics.jetWaveNumber.value = flow?.waveNumber ?? 10;
       weatherOffset = hash(2, 0, 0, seed) * TAU;
       optics.weatherMap.value?.dispose();
       weather?.dispose();
@@ -560,7 +567,7 @@ function createPlanetMesh(
       if (auroraActive && optics.weatherReady.value) auroraIntegral.prepare();
       optics.atmosphereMotion.value.set(
         (elapsedHours * wind) % 1,
-        weatherOffset + (elapsedHours % 10) * TAU / 10,
+        weatherOffset + ((elapsedHours * wind) % 1) * TAU,
       );
       const cloudAngle = optics.atmosphereMotion.value.x * TAU;
       optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));

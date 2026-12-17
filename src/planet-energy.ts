@@ -40,6 +40,7 @@ export function solveClimate<T extends State>(relativeFlux: number, initialTempe
   evaluate: (temperatureK: number, pressureHintBar: number) => T) {
   let temperature = Math.max(1, initialTemperatureK), pressureHint = Math.max(1e-14, initialPressureBar);
   let best: { state: T; temperatureK: number; pressureHintBar: number; energy: ClimateEnergy; error: number } | undefined;
+  let previous: { temperature: number; pressure: number; residual: number } | undefined;
   let damping = .5, previousSign = 0, iterations = 0;
   for (let i = 0; i < 80; i++) {
     iterations = i + 1;
@@ -55,8 +56,24 @@ export function solveClimate<T extends State>(relativeFlux: number, initialTempe
     if (sign * previousSign < 0) damping = Math.max(.12, damping * .75);
     else damping = Math.min(.55, damping + .015);
     previousSign = sign;
-    temperature += damping * (targetTemperatureK - temperature);
-    pressureHint = Math.max(1e-14, pressureHint + .65 * (state.pressureBar - pressureHint));
+    // Accelerate slowly contracting coupled temperature/pressure modes
+    // with a bounded secant step. Re-evaluate both residuals at the trial
+    // point, and retain the best state even if the extrapolation overshoots.
+    const residual = targetTemperatureK - temperature;
+    const ratio = previous && previous.residual !== 0 ? residual / previous.residual : 0;
+    const current = { temperature, pressure: pressureHint, residual };
+    if (previous && i > 12 && ratio > .75 && ratio < 1 && pressureResidual < .1) {
+      const factor = Math.min(8, ratio / (1-ratio));
+      temperature += factor * (temperature - previous.temperature);
+      pressureHint += factor * (pressureHint - previous.pressure);
+      previous = undefined;
+    } else {
+      temperature += damping * residual;
+      pressureHint += .65 * (state.pressureBar - pressureHint);
+      previous = current;
+    }
+    temperature = Math.max(1,temperature);
+    pressureHint = Math.max(1e-14,pressureHint);
   }
   if (!best) throw new Error('Climate solver produced no state');
   best.energy.iterations = iterations;

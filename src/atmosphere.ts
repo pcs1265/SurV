@@ -76,3 +76,18 @@ export function atmosphereOptics(atmosphere: PlanetAtmosphere, gravity: number, 
     layers: emissionLayers,
   };
 }
+
+const heatCapacity = { hydrogen: 28.84, helium: 20.79, nitrogen: 29.12, oxygen: 29.38,
+  argon: 20.79, water: 33.58, methane: 35.69, ammonia: 35.06, carbonDioxide: 37.14, ozone: 39.2 } as const;
+
+export function gasThermodynamics(composition: PlanetAtmosphere['composition']) {
+  const R = 8.314462618;
+  let molarMass = 0, cpMolar = 0;
+  for (const { gas, percent } of composition) {
+    molarMass += gases[gas].molarMass * percent / 100;
+    cpMolar += heatCapacity[gas] * percent / 100;
+  }
+  const gasConstant = R / Math.max(.001, molarMass / 1000);
+  const cp = cpMolar / Math.max(.001, molarMass / 1000);
+  return { molarMass, gasConstant, cp, kappa: Math.min(.40, Math.max(.10, R / Math.max(R, cpMolar))) };
+}

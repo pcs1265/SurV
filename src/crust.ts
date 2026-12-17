@@ -3,8 +3,7 @@ import { fractalNoise, hash, noise, TAU } from './spherical-noise';
 // A kinematic snapshot. Each plate rotates about its own Euler pole.
 // Blend nearby plates by angular proximity so triple junctions and cube
 // face boundaries are continuous, including where the nearest plate changes.
-function platesFor(seed: number) {
-  const count = 22;
+function platesFor(seed: number, count: number) {
   return Array.from({ length: count }, (_, i) => {
     const random = (k: number) => hash(i, k, 19, seed);
     const y = 1 - 2 * (i + .15 + .7 * random(0)) / count;
@@ -18,8 +17,11 @@ function platesFor(seed: number) {
 
 // The texture loop and survey sample one seed at a time.
 let cached: { seed: number; plates: ReturnType<typeof platesFor> } | undefined;
-export function crustAt(seed: number, x: number, y: number, z: number) {
-  if (cached?.seed !== seed) cached = { seed, plates: platesFor(seed) };
+export function crustAt(seed: number, x: number, y: number, z: number, count = 22) {
+  if (cached?.seed !== seed || cached.plates.length !== count) {
+    if (!Number.isInteger(count) || count < 2) throw new RangeError('Invalid plate count');
+    cached = { seed, plates: platesFor(seed, count) };
+  }
   const { plates } = cached;
   const warp = (s: number) => .31 * (noise(x*2.7,y*2.7,z*2.7,s)-.5)
     + .065 * (noise(x*10,y*10,z*10,s+13)-.5);
@@ -29,7 +31,7 @@ export function crustAt(seed: number, x: number, y: number, z: number) {
   let sum = 0, buoyancy = 0, convergence = 0, projection = 0;
   let cx = 0, cy = 0, cz = 0, ux = 0, uy = 0, uz = 0;
   for (const p of plates) {
-    const t = 1 - (nearest - a*p.x - b*p.y - c*p.z) / .105;
+    const t = 1 - (nearest - a*p.x - b*p.y - c*p.z) * count / 2.31;
     if (t <= 0) continue;
     const w = t*t;
     const vx = p.wy*z - p.wz*y, vy = p.wz*x - p.wx*z, vz = p.wx*y - p.wy*x;
