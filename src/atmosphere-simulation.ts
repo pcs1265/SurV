@@ -4,8 +4,8 @@ import { auroraSimulation, auroraWidth, auroraCurtainCount, auroraHistorySteps }
 export { auroraWidth, auroraCurtainCount, initialAuroraState } from './aurora-field';
 
 const auroraTimeScale = .1;
-const cloudWidth = 384;
-const cloudHeight = 192;
+const cloudWidth = 512;
+const cloudHeight = 256;
 const stepHours = .05;
 const cloudTimeScale = .16;
 const textureFramesPerStep = 64;

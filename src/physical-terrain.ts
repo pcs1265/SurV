@@ -112,9 +112,13 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const oxidation = clamp(model.oxidation + .55 * (local - .5));
   const dust = clamp((1 - model.activity) * (.55 + .65 * local));
   const mineralDetail=fractalNoise(x,y,z,seed+577,24);
+  const sediment=fractalNoise(x,y,z,seed+1249,6.4);
+  const strata=fractalNoise(x,y,z,seed+1277,53);
   const ridge=1-Math.abs(2*noise(x*31,y*31,z*31,seed+629)-1);
   const shade = .63 + .38 * local + .20 * mineralDetail + .11 * grain - .28 * model.ironFraction + .15 * dust - .18 * mountain;
-  const rock = [mix(104, 151, oxidation), mix(104, 82, oxidation), mix(108, 57, oxidation)];
+  const rock = [mix(94, 156, oxidation), mix(95, 90, oxidation), mix(101, 59, oxidation)];
+  // Exposed sedimentary and mineral reflectance varies with deposit scale.
+  const sedimentBrightness=.86+.29*sediment+.12*(strata-.5);
   let totalFrost = 0, red = 0, green = 0, blue = 0;
   for (const species of volatileSpecies) {
     const weight = frostWeight(model, species, point.temperature, elevation, local, y, frostLimits);
@@ -135,9 +139,9 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
     const depth = Math.max(0,(limits.find(l=>l.species===point.species)?.level ?? 0)-elevation);
     // Beer-Lambert-like attenuation of the bottom contribution. Deep liquid
     // approaches its material color; shallow shelves retain substrate signal.
-    const liquidColor = point.species ? substances[point.species].liquid[i] * (.62+.35*Math.exp(-depth*9))
-      + channel*.22*Math.exp(-depth*55) : 0;
-    const ground = mix(channel * shade, plantColor[i] * (.85 + .25 * local), vegetation);
+    const liquidColor = point.species ? substances[point.species].liquid[i] * (.50+.42*Math.exp(-depth*11))
+      + channel*.28*Math.exp(-depth*65) : 0;
+    const ground = mix(channel * shade * sedimentBrightness, plantColor[i] * (.72 + .42 * mineralDetail), vegetation);
     return Math.round(255 * clamp(mix(mix(ground, frost, ice), liquidColor, liquid) / 255));
   });
   const height = clamp((.11 + .32 * Math.max(0, elevation) + .24 * mountain * model.activity

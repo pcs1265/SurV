@@ -279,12 +279,46 @@ jobs:
             test-results/comparison/
           if-no-files-found: ignore
           retention-days: 14
+  visual-review:
+    name: Actual WebGL planet visual review
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Capture production renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/planet-visual
+          npm run dev -- --port 4173 --strictPort > test-results/planet-visual/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:4173/scripts/planet-visual-review.html > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/scripts/planet-visual-review.html > /dev/null
+          export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          node tests/browser/planet-visual-review.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-planet-visual-review
+          path: test-results/planet-visual/
+          if-no-files-found: error
+          retention-days: 14
   # Preserve the old aggregate check name for existing branch protection.
   build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     if: always()
-    needs: [unit, numerical, build, browser, application]
+    needs: [unit, numerical, build, browser, application, visual-review]
     steps:
       - name: Require every test job to succeed
         env:
@@ -293,12 +327,13 @@ jobs:
           BUILD: ${{ needs.build.result }}
           BROWSER: ${{ needs.browser.result }}
           APPLICATION: ${{ needs.application.result }}
+          VISUAL: ${{ needs.visual-review.result }}
           EVENT: ${{ github.event_name }}
         run: |
           echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER; Application: $APPLICATION"
           test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success || exit 1
           if [ "$EVENT" = push ]; then
-            test "$BROWSER" = skipped && test "$APPLICATION" = skipped
+            test "$BROWSER" = skipped && test "$APPLICATION" = skipped && test "$VISUAL" = skipped
           else
-            test "$BROWSER" = success && test "$APPLICATION" = success
+            test "$BROWSER" = success && test "$APPLICATION" = success && test "$VISUAL" = success
           fi

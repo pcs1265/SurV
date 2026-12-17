@@ -133,8 +133,19 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
           diffuse = direct * mix(1, reflection.diffuse, liquid);
           specular = .9 * liquid * reflection.specular * Math.min(1, direct / Math.max(1e-6, solarElevation(normalX, normalY, z)));
         }
-        const shade = diffuse * .9;
-        for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular) * alpha;
+        let cloudTransmission=1;
+        if(direct>0){
+          for(const {layer,radius,mask} of shells){
+            if(layer.kind!=='cloud')continue;
+            const cosine=solarElevation(normalX,normalY,z);
+            const distance=-cosine+Math.sqrt(Math.max(0,cosine*cosine+radius*radius-1));
+            const wx=(normalX+distance*sun[0])/radius,wy=(normalY+distance*sun[1])/radius,wz=(z+distance*sun[2])/radius;
+            const cover=textureSample(mask,layerTextureWidth,layerTextureHeight,layerTextureChannels,wx,wy,wz)(0)*layer.opacity;
+            cloudTransmission*=Math.pow(Math.max(.025,1-cover),1/Math.max(.25,cosine));
+          }
+        }
+        const shade = diffuse * .9 * (.20+.80*cloudTransmission);
+        for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular*cloudTransmission) * alpha;
       }
       // The thumbnail uses the same surface and layer masks with simplified lighting.
       for (const { layer, radius, halfSlice, mask, bands } of shells) {
@@ -148,7 +159,8 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
           const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.45, z / radius));
-          const shade = Math.max(0, sun);
+          const depth=-Math.log(Math.max(.025,1-sample(0)*layer.opacity));
+          const shade = Math.max(0, sun)*(.72+.28*Math.exp(-depth*.45));
           for (let channel = 0; channel < 3; channel++) {
             color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
           }

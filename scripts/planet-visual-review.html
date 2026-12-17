@@ -1,0 +1,80 @@
+<!doctype html><html><head><meta charset="utf-8"><title>SurV planet visual review</title>
+<style>html,body{margin:0;background:#000;color:#aaa}canvas{display:block}pre{position:absolute;left:0;top:0;font:12px monospace}</style></head>
+<body><pre id="result">PENDING</pre>
+<script type="module">
+import { WebGLRenderer } from 'three';
+import { createSystemLayer } from '/src/system-layer.ts';
+import { createHdrPipeline } from '/src/hdr-pipeline.ts';
+import { createRadiancePolicy } from '/src/radiance-policy.ts';
+import { createGlobeTexture } from '/src/terrain.ts';
+import { createAtmosphereColumnData } from '/src/atmosphere-column.ts';
+import { surfaceAssetKey } from '/src/startup-assets.ts';
+import { planetAppearance,planets } from '/src/planets.ts';
+import { createStellarLight,star } from '/src/stellar-system.ts';
+import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
+const result=document.querySelector('#result'),w=384,h=384;
+const status=s=>{result.textContent=s;console.log('VISUAL_STAGE '+s)};
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+let renderer,system,hdr;
+try{
+  status('creating WebGL renderer');
+  renderer=new WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+  renderer.setPixelRatio(1);renderer.setSize(w,h);renderer.autoClear=false;
+  document.body.append(renderer.domElement);
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
+  const gl=renderer.getContext();
+  const p=planets.find(p=>p.id==='selene')??planets[0],appearance=planetAppearance(p),key=surfaceAssetKey(appearance);
+  status('generating real surface');
+  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,256)]]),detailedSurfaces:new Map(),
+    loadColumn:async key=>createAtmosphereColumnData(key)};
+  const policy=createRadiancePolicy();policy.setMode('hdr');
+  hdr=createHdrPipeline(renderer,{depthBuffer:true});
+  hdr.configure({...defaultGraphicsSettings,exposureMode:'hdr'},0);
+  system=createSystemLayer(renderer,hdr.radianceScale,policy,()=>{},()=>{},assets,undefined);
+  system.resize(w,h);
+  // Keep the single physical scene bounded, not the shader itself. Do not
+  // initialize unrelated stars, galaxy volumes, or additional planet scenes.
+  system.reduceResourceUse();
+  const light=createStellarLight(star,[-100,40,100]);
+  const lighting={...light,irradiance:21600,radius:1};
+  const original=renderer.render.bind(renderer);
+  let weatherReady=false;
+  renderer.render=(scene,camera)=>{
+    scene.traverseVisible(object=>{
+      const u=object.material?.uniforms;
+      if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
+    });
+    return original(scene,camera);
+  };
+  const scene={planets:[{id:p.id,position:[0,0,0],radius:1,appearance}],lights:[lighting]};
+  status('preparing optical tables');
+  await system.setScene(scene);
+  const view={projection:'perspective',position:[0,0,3.15],target:[0,0,0],near:.01,far:1000,verticalFov:48,center:[.5,.5]};
+  function draw(camera,detail){
+    weatherReady=false;
+    system.draw(camera,0,[0,0,0],()=>{hdr.begin(w,h,false);renderer.setClearColor(0,1);renderer.clear();},1,detail,true,1);
+    hdr.present(false,0,()=>{},[.5,.5],false);
+    gl.finish();
+    if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL draw error');
+  }
+  status('waiting for actual weather uniform');
+  const deadline=performance.now()+240000;
+  do{draw(view,true);if(!weatherReady)await pause(250);}while(!weatherReady&&performance.now()<deadline);
+  if(!weatherReady)throw Error('Weather atlas not submitted; refusing clear-sky substitute');
+  const captures={};
+  function capture(name,camera,detail){
+    status('capturing '+name);draw(camera,detail);
+    if(!weatherReady)throw Error('Weather disappeared for '+name);
+    captures[name]=renderer.domElement.toDataURL('image/png');
+    // Compact directly viewable copy, full-size PNG retained in artifacts.
+    const copy=document.createElement('canvas');copy.width=320;copy.height=320;
+    const ctx=copy.getContext('2d');ctx.drawImage(renderer.domElement,0,0,320,320);
+    captures[name+'-review']=copy.toDataURL('image/jpeg',.88);
+  }
+  capture('selene-day',view,true);
+  capture('selene-default',view,false);
+  capture('selene-other-hemisphere',{...view,position:[2.35,.45,-2.1]},true);
+  window.planetVisualCaptures=captures;
+  status('PASS: actual production system-layer + HDR weather frames');
+}catch(error){status('FAIL: '+(error.stack??error));console.error(error);}
+</script></body></html>

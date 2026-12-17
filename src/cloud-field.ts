@@ -144,10 +144,28 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const opacity=Math.max(1e-5,layer.opacity),subgridScale=.055+.14*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;
-  const density=new Float32Array(count),top=new Float32Array(count);
+  const amountField=new Float32Array(count),top=new Float32Array(count);
+  // Sub-resolution extinction variation is a rendering closure for turbulent
+  // condensation, not additional simulated mass. Sample on the sphere so
+  // it has no longitude seams or polar stretching. Store it once per window.
+  const textureCount=width*height, fineA=new Float32Array(textureCount), fineB=new Float32Array(textureCount);
+  for(let row=0;row<height;row++){
+    const lat=(row/(height-1)-.5)*Math.PI,y=Math.sin(lat),r=row===0||row===height-1?0:Math.cos(lat);
+    for(let col=0;col<width;col++){
+      const angle=TAU*col/width,x=r*Math.cos(angle),z=r*Math.sin(angle),i=row*width+col;
+      const shear=.8*Math.sin(y*3),cs=Math.cos(shear),sn=Math.sin(shear),u=x*cs-z*sn,v=x*sn+z*cs;
+      const warp=noise(u*14,y*14,v*14,seed+943)-.5;
+      const a=noise(u*29+1.6*warp,y*47-.7*warp,v*29+1.3*warp,seed+967)-.5;
+      const b=noise(u*73+2*a,y*99+a,v*73-2*a,seed+991)-.5;
+      fineA[i]=2.5*a+.85*b;
+      fineB[i]=2.5*(noise(u*29-1.3*warp,y*47+.8*warp,v*29-.8*warp,seed+1013)-.5)+.85*b;
+    }
+  }
+  let lastTick=0;
   return {
     massBudget(){const airborne=vapor.reduce((sum,v,i)=>sum+(v+cloud[i])*mesh.area[i],0);return {initialMass,suppliedMass,precipitatedMass,airborne,residual:initialMass+suppliedMass-precipitatedMass-airborne};},
     step(tick:number){
+      lastTick=tick;
       if(++windAge>=windInterval){evolveWind(false);windAge=0;}
       transportCloudFields(transport,vapor,cloud,heat,nextVapor,nextCloud,nextHeat);
       // Transport the carrier column with exactly the same fluxes. Without
@@ -187,12 +205,18 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     write(data:Uint8Array,offset:number,blend:number){
       for(let i=0;i<count;i++){
         const amount=Math.max(0,mix(nextCloud[i],cloud[i],blend));
-        density[i]=clamp(cloudCellOpacity(amount,opticalScale,subgridScale)/opacity);
+        amountField[i]=amount;
         top[i]=clamp(.12+.48*(1-Math.exp(-amount*2.6))+.28*ascentField[i]+.12*Math.max(0,uplift[i])/Math.max(1,meanT*.025));
       }
-      for(let i=0;i<width*height;i++){
-        let d=0,h=0;for(let k=0;k<4;k++){const j=4*i+k,w=atlas.weights[j],a=atlas.indices[j];d+=w*density[a];h+=w*top[a];}
-        data[offset+4*i]=Math.round(255*clamp(d));data[offset+4*i+1]=Math.round(255*clamp(h));data[offset+4*i+2]=0;data[offset+4*i+3]=0;
+      const texturePhase=.5+.5*Math.sin((lastTick-1+blend)*.018);
+      for(let i=0;i<textureCount;i++){
+        let amount=0,h=0;for(let k=0;k<4;k++){const j=4*i+k,w=atlas.weights[j],a=atlas.indices[j];amount+=w*amountField[a];h+=w*top[a];}
+        // Reconstruct condensate BEFORE evaluating nonlinear extinction.
+        // Unresolved turbulence varies local column thickness; the closure
+        // cannot create clouds where the resolved condensate is zero.
+        const anomaly=mix(fineA[i],fineB[i],texturePhase);
+        const d=cloudCellOpacity(amount*Math.exp(anomaly-.09),opticalScale,subgridScale)/opacity;
+        data[offset+4*i]=Math.round(255*clamp(d));data[offset+4*i+1]=Math.round(255*clamp(h+.12*anomaly*clamp(amount*5)));data[offset+4*i+2]=0;data[offset+4*i+3]=0;
       }
     },
   };
