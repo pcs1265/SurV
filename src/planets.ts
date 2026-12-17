@@ -11,6 +11,7 @@ export interface Planet {
   bulk?: import('./planet-formation').PlanetBulk;
   volatileBudget?: import('./planet-formation').VolatileBudget;
   surfaceSurvey?: import('./physical-terrain').SurfaceSurvey;
+  climateEnergy?: import('./planet-energy').ClimateEnergy;
   id: string;
   name: string;
   code: string;

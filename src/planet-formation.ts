@@ -3,7 +3,8 @@ import type { PlanetAtmosphere } from './atmosphere';
 import type { Vec3 } from './space-scene';
 import { annualMeanInsolation, latitudeInsolation, meanOrbitalFlux } from './planet-insolation';
 import { partitionAtmosphere, type GasColumns } from './volatile-cycle';
-import { surveyPhysicalSurface, type SurfaceSurvey } from './physical-terrain';
+import { prepareSurfaceSurvey, surveyPhysicalSurface, type SurfaceSurvey } from './physical-terrain';
+import { solveClimate, type ClimateEnergy } from './planet-energy';
 
 const clamp = (x: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -140,13 +141,13 @@ export function potentialLiquids(model: PhysicalSurface) {
 }
 
 export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0, tiltDegrees = 23.4,
-  condensedInventory?: Volatiles, vaporPartialBar?: Volatiles): PhysicalSurface {
+  condensedInventory?: Volatiles, vaporPartialBar?: Volatiles, latitudeProfile = annualMeanInsolation(tiltDegrees)): PhysicalSurface {
   const gas = bulk.envelopeFraction >= .12;
   const inventory = bulk.volatileInventory;
   const model: PhysicalSurface = {
     version: 1, meanTemperatureK: temperature, pressureBar,
     temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
-    latitudeInsolation: annualMeanInsolation(tiltDegrees),
+    latitudeInsolation: latitudeProfile,
     ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
     activity: bulk.activity, volatileInventory: inventory, condensedInventory, vaporPartialBar, liquids: [], biosphere,
     seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,
@@ -163,10 +164,10 @@ export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pres
 
 const volatileNames: Record<Volatile, string> = { water: '물', methane: '메탄', ammonia: '암모니아', carbonDioxide: '이산화탄소' };
 
-export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface, seed?: number) {
+export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface, seed?: number, sampled?: SurfaceSurvey) {
   const gas = bulk.envelopeFraction >= .12;
   const { meanTemperatureK: temperature, pressureBar } = model;
-  const survey = !gas && seed !== undefined ? surveyPhysicalSurface(model, seed) : undefined;
+  const survey = !gas ? sampled ?? (seed !== undefined ? surveyPhysicalSurface(model, seed) : undefined) : undefined;
   const liquids = survey ? model.liquids.filter(species => survey.liquids[species] > .001) : model.liquids;
   const frozenSpecies = gas ? [] : volatileSpecies.filter(species => survey ? survey.frost[species] > .001
     : condensedSupply(model, species) > .035 && [0, .25, .5, .75, 1].some(y => surfacePhase(species, localTemperature(model, y, 0), pressureBar) === 'solid'));
@@ -198,6 +199,7 @@ export interface VolatileBudget {
 export type PlanetEnvironment = Pick<Planet, 'type' | 'appearance' | 'description' | 'temperatureC' | 'bondAlbedo' | 'atmosphere' | 'resources'> & {
   volatileBudget?: VolatileBudget;
   surfaceSurvey?: SurfaceSurvey;
+  climateEnergy?: ClimateEnergy;
 };
 
 function volatileMap(value: (species: Volatile) => number): Volatiles {
@@ -244,42 +246,44 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   };
   const surfacePartition = (kelvin: number, pressureHint: number) =>
     partitionAtmosphere(available, volatileMap(species => saturationBar(species, coldTrap(kelvin, pressureHint))), gravity);
-  const partialsAt = (kelvin: number, pressureHint: number) => gas ? gasPhotosphere(kelvin) : surfacePartition(kelvin, pressureHint);
-  let albedo = gas ? .32 : rockAlbedo, temperature = 278.3 * (flux * (1 - albedo)) ** .25;
-  // Damped fixed-point iteration couples condensation, albedo and greenhouse opacity.
-  let pressureHint = gas ? .85 : inertPressure;
-  for (let i = 0; i < 36; i++) {
-    const { pressureBar: pressure, composition } = partialsAt(temperature, pressureHint);
-    pressureHint = lerp(pressureHint, pressure, .5);
+  const geometry = gas ? undefined : prepareSurfaceSurvey(seed);
+  const aerosolDepthAt = (pressure: number) => clamp(Math.log1p(pressure) * (.015 + .16 * bulk.activity) + (gas ? .07 : 0), 0, 1.6);
+  // Bolometric albedos are separate material priors, not a mean of sRGB
+  // texels. The fractional geographic coverage is shared with the renderer.
+  const iceAlbedo: Volatiles = { water: .65, methane: .62, ammonia: .55, carbonDioxide: .68 };
+  const liquidAlbedo: Volatiles = { water: .07, methane: .10, ammonia: .10, carbonDioxide: .12 };
+  const evaluate = (temperature: number, pressureHint: number) => {
+    const partition = gas ? undefined : surfacePartition(temperature, pressureHint);
+    const { pressureBar, composition } = partition ?? gasPhotosphere(temperature);
+    const budget: VolatileBudget | undefined = partition ? {
+      total: volatileMap(species => available[species] ?? 0),
+      vapor: volatileMap(species => partition.vapor[species] ?? 0),
+      condensed: volatileMap(species => partition.condensed[species] ?? 0),
+      coldTrapK: coldTrap(temperature, pressureHint),
+    } : undefined;
+    const condensed = budget ? volatileMap(species => budget.total[species] > 0
+      ? inventory[species] * budget.condensed[species] / budget.total[species] : 0) : undefined;
+    const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours, 0, orbitalClimate.tiltDegrees,
+      condensed, partition ? volatileMap(species => partition.partialBar[species] ?? 0) : undefined, latitudeProfile);
+    const survey = geometry ? surveyPhysicalSurface(model, seed, geometry.length, geometry) : undefined;
+    const aerosolDepth = aerosolDepthAt(pressureBar);
+    const groundAlbedo = survey ? survey.bareFraction * rockAlbedo + volatileSpecies.reduce((sum, species) =>
+      sum + survey.frost[species] * iceAlbedo[species] + survey.liquids[species] * liquidAlbedo[species], 0)
+      : clamp(.23 + .09 * bulk.oxidation + .14 * volatileSpecies.reduce((sum, species) =>
+        sum + inventory[species] * logistic((substances[species].triple - temperature) / 22), 0), .1, .65);
+    const scattered = .30 * (1 - Math.exp(-aerosolDepth));
+    const albedo = clamp(scattered + (1 - scattered) * groundAlbedo, .03, .85);
     const greenhouse = composition.reduce((sum, { gas, percent }) => sum
-      + (gas === 'carbonDioxide' ? 1.4 : gas === 'water' ? .85 : gas === 'methane' ? .65 : gas === 'hydrogen' ? .12 : 0)
-      * percent / 100 * pressure, 0);
-    const frozen = volatileSpecies.reduce((sum, species) =>
-      sum + inventory[species] * logistic((substances[species].triple - temperature) / 22), 0);
-    const nextAlbedo = gas ? clamp(.23 + .14 * frozen + .09 * bulk.oxidation, .1, .65)
-      : clamp(lerp(rockAlbedo, .69, clamp(frozen)), .05, .82);
-    albedo = lerp(albedo, nextAlbedo, .35);
-    const equilibrium = 278.3 * (flux * (1 - albedo)) ** .25;
-    const internal = gas ? 35 + 55 * bulk.activity : 8 + 15 * bulk.activity;
-    const nextTemperature = (equilibrium ** 4 * (1 + .75 * Math.log1p(greenhouse)) + internal ** 4) ** .25;
-    temperature = lerp(temperature, clamp(nextTemperature, 20, 3500), .35);
-  }
-  // Iterate pressure alone to reconcile the mixed column with the cold trap.
-  for (let i = 0; i < 24 && !gas; i++) pressureHint = lerp(pressureHint, surfacePartition(temperature, pressureHint).pressureBar, .5);
-  const partition = gas ? undefined : surfacePartition(temperature, pressureHint);
-  const { pressureBar, composition } = partition ?? gasPhotosphere(temperature);
-  const volatileBudget: VolatileBudget | undefined = partition ? {
-    total: volatileMap(species => available[species] ?? 0),
-    vapor: volatileMap(species => partition.vapor[species] ?? 0),
-    condensed: volatileMap(species => partition.condensed[species] ?? 0),
-    coldTrapK: coldTrap(temperature, pressureHint),
-  } : undefined;
-  const condensedInventory = volatileBudget ? volatileMap(species => volatileBudget.total[species] > 0
-    ? inventory[species] * volatileBudget.condensed[species] / volatileBudget.total[species] : 0) : undefined;
-  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours, 0, orbitalClimate.tiltDegrees,
-    condensedInventory, partition ? volatileMap(species => partition.partialBar[species] ?? 0) : undefined);
-  const { terrain, type, description, resources, survey } = characterizeSurface(bulk, model, seed);
-  const aerosolDepth = clamp(Math.log1p(pressureBar) * (.015 + .16 * bulk.activity) + (gas ? .07 : 0), 0, 1.6);
+      + (gas === 'carbonDioxide' ? 1.4 : gas === 'water' ? .85 : gas === 'methane' ? .65 : gas === 'ammonia' ? .5 : gas === 'hydrogen' ? .12 : 0)
+      * percent / 100 * pressureBar, 0);
+    return { pressureBar, composition, budget, model, survey, albedo, greenhouse, aerosolDepth };
+  };
+  const internal = gas ? 35 + 55 * bulk.activity : 8 + 15 * bulk.activity;
+  const climate = solveClimate(flux, 278.3 * (flux * (1 - (gas ? .32 : rockAlbedo))) ** .25,
+    gas ? .85 : inertPressure, internal, evaluate);
+  const { temperatureK: temperature, energy: climateEnergy } = climate;
+  const { pressureBar, composition, budget: volatileBudget, model, albedo, aerosolDepth } = climate.state;
+  const { terrain, type, description, resources, survey } = characterizeSurface(bulk, model, seed, climate.state.survey);
   const atmosphere: PlanetAtmosphere = { pressureBar, composition, optics: { aerosols: {
     scaleHeightRatio: .2 + .35 * bulk.activity, opticalDepth550: aerosolDepth,
     angstromExponent: lerp(-.2, 1.6, bulk.oxidation),
@@ -289,6 +293,6 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   return {
     type, appearance: { terrain, seed, physical: model,
       ...(model.liquid ? { liquidOptics: { refractiveIndex: substances[model.liquid].index, roughness: .09 } } : {}) }, description,
-    temperatureC: temperature - 273.15, bondAlbedo: albedo, atmosphere, resources, volatileBudget, surfaceSurvey: survey,
+    temperatureC: temperature - 273.15, bondAlbedo: albedo, atmosphere, resources, volatileBudget, surfaceSurvey: survey, climateEnergy,
   };
 }

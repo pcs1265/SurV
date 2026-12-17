@@ -26,8 +26,12 @@ export function partitionAtmosphere(available: GasColumns, saturation: GasColumn
   if (entries.length === 0) return { pressureBar: 0, composition: [], vapor, condensed, partialBar, meanMolarMass: 0 };
   const massAt = (entry: typeof entries[number], mean: number) =>
     Math.min(entry.total, entry.cap * 1e5 / gravity * entry.molarMass / mean);
-  let lower = Math.min(...entries.map(e => e.molarMass));
-  let upper = Math.max(...entries.map(e => e.molarMass));
+  const availableMass = entries.reduce((sum, e) => sum + e.total, 0);
+  const availableMoles = entries.reduce((sum, e) => sum + e.total / e.molarMass, 0);
+  const fullMean = availableMass / availableMoles;
+  const fullyVapor = entries.every(e => massAt(e, fullMean) >= e.total);
+  let lower = fullyVapor ? fullMean : Math.min(...entries.map(e => e.molarMass));
+  let upper = fullyVapor ? fullMean : Math.max(...entries.map(e => e.molarMass));
   const balance = (mean: number) => entries.reduce((sum, entry) =>
     sum + massAt(entry, mean) * (1 - mean / entry.molarMass), 0);
   for (let i = 0; i < 48 && upper - lower > 1e-11; i++) {

@@ -89,6 +89,16 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
         ]} />
         <p className="cloud-layer-reference">등면적 표본 {planet.surfaceSurvey.samples}개에서 추정한 면적입니다.</p>
       </section>}
+      {planet.climateEnergy && <section className="detail-panel">
+        <h2>복사 에너지 수지</h2>
+        <Metrics entries={[
+          ['흡수된 항성 복사', `${number.format(planet.climateEnergy.absorbedStellarWm2)} W/m²`],
+          ['내부 열 플럭스', `${number.format(planet.climateEnergy.internalWm2)} W/m²`],
+          ['우주로 방출되는 복사', `${number.format(planet.climateEnergy.outgoingWm2)} W/m²`],
+          ['에너지 수지 오차', `${(100 * planet.climateEnergy.relativeResidual).toFixed(3)}%`],
+          ['평형 수렴', planet.climateEnergy.converged ? '수렴' : '근사 해'],
+        ]} />
+      </section>}
       {planet.volatileBudget && <section className="detail-panel">
         <h2>휘발성 물질 질량 수지</h2>
         <Metrics entries={([

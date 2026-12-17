@@ -14,10 +14,14 @@ export function surfaceLiquidLimits(model: PhysicalSurface): LiquidLimit[] {
   }));
 }
 
-export function physicalElevation(model: PhysicalSurface, seed: number, x: number, y: number, z: number) {
+function rawElevation(seed: number, x: number, y: number, z: number) {
   const warp = noise(x * 3, y * 3, z * 3, seed + 71) - .5;
   return fractalNoise(x + .31 * warp, y - .22 * warp, z + .17 * warp, seed, 3.7)
-    + .055 * (noise(x * 25, y * 25, z * 25, seed + 193) - .5) - model.seaLevel;
+    + .055 * (noise(x * 25, y * 25, z * 25, seed + 193) - .5);
+}
+
+export function physicalElevation(model: PhysicalSurface, seed: number, x: number, y: number, z: number) {
+  return rawElevation(seed, x, y, z) - model.seaLevel;
 }
 
 export function physicalSurfacePoint(model: PhysicalSurface, seed: number, x: number, y: number, z: number,
@@ -64,21 +68,28 @@ function frostWeight(model: PhysicalSurface, species: Volatile, temperature: num
 export interface SurfaceSurvey { liquids: Volatiles; frost: Volatiles; liquidFraction: number; frostFraction: number; bareFraction: number; samples: number; }
 
 // Fibonacci sphere: equal-area deterministic samples, independent of texture LOD.
-// The survey uses exactly the same geographic fields as the rendered textures.
-export function surveyPhysicalSurface(model: PhysicalSurface, seed: number, samples = 384): SurfaceSurvey {
+// The static geometry is evaluated once and reused by the climate iteration.
+export function prepareSurfaceSurvey(seed: number, samples = 384) {
   if (!Number.isInteger(samples) || samples < 1) throw new RangeError('Invalid surface sample count');
+  return Array.from({ length: samples }, (_, i) => {
+    const y = 1 - 2 * (i + .5) / samples, r = Math.sqrt(1 - y * y);
+    const longitude = Math.PI * (3 - Math.sqrt(5)) * i;
+    const x = r * Math.cos(longitude), z = r * Math.sin(longitude);
+    return { x, y, z, raw: rawElevation(seed, x, y, z), local: noise(x * 8, y * 8, z * 8, seed + 279) };
+  });
+}
+
+export function surveyPhysicalSurface(model: PhysicalSurface, seed: number, samples = 384,
+  geometry = prepareSurfaceSurvey(seed, samples)): SurfaceSurvey {
+  if (geometry.length !== samples || !Number.isInteger(samples) || samples < 1) throw new RangeError('Invalid surface sample count');
   const empty = (): Volatiles => ({ water: 0, methane: 0, ammonia: 0, carbonDioxide: 0 });
   const liquids = empty(), frost = empty();
   const limits = surfaceLiquidLimits(model), frostLimits = surfaceFrostLimits(model);
   let liquidFraction = 0, frostFraction = 0;
-  for (let i = 0; i < samples; i++) {
-    const y = 1 - 2 * (i + .5) / samples, r = Math.sqrt(1 - y * y);
-    const longitude = Math.PI * (3 - Math.sqrt(5)) * i;
-    const x = r * Math.cos(longitude), z = r * Math.sin(longitude);
-    const point = physicalSurfacePoint(model, seed, x, y, z, undefined, limits);
+  for (const { x, y, z, raw, local } of geometry) {
+    const point = physicalSurfacePoint(model, seed, x, y, z, raw - model.seaLevel, limits);
     if (point.species) liquids[point.species] += point.liquid / samples;
     liquidFraction += point.liquid / samples;
-    const local = noise(x * 8, y * 8, z * 8, seed + 279);
     const weights = volatileSpecies.map(species => frostWeight(model, species, point.temperature, point.elevation, local, y, frostLimits));
     const sum = weights.reduce((a, b) => a + b, 0);
     const scale = (1 - point.liquid) / Math.max(1, sum) / samples;
