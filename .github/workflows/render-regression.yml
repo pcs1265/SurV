@@ -280,10 +280,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
   visual-review:
-    name: Actual WebGL planet visual review
+    name: Actual WebGL planet visual review / ${{ matrix.optics }}
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        optics: [review, full]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -293,6 +297,8 @@ jobs:
       - run: npm ci
       - name: Capture production renderer
         shell: bash
+        env:
+          OPTICS: ${{ matrix.optics }}
         run: |
           set -euo pipefail
           mkdir -p test-results/planet-visual
@@ -305,11 +311,11 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4173/scripts/planet-visual-review.html > /dev/null
           export CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
-          node tests/browser/planet-visual-review.mjs
+          SURV_TEST_URL="http://127.0.0.1:4173/scripts/planet-visual-review.html?optics=$OPTICS" node tests/browser/planet-visual-review.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: actual-planet-visual-review
+          name: actual-planet-visual-${{ matrix.optics }}
           path: test-results/planet-visual/
           if-no-files-found: error
           retention-days: 14

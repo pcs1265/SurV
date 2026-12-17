@@ -30,7 +30,7 @@ import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
 import type { createLensedStarCatalog } from './lensed-star-catalog';
 import { createSolarTransmissionBaker } from './solar-transmission';
-import { createBrunetonBaker, maxScatteringShells, scatteringShellRadii } from './bruneton-atmosphere';
+import { createBrunetonBaker, maxScatteringShells, scatteringShellRadii, type OpticalTableResolution } from './bruneton-atmosphere';
 import type { PlanetTextureRequest, PlanetTextureResult } from './planet-texture-worker';
 import { createMinorLayer, minorSurfaceShaders } from './minor-layer';
 import { shadowProjection } from './minor-shadow';
@@ -609,6 +609,7 @@ function createPlanetMesh(
 export function createSystemLayer(
   renderer: WebGLRenderer, radianceScale: { value: number }, policy: RadiancePolicy, drawPanorama: (position: Vec3) => void,
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
+  opticalTableResolution: OpticalTableResolution = 'full',
 ) {
   const scene = new Scene();
   const atlasGeometry = new BufferGeometry();
@@ -643,7 +644,7 @@ export function createSystemLayer(
   const stellarSurfaceMap = createStellarSurfaceMap(renderer);
   const stars = Array.from({ length: 2 }, () => createEmissiveStar(scene, skyScene, radianceScale, stellarSurfaceMap, policy.stellarGain));
   const solarBaker = createSolarTransmissionBaker(renderer);
-  const scatteringBaker = createBrunetonBaker(renderer);
+  const scatteringBaker = createBrunetonBaker(renderer, opticalTableResolution);
   const cloudNoise = createCloudNoiseTable(renderer);
   const auroraIntegral = createAuroraIntegralTable();
   const horizonBaker = createTerrainHorizonBaker(renderer);

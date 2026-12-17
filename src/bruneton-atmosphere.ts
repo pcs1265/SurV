@@ -167,10 +167,13 @@ type OpticalProfile = {
 };
 type Entry={single:WebGLRenderTarget;multiple:WebGLRenderTarget;irradiance:WebGLRenderTarget;
   grid:Vector4;multiGrid:Vector4;encoded:boolean;users:number};
-const irradianceSize=32;
 const multiOrder=4;
 
-export function createBrunetonBaker(renderer:WebGLRenderer){
+// Full resolution is the production default. The isolated visual-review
+// harness may use a coarser grid with identical transport equations/orders.
+export type OpticalTableResolution = 'full' | 'review';
+export function createBrunetonBaker(renderer:WebGLRenderer,resolution:OpticalTableResolution='full'){
+  const review=resolution==='review',irradianceSize=review?12:32;
   const uniforms={
     atmosphereRadius:{value:1.01},gasGiant:{value:false},scaleHeights:{value:new Vector3(1,1,1)},
     molecularCoefficient:{value:new Vector3()},aerosolExtinction:{value:new Vector3()},absorptionCoefficient:{value:new Vector3()},
@@ -330,8 +333,9 @@ export function createBrunetonBaker(renderer:WebGLRenderer){
     const max=renderer.capabilities.maxTextureSize,planes=optics.gasGiant.value?3:2;
     const encoded=!(renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float'));
     // Lower resolution for the smooth higher orders, not for the displayed framebuffer.
-    const grid=new Vector4(Math.min(32,Math.floor(max/(12*planes))),12,48,Math.min(24,Math.floor(max/48)));
-    const multiGrid=new Vector4(20,8,24,12);
+    const angle=review?4:12,view=review?16:48;
+    const grid=new Vector4(Math.min(review?8:32,Math.floor(max/(angle*planes))),angle,view,Math.min(review?6:24,Math.floor(max/view)));
+    const multiGrid=review?new Vector4(8,4,12,6):new Vector4(20,8,24,12);
     if(grid.x<2||grid.w<2)throw new Error('Insufficient atmosphere texture size');
     const targets:WebGLRenderTarget[]=[];
     const target=(w:number,h:number)=>{
