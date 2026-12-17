@@ -16,7 +16,7 @@ export type Volatiles = Record<Volatile, number>;
 // Triple/critical points (K, bar) and approximate latent heats (kJ/mol).
 // Pure-substance equilibrium, not a mixture equation of state.
 export const substances = {
-  water: { triple: 273.16, bar: .0061166, critical: 647.1, solidHeat: 51.1, liquidHeat: 44.9, index: 1.333, ice: [205, 226, 235], liquid: [22, 67, 105] },
+  water: { triple: 273.16, bar: .0061166, critical: 647.1, solidHeat: 51.1, liquidHeat: 44.9, index: 1.333, ice: [205, 226, 235], liquid: [12, 64, 136] },
   methane: { triple: 90.69, bar: .1169, critical: 190.6, solidHeat: 9.7, liquidHeat: 8.5, index: 1.29, ice: [207, 218, 226], liquid: [54, 73, 85] },
   ammonia: { triple: 194.95, bar: .06060, critical: 405.4, solidHeat: 31.2, liquidHeat: 23.5, index: 1.325, ice: [226, 223, 205], liquid: [77, 92, 99] },
   carbonDioxide: { triple: 216.59, bar: 5.185, critical: 304.13, solidHeat: 26.1, liquidHeat: 16.7, index: 1.23, ice: [234, 231, 226], liquid: [105, 112, 119] },

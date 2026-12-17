@@ -45,6 +45,22 @@ test('Selene has both transparent and condensed regions, with identical polar sa
   for(let y=0;y<height;y++){const area=Math.cos((y/(height-1)-.5)*Math.PI);for(let x=0;x<width;x++){
     const d=data[4*(y*width+x)]/255*layer.opacity;total+=area;if(d<.12)clear+=area;if(d>.22)cloudy+=area;
   }}
+  const meanOpacity=(min,max)=>{
+    let area=0,sum=0;
+    for(let row=0;row<height;row++){
+      const latitude=Math.abs(row/(height-1)-.5)*180;
+      if(latitude<min||latitude>max)continue;
+      const weight=Math.cos(latitude*Math.PI/180);
+      for(let col=0;col<width;col++){
+        area+=weight;
+        sum+=weight*data[4*(row*width+col)]/255*layer.opacity;
+      }
+    }
+    return sum/area;
+  };
+  const tropical=meanOpacity(0,7),subtropical=meanOpacity(17,26),temperate=meanOpacity(38,55);
+  console.log('SELENE_LATITUDE', {tropical,subtropical,temperate});
+  assert.ok(tropical>subtropical && temperate>subtropical);
   // Detect solid hemisphere-sized decks even when the total coverage is
   // reasonable. A heuristic visual regression for this specific reference
   // world, not a universal law or a cap applied to simulated clouds.
@@ -83,4 +99,18 @@ test('symmetric spherical mixing preserves mass and removes grid-scale oscillati
   assert.ok(Math.abs(mass(a)-before)<1e-10);
   assert.ok(a.every(x=>x>=0&&x<=1));assert.ok(b.every(x=>x===2));
   assert.ok(variance(a)<v*.5);
+});
+
+test('shear and unresolved turbulence conserve area-weighted condensate across replay',()=>{
+  const appearance=planetAppearance(planets[0]);
+  const layer=appearance.atmosphere.layers.find(l=>l.kind==='cloud');
+  const field=createCloudField(layer,57,appearance,128,64);
+  const data=new Uint8Array(128*64*4);
+  for(let tick=0;tick<=90;tick++){
+    field.step(tick);
+    if(tick%15)continue;
+    const {before,after}=field.write(data,0,.7);
+    assert.ok(before>0);
+    assert.ok(Math.abs(before-after)<before*1e-10);
+  }
 });

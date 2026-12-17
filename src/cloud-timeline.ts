@@ -13,13 +13,16 @@ type CloudField = ReturnType<typeof createCloudField>;
 // avoid a discontinuity. The time window is a bounded memory approximation.
 export function createCloudTimeline(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number,
   planet: PlanetAppearance, width: number, height: number) {
+  // Every block of this timeline has identical geometry and circulation.
+  // Keep the immutable trajectory map while replacing the prognostic state.
+  const replay = {};
   const models = new Map<number, { tick: number; field: CloudField }>();
   const scratch = new Uint8Array(width * height * 4);
   function at(block: number, whole: number) {
     const target = whole + 1;
     let state = models.get(block);
     if (!state || state.tick > target) {
-      state = { tick: block * blockSteps - warmupSteps - 1, field: createCloudField(layer, seed, planet, width, height) };
+      state = { tick: block * blockSteps - warmupSteps - 1, field: createCloudField(layer, seed, planet, width, height, replay) };
       models.set(block, state);
     }
     while (state.tick < target) state.field.step(++state.tick);

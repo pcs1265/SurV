@@ -75,6 +75,8 @@ try{
   }
   capture('selene-day',view,true);
   capture('selene-default',view,false);
+  capture('selene-polar',{...view,position:[-.8,2.8,1.2]},true);
+  capture('selene-continents',{...view,position:[-2.85,.3,-1.2]},true);
   capture('selene-other-hemisphere',{...view,position:[2.35,.45,-2.1]},true);
   status('PASS: actual system-layer + HDR weather frames ('+opticalResolution+' optical tables)');
 }catch(error){status('FAIL: '+(error.stack??error));console.error(error);}

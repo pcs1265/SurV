@@ -1,6 +1,7 @@
+import { cloudShear } from './cloud-shear';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
-import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits } from './physical-terrain';
-import { condensedSupply, localTemperature, substances } from './planet-formation';
+import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceIceCoverage } from './physical-terrain';
+import { localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
 import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
@@ -14,7 +15,8 @@ const smooth=(a:number,b:number,x:number)=>{const t=clamp((x-a)/(b-a));return t*
 // separate length scales approximate planetary baroclinic disturbances and
 // rotation-limited eddies. The flow transports and stretches condensate;
 // high-frequency noise is not a source of global cloud coverage.
-export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance,width:number,height:number){
+export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance,width:number,height:number,
+  replay?: { shear?: ReturnType<typeof cloudShear> }){
   const p=layer.physics,radius=p.radiusKm*1000,meanT=p.temperatureK,qScale=Math.max(1e-12,p.vaporMassFraction);
   const mesh=cloudSphere(Math.max(4,Math.min(40,Math.round(width/6/2)*2))),count=mesh.count;
   const atlas=sphereAtlasMap(mesh,width,height);
@@ -31,15 +33,23 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const boundaryVapor=new Float64Array(count),humidityField=new Float64Array(count),baseAscent=new Float64Array(count);
   const thermalAdvection=new Float64Array(count),windConvergence=new Float64Array(count);
   const boundaryTemperature=new Float64Array(count),ascentPotential=new Float64Array(count);
-  const eddyField=new Float64Array(count),frontalLift=new Float64Array(count),ascentField=new Float64Array(count);
+  const frontalLift=new Float64Array(count),ascentField=new Float64Array(count);
   const east=new Float64Array(count),south=new Float64Array(count),uplift=new Float64Array(count);
   const momentumEast=new Float64Array(count),momentumSouth=new Float64Array(count);
   let air=new Float64Array(count).fill(1),nextAir=new Float64Array(count);
   const scratch=Array.from({length:4},()=>new Float64Array(count));
-  const mixing=sphereMixing(mesh,.075);
+  const mixing=sphereMixing(mesh,.035);
   let vapor=new Float64Array(count),nextVapor=new Float64Array(count),cloud=new Float64Array(count),nextCloud=new Float64Array(count),heat=new Float64Array(count),nextHeat=new Float64Array(count);
   const physical=planet.physical,liquidLimits=physical?surfaceLiquidLimits(physical):[],frostLimits=physical?surfaceFrostLimits(physical):undefined;
   const coupling=clamp(p.surfaceCoupling),exposed=coupling>0&&physical;
+  // Axisymmetric overturning scale from thermal Rossby number.
+  // Use the actual insolation contrast: at high obliquity the cold
+  // equator cannot power a tropical convergence zone.
+  const equatorToPole=physical?localTemperature(physical,0,0)-localTemperature(physical,1,0):contrast;
+  const rossby=R*Math.abs(equatorToPole)/(omega*radius)**2;
+  const cellWidth=Math.atan(Math.sqrt(5*rossby/3));
+  const strength=Math.tanh(equatorToPole/Math.max(1,contrast));
+  const overturning=new Float64Array(count),stormTrack=new Float64Array(count);
   const s0=seed+519;
   for(let i=0;i<count;i++){
     const [x,y,z]=mesh.points[i];
@@ -50,26 +60,44 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     // Distinct synoptic thermal anomalies and shorter rotating disturbances.
     // Sheared coordinates approximate the elongation of weather systems by
     // a zonal flow; the field has no preferred longitude or pole.
-    const shear=.65*Math.sin(y*3.1),cs=Math.cos(shear),sn=Math.sin(shear);
+    const shear=.18*Math.sin(y*eddyScale*.62),cs=Math.cos(shear),sn=Math.sin(shear);
     const sx=x*cs-z*sn,sz=x*sn+z*cs;
     const synoptic=noise(sx*eddyScale*.68+.45*warp,y*eddyScale*.92,sz*eddyScale*.68-.4*warp,s0+421)-.5;
     const mesoscale=noise(sx*eddyScale*1.55,y*eddyScale*1.8,sz*eddyScale*1.55,s0+591)-.5;
-    eddyField[i]=synoptic;
     ascentPotential[i]=.78*synoptic+.22*mesoscale;
     const annual=physical?localTemperature(physical,y,0)-physical.meanTemperatureK:(1/3-y*y)*contrast;
     // Strong, broad warm/cold anomalies and weak mesoscale perturbations.
     forcing[i]=clamp(annual*.15+contrast*(1.05*planetary+.68*synoptic+.16*eddy),-meanT*.30,meanT*.30);
-    stream[i]=.42*planetary+.48*synoptic+.10*eddy;
+    // Rising moist air feeds a narrow, meandering convergence zone.
+    // Compensating subsidence dries the wider return branch. Jets at
+    // the edge of the cell stretch baroclinic eddies into long fronts.
+    const latitude=Math.asin(y),horizontal=Math.sqrt(1-y*y);
+    const displaced=latitude-cellWidth*horizontal*(.62*planetary+.24*eddy);
+    const distance=displaced/Math.max(.035,cellWidth);
+    const rise=Math.exp(-((distance/.124)**2));
+    const sink=Math.exp(-(((Math.abs(distance)-.86)/.45)**2));
+    overturning[i]=strength*(rise*(.68+1.05*mesoscale+.56*humidityWave)-.12*sink);
+    const coriolis=2*omega*y;
+    const rotation=coriolis/Math.hypot(coriolis,drag+speed*eddyScale/radius);
+    const storm=smooth(.62,1.55,Math.abs(distance))*Math.abs(rotation);
+    stormTrack[i]=storm;
+    stream[i]=rotation*(.12+.88*storm)*(.40*planetary+.49*synoptic+.11*eddy)
+      - strength*.86*horizontal*horizontal*displaced;
     thermalWave[i]=contrast*(.12+.18*Math.abs(planetary));
     phase[i]=TAU*noise(x*1.8,y*1.8,z*1.8,seed+17);
     let reservoir=0;
     boundaryTemperature[i]=Math.max(1,p.boundaryTemperatureK+annual*.72);
     if(exposed&&physical){
       const point=physicalSurfacePoint(physical,planet.seed,x,y,z,undefined,liquidLimits);
-      terrain[i]=Math.max(0,point.elevation)*5000*physical.reliefScale*coupling;
+      terrain[i]=point.heightM*coupling
+        * (1-point.liquid-point.frozenLiquid);
+      // The boundary layer feels the local thermal anomaly, including
+      // ocean moderation and cooling over elevated terrain.
+      forcing[i] += .24*coupling*(point.temperature-physical.meanTemperatureK-annual);
       boundaryTemperature[i]=point.temperature;
       const liquid=point.species===p.species?point.liquid:0;
-      const frost=point.temperature<(frostLimits?.[p.species]??0)?condensedSupply(physical,p.species):0;
+      const local=noise(x*8,y*8,z*8,planet.seed+279);
+      const frost=surfaceIceCoverage(physical,point,local,frostLimits)[p.species];
       const surfaceSat=saturationMassFraction(p.species,point.temperature,physical.pressureBar,p.meanMolarMass);
       reservoir=coupling*clamp((liquid+.35*frost)*surfaceSat/qScale,0,2);
     }
@@ -89,8 +117,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     return {mean,sigma:Math.max(.025,sigma)};
   };
   for(let i=0;i<count;i++){
-    const [dx,dy]=sphereGradient(mesh,eddyField,i);
-    frontalLift[i]=Math.hypot(dx,dy)/Math.max(1,eddyScale);
+    const [dx,dy]=sphereGradient(mesh,forcing,i);
+    frontalLift[i]=Math.hypot(dx,dy)/Math.max(1,eddyScale*contrast);
   }
   const humidityStats=statistics(moisture),ascentStats=statistics(ascentPotential);
   const frontStats=statistics(frontalLift);
@@ -98,10 +126,11 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     const humid=(moisture[i]-humidityStats.mean)/humidityStats.sigma;
     const wave=(ascentPotential[i]-ascentStats.mean)/ascentStats.sigma;
     const front=(frontalLift[i]-frontStats.mean)/frontStats.sigma;
-    const humidity=.45+.55*smooth(-1.1,1.0,humid);
+    const humidity=clamp(.36+.44*smooth(-1.1,1.0,humid)+.14*surfaceSupply[i]);
     // Lift is concentrated in parts of the synoptic disturbance and along
     // thermal gradients, rather than every cell of a humid hemisphere.
-    const lift=smooth(-.20,1.25,.68*wave+.60*front);
+    const lift=clamp((.57+.43*stormTrack[i])*smooth(-.14,1.4,.22*wave+.98*front)
+      +overturning[i]+.23*stormTrack[i]);
     baseAscent[i]=lift;ascentField[i]=lift;
     humidityField[i]=humidity;
     const available=boundaryVaporAvailable(p.species,boundaryTemperature[i],p.boundaryPressureBar,
@@ -142,7 +171,13 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       // Local moisture supply follows a moving, converging air column. A
       // broad seeded lifting field is just background forcing; front-relative
       // advection and confluence provide the narrower evolving features.
-      const lift=clamp(baseAscent[i]*.64+.32*smooth(-.08,.35,warmAdvection)+.26*smooth(.005,.10,windConvergence[i]));
+      const orographic=clamp(uplift[i]/Math.max(.05,contrast*.012),-1,1);
+      const dynamic=.28*smooth(0,.35,warmAdvection)+.43*smooth(.002,.055,windConvergence[i]);
+      // Evaporation into unsaturated marine air sustains weak shallow
+      // convection between fronts, limited by the boundary reservoir.
+      const evaporation=.10*surfaceSupply[i]*(1-humidityField[i]);
+      const lift=clamp(baseAscent[i]*.62+dynamic*(.68+.32*stormTrack[i])+evaporation
+        +.26*overturning[i]+.24*orographic);
       ascentField[i]=lift;
       const referenceSat=saturationMassFraction(p.species,meanT+forcing[i],p.pressureBar,p.meanMolarMass)/qScale;
       const plume=lift*humidityField[i]*clamp(.72+.14*surfaceSupply[i]);
@@ -164,36 +199,28 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const opacity=Math.max(1e-5,layer.opacity),subgridScale=.055+.14*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;
-  const amountField=new Float32Array(count),top=new Float32Array(count);
+  const amountField=new Float64Array(count),top=new Float32Array(count);
   // Sub-resolution extinction variation is a rendering closure for turbulent
   // condensation, not additional simulated mass. Sample on the sphere so
   // it has no longitude seams or polar stretching. Store it once per window.
-  const textureCount=width*height, fineA=new Float32Array(textureCount), fineB=new Float32Array(textureCount);
-  const textureArea=new Float32Array(textureCount),textureWeights=new Float32Array(textureCount);
+  const textureCount=width*height;
+  const shear=replay?.shear ?? cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed);
+  if(replay)replay.shear=shear;
+  const {fineA,fineB}=shear;
+  const textureArea=new Float64Array(textureCount),textureWeights=new Float64Array(textureCount);
   const localMass=new Float64Array(count),localWeightedMass=new Float64Array(count);
+  // Some condensate is freshly lifted and has not yet been sheared.
+  // Its local footprint also retains every donor at low atlas resolution.
+  const fresh = clamp(fallout*4,.08,.65);
   for(let row=0;row<height;row++){
-    const lat=(row/(height-1)-.5)*Math.PI,y=Math.sin(lat),r=row===0||row===height-1?0:Math.cos(lat);
+    const r=Math.sin(Math.PI*row/(height-1));
     for(let col=0;col<width;col++){
-      const angle=TAU*col/width,x=r*Math.cos(angle),z=r*Math.sin(angle),i=row*width+col;
-      // Stretch unresolved extinction fluctuations in the local wind
-      // direction. The global Cartesian input remains regular at the poles.
-      let wx=0,wy=0,wz=0;
-      for(let k=0;k<4;k++){
-        const a=atlas.indices[4*i+k],w=atlas.weights[4*i+k],e=mesh.east[a],s=mesh.south[a];
-        wx+=w*(e[0]*east[a]+s[0]*south[a]);wy+=w*(e[1]*east[a]+s[1]*south[a]);wz+=w*(e[2]*east[a]+s[2]*south[a]);
-      }
-      const windSpeed=Math.hypot(wx,wy,wz),inv=1/Math.max(1,windSpeed);
-      wx*=inv;wy*=inv;wz*=inv;
-      // A smooth flow-dependent displacement introduces elongated cloud
-      // filaments without prescribing their location or drawing a cyclone.
-      const warp=noise(x*12,y*12,z*12,seed+943)-.5;
-      const stretch=.17*clamp(windSpeed/35)*warp;
-      const u=x+wx*stretch,v=y+wy*stretch,q=z+wz*stretch;
-      const a=noise(u*25+1.9*warp,v*25-.7*warp,q*25+1.3*warp,seed+967)-.5;
-      const b=noise(u*64+2*a,v*64+a,q*64-2*a,seed+991)-.5;
-      fineA[i]=4.8*a+1.25*b;
-      fineB[i]=4.8*(noise(u*25-1.3*warp,v*25+.8*warp,q*25-.8*warp,seed+1013)-.5)+1.25*b;
+      const i=row*width+col;
       textureArea[i]=r;
+      for(let k=0;k<4;k++){
+        const j=4*i+k;
+        localMass[atlas.indices[j]]+=atlas.weights[j]*r;
+      }
     }
   }
   let lastTick=0;
@@ -238,33 +265,49 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       [vapor,nextVapor]=[nextVapor,vapor];[cloud,nextCloud]=[nextCloud,cloud];[heat,nextHeat]=[nextHeat,heat];
     },
     write(data:Uint8Array,offset:number,blend:number){
+      let before=0,after=0;
       for(let i=0;i<count;i++){
         const amount=Math.max(0,mix(nextCloud[i],cloud[i],blend));
+        before+=amount*localMass[i];
         amountField[i]=amount;
         top[i]=clamp(.12+.48*(1-Math.exp(-amount*2.6))+.28*ascentField[i]+.12*Math.max(0,uplift[i])/Math.max(1,meanT*.025));
       }
-      const texturePhase=.5+.5*Math.sin((lastTick-1+blend)*.018);
+      // Orthogonal weights keep subpixel variance stable throughout replay.
+      const angle=(lastTick-1+blend)*.018;
+      const cos=Math.cos(angle),sin=Math.sin(angle);
       // Redistribute extinction at display resolution without changing the
-      // area-weighted condensate in each dominant coarse-cell footprint.
+      // area-weighted condensate contributed by each mesh cell.
       // This avoids globally brightening clouds simply by exponentiating noise.
-      localMass.fill(0);localWeightedMass.fill(0);
+      localWeightedMass.fill(0);
       for(let i=0;i<textureCount;i++){
-        let amount=0,owner=atlas.indices[4*i],best=-1;
-        for(let k=0;k<4;k++){const j=4*i+k,w=atlas.weights[j],a=atlas.indices[j];amount+=w*amountField[a];if(w>best){best=w;owner=a;}}
-        const factor=Math.exp(mix(fineA[i],fineB[i],texturePhase));
+        const factor=Math.exp(cos*fineA[i]+sin*fineB[i]);
         textureWeights[i]=factor;
-        const mass=amount*textureArea[i];localMass[owner]+=mass;localWeightedMass[owner]+=mass*factor;
+        for(let k=0;k<4;k++){
+          const j=4*i+k,a=shear.indices[j],weight=shear.weights[j]*textureArea[i];
+          localWeightedMass[a]+=(1-fresh)*weight*factor;
+          localWeightedMass[atlas.indices[j]]+=fresh*atlas.weights[j]*textureArea[i]*factor;
+        }
+      }
+      for(let i=0;i<count;i++){
+        if(localWeightedMass[i]>0)amountField[i]*=localMass[i]/localWeightedMass[i];
       }
       for(let i=0;i<textureCount;i++){
-        let amount=0,h=0,owner=atlas.indices[4*i],best=-1;for(let k=0;k<4;k++){const j=4*i+k,w=atlas.weights[j],a=atlas.indices[j];amount+=w*amountField[a];h+=w*top[a];if(w>best){best=w;owner=a;}}
+        let amount=0,h=0;
+        for(let k=0;k<4;k++){
+          const j=4*i+k,w=shear.weights[j],a=shear.indices[j];
+          const b=atlas.indices[j],near=fresh*atlas.weights[j];
+          amount+=(1-fresh)*w*amountField[a]+near*amountField[b];
+          h+=(1-fresh)*w*top[a]+near*top[b];
+        }
         // Reconstruct condensate BEFORE evaluating nonlinear extinction.
         // Unresolved turbulence varies local column thickness; the closure
         // cannot create clouds where the resolved condensate is zero.
-        const anomaly=mix(fineA[i],fineB[i],texturePhase);
-        const normalization=localWeightedMass[owner]>1e-12?localMass[owner]/localWeightedMass[owner]:1;
-        const d=cloudCellOpacity(amount*textureWeights[i]*normalization,opticalScale,subgridScale)/opacity;
+        const anomaly=cos*fineA[i]+sin*fineB[i];
+        after+=amount*textureWeights[i]*textureArea[i];
+        const d=cloudCellOpacity(amount*textureWeights[i],opticalScale,subgridScale)/opacity;
         data[offset+4*i]=Math.round(255*clamp(d));data[offset+4*i+1]=Math.round(255*clamp(h+.12*anomaly*clamp(amount*5)));data[offset+4*i+2]=0;data[offset+4*i+3]=0;
       }
+      return {before,after};
     },
   };
 }
