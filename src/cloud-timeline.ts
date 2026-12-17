@@ -3,7 +3,7 @@ import { createCloudField } from './cloud-field';
 
 const blockSteps = 64;
 const overlapSteps = 8;
-const warmupSteps = 24;
+const warmupSteps = 72;
 
 type CloudField = ReturnType<typeof createCloudField>;
 

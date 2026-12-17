@@ -25,7 +25,7 @@ try{
   const gl=renderer.getContext();
   const p=planets.find(p=>p.id==='selene')??planets[0],appearance=planetAppearance(p),key=surfaceAssetKey(appearance);
   status('generating real surface');
-  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,256)]]),detailedSurfaces:new Map(),
+  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,512)]]),
     loadColumn:async key=>createAtmosphereColumnData(key)};
   const policy=createRadiancePolicy();policy.setMode('hdr');
   hdr=createHdrPipeline(renderer,{depthBuffer:true});
@@ -34,7 +34,7 @@ try{
   system.resize(w,h);
   // Keep the single physical scene bounded, not the shader itself. Do not
   // initialize unrelated stars, galaxy volumes, or additional planet scenes.
-  system.reduceResourceUse();
+  // Keep normal resource policy and preload a genuine detailed texture.
   const light=createStellarLight(star,[-100,40,100]);
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
@@ -48,7 +48,7 @@ try{
   };
   const scene={planets:[{id:p.id,position:[0,0,0],radius:1,appearance}],lights:[lighting]};
   status('preparing optical tables');
-  await system.setScene(scene);
+  await system.setScene(scene,p.id);
   const view={projection:'perspective',position:[0,0,3.15],target:[0,0,0],near:.01,far:1000,verticalFov:48,center:[.5,.5]};
   function draw(camera,detail){
     weatherReady=false;
@@ -61,7 +61,7 @@ try{
   const deadline=performance.now()+240000;
   do{draw(view,true);if(!weatherReady)await pause(250);}while(!weatherReady&&performance.now()<deadline);
   if(!weatherReady)throw Error('Weather atlas not submitted; refusing clear-sky substitute');
-  const captures={};
+  const captures={};window.planetVisualCaptures=captures;
   function capture(name,camera,detail){
     status('capturing '+name);draw(camera,detail);
     if(!weatherReady)throw Error('Weather disappeared for '+name);
@@ -70,11 +70,11 @@ try{
     const copy=document.createElement('canvas');copy.width=320;copy.height=320;
     const ctx=copy.getContext('2d');ctx.drawImage(renderer.domElement,0,0,320,320);
     captures[name+'-review']=copy.toDataURL('image/jpeg',.88);
+    console.log('VISUAL_CAPTURE '+name);
   }
   capture('selene-day',view,true);
   capture('selene-default',view,false);
   capture('selene-other-hemisphere',{...view,position:[2.35,.45,-2.1]},true);
-  window.planetVisualCaptures=captures;
   status('PASS: actual production system-layer + HDR weather frames');
 }catch(error){status('FAIL: '+(error.stack??error));console.error(error);}
 </script></body></html>
