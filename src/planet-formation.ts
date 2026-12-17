@@ -57,6 +57,7 @@ export interface PhysicalSurface {
   pressureBar: number;
   temperatureContrast: number;
   latitudeInsolation?: readonly number[];
+  obliquityDegrees?: number;
   ironFraction: number;
   iceFraction: number;
   oxidation: number;
@@ -147,7 +148,7 @@ export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pres
   const model: PhysicalSurface = {
     version: 1, meanTemperatureK: temperature, pressureBar,
     temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
-    latitudeInsolation: latitudeProfile,
+    latitudeInsolation: latitudeProfile, obliquityDegrees: tiltDegrees,
     ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
     activity: bulk.activity, volatileInventory: inventory, condensedInventory, vaporPartialBar, liquids: [], biosphere,
     seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,

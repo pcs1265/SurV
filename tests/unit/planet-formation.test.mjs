@@ -97,3 +97,30 @@ test('annual illumination is area normalized and obliquity can warm the poles', 
   assert.ok(meanOrbitalFlux(1, 2, .5) > .25);
   assert.throws(() => meanOrbitalFlux(1, 0), RangeError);
 });
+
+
+test('regional cryosphere varies at the same latitude and conserves exposed material area',async()=>{
+  const {planets}=await import('../../src/planets.ts');
+  const {physicalSurfacePoint,physicalElevation,surfaceIceCoverage,coldSeasonFraction,regionalSurfaceClimate}=await import('../../src/physical-terrain.ts');
+  const p=planets[0],m=p.appearance.physical,seed=p.appearance.seed;
+  const y=.83,r=Math.sqrt(1-y*y),temperatures=[],ice=[];
+  for(let i=0;i<96;i++){
+    const angle=2*Math.PI*i/96,x=r*Math.cos(angle),z=r*Math.sin(angle);
+    const point=physicalSurfacePoint(m,seed,x,y,z);
+    const weights=surfaceIceCoverage(m,point,.55);
+    const frozen=Object.values(weights).reduce((a,b)=>a+b,0);
+    assert.ok(frozen>=0&&frozen+point.liquid<=1+1e-12);
+    temperatures.push(point.temperature);ice.push(frozen);
+  }
+  assert.ok(Math.max(...temperatures)-Math.min(...temperatures)>3);
+  assert.ok(Math.max(...ice)-Math.min(...ice)>.1);
+  assert.equal(coldSeasonFraction(273,10,273),.5);
+  assert.equal(coldSeasonFraction(300,10,273),0);
+  assert.equal(coldSeasonFraction(240,10,273),1);
+  // Seasonal basin ice is a condensed reservoir, even when no vapor is
+  // available to deposit fresh frost.
+  const cold={...m,meanTemperatureK:235,vaporPartialBar:{water:0,methane:0,ammonia:0,carbonDioxide:0}};
+  const point=physicalSurfacePoint(cold,seed,1,0,0,-.3);
+  assert.ok(point.frozenLiquid>0);
+  assert.ok(surfaceIceCoverage(cold,point,.5).water>0);
+});
