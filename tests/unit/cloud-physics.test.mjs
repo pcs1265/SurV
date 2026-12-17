@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gasThermodynamics, verticalProfile, moistLapse, saturationMassFraction, cloudPhaseStep, diagnosticWind, advanceCloudWind, cloudCellOpacity } from '../../src/cloud-physics.ts';
+import { gasThermodynamics, verticalProfile, moistLapse, saturationMassFraction, cloudPhaseStep, diagnosticWind, advanceCloudWind, cloudCellOpacity, cloudCellReflectance } from '../../src/cloud-physics.ts';
 import { makeCloudTransport, updateCloudTransport, transportCloudFields } from '../../src/cloud-transport.ts';
 import { createCloudField } from '../../src/cloud-field.ts';
 import { condensateClouds } from '../../src/cloud-climate.ts';
@@ -183,4 +183,18 @@ test('cold boundary air cannot supply the same vapor as a warm ocean',async()=>{
   assert.ok(warm>cold*10);
   assert.ok(warm<=.00700000001);
   assert.equal(boundaryVaporAvailable('water',294,.84,28.8,0,1),0);
+});
+
+test('thicker sunlit columns reflect more light without exceeding extinction',()=>{
+  for(const scale of [.001,1,100,10000]){
+    let previous=0;
+    for(const mass of [0,1e-8,.001,.01,.1,1,10]){
+      const reflection=cloudCellReflectance(mass,scale,.1);
+      assert.ok(reflection>=previous);
+      assert.ok(reflection<=cloudCellOpacity(mass,scale,.1));
+      previous=reflection;
+    }
+  }
+  assert.equal(cloudCellReflectance(0,100,.1),0);
+  assert.ok(cloudCellReflectance(1,100,.1)>.8);
 });

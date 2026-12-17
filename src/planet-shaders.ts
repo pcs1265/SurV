@@ -304,17 +304,20 @@ const optics = /* glsl */ `
       return direction;
     }
 
-    vec2 cloudWeather(vec2 baseUv, vec3 rotatedParcel, int layer, float sampleHeight) {
+    vec3 cloudWeather(vec2 baseUv, vec3 rotatedParcel, int layer, float sampleHeight) {
       vec2 uv = baseUv;
       uv.x += 0.5 / weatherGrid.x;
       uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
       // The atlas has no mipmaps and is sampled inside divergent ray loops.
-      vec2 weather = textureLod(weatherMap, uv, 0.0).rg;
+      vec3 weather = textureLod(weatherMap, uv, 0.0).rgb;
       // The detail perturbation of weather.g is bounded by +/- 0.11.
       // If even its highest possible cloud top is below this sample, the
       // original vertical profile is exactly zero. Avoid all noise reads.
       float maximumTop = mix(0.35, 1.0, min(1.0, weather.g + (cloudDetail ? 0.11 : 0.0)));
-      if (weather.r <= 0.0 || sampleHeight >= maximumTop) return vec2(0.0);
+      if (weather.r <= 0.0 || sampleHeight >= maximumTop) return vec3(0.0);
+      // Convert filtered reflected flux to a source per extinguished ray.
+      // The ordered shell integral handles attenuation towards the camera.
+      weather.b /= weather.r;
       if (cloudDetail && weather.r > 0.0) {
         vec3 parcel = rotatedParcel + float(layer) * 2.74;
         float eddy = cloudNoise(parcel * 81.0);
@@ -440,7 +443,7 @@ const optics = /* glsl */ `
           }
           #if ATMOSPHERE_CLOUDS == 1
             float h=(r-p.x)/p.w;
-            vec2 weather=cloudWeather(uv,parcel,layer,h);
+            vec3 weather=cloudWeather(uv,parcel,layer,h);
             if(weather.r<=0.0)continue;
             float top=mix(.35,1.0,weather.g);
             float profile=smoothstep(0.0,.22,h)*(1.0-smoothstep(top-.24,top,h));
@@ -451,10 +454,10 @@ const optics = /* glsl */ `
             illuminatedCloud=true;
             for(int source=0;source<solarCount;source++){
               float l=max(0.0,normalSun[source]);
-              float remaining=depth*max(0.0,top-h)/max(.12,top-.23);
-              float direct=l>0.0?l*(.72*exp(-remaining/max(.24,l))+.28*exp(-remaining*.35/max(.24,l))):0.0;
-              cloudSource[source]+=layerColors[layer]*optical*(.018+direct);
-              cloudLight[source]+=layerColors[layer]*optical*sunlight[source]*diffuseIrradiance(r,normalSun[source])*.25;
+              // The column albedo includes multiple scattering. Applying
+              // Beer extinction through that column again darkens thick cores.
+              cloudSource[source]+=layerColors[layer]*optical*l*weather.b;
+              cloudLight[source]+=layerColors[layer]*optical*weather.b*sunlight[source]*diffuseIrradiance(r,normalSun[source]);
             }
           #endif
         }

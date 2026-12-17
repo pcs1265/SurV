@@ -127,6 +127,16 @@ export function advanceCloudWind(u: number, v: number, ax: number, ay: number,
   return [nextU * cap, nextV * cap] as const;
 }
 
+// Two-stream plane-parallel albedo approximation (Lacis & Hansen).
+// Use the in-cloud optical depth, not the log transmission of the
+// partially covered pixel. Return reflected flux per unit pixel area.
+export function cloudCellReflectance(condensate: number, opticalScale: number, subgridScale: number) {
+  if (!(condensate > 0)) return 0;
+  const column = condensate + Math.max(1e-9, subgridScale);
+  const tau = column * opticalScale;
+  return (condensate / column) * tau / (tau + 7.7);
+}
+
 // Mean optical transmittance of an unresolved cloud fraction. Condensate
 // column mass fixes optical depth; subgrid condensate variability keeps
 // optically thick but sparsely occupied cells from becoming solid masks.

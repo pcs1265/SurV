@@ -48,9 +48,13 @@ export function createAtmosphereTexture(
           const left = Math.floor(weatherColumn);
           const right = (left + 1) % clouds.width;
           const u = weatherColumn - left;
-          const above = mix(clouds.data[(top * clouds.width + left) * 4], clouds.data[(top * clouds.width + right) * 4], u);
-          const below = mix(clouds.data[(bottom * clouds.width + left) * 4], clouds.data[(bottom * clouds.width + right) * 4], u);
-          density = mix(above, below, weatherRow - top) / 255;
+          const channel = (c: number) => {
+            const above = mix(clouds.data[(top * clouds.width + left) * 4 + c], clouds.data[(top * clouds.width + right) * 4 + c], u);
+            const below = mix(clouds.data[(bottom * clouds.width + left) * 4 + c], clouds.data[(bottom * clouds.width + right) * 4 + c], u);
+            return mix(above, below, weatherRow - top) / 255;
+          };
+          density = channel(0);
+          diffuse = channel(2);
         } else if (layer.kind === 'aurora') {
           // Convert the surface map's longitude and south-positive latitude to magnetic coordinates.
           const mx = ca * z - sa * x;

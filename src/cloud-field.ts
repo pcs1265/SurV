@@ -3,7 +3,7 @@ import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceIceCoverage } from './physical-terrain';
 import { localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
-import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
+import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
 import { cloudSphere, sphereGradient, makeSphereFlux, updateSphereFlux, sphereAtlasMap, sphereMixing, mixSphereColumns } from './cloud-sphere';
 
@@ -304,8 +304,15 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
         // cannot create clouds where the resolved condensate is zero.
         const anomaly=cos*fineA[i]+sin*fineB[i];
         after+=amount*textureWeights[i]*textureArea[i];
-        const d=cloudCellOpacity(amount*textureWeights[i],opticalScale,subgridScale)/opacity;
-        data[offset+4*i]=Math.round(255*clamp(d));data[offset+4*i+1]=Math.round(255*clamp(h+.12*anomaly*clamp(amount*5)));data[offset+4*i+2]=0;data[offset+4*i+3]=0;
+        const condensate=amount*textureWeights[i];
+        const coverage=clamp(cloudCellOpacity(condensate,opticalScale,subgridScale)/opacity);
+        // Store premultiplied reflectance so filtering across the edge of
+        // a bright cloud preserves its color and only reduces coverage.
+        const reflected=cloudCellReflectance(condensate,opticalScale,subgridScale);
+        data[offset+4*i]=Math.round(255*coverage);
+        data[offset+4*i+1]=Math.round(255*clamp(h+.12*anomaly*clamp(amount*5)));
+        data[offset+4*i+2]=Math.round(255*Math.min(coverage,reflected/opacity));
+        data[offset+4*i+3]=0;
       }
       return {before,after};
     },

@@ -159,8 +159,7 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
           const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.45, z / radius));
-          const depth=-Math.log(Math.max(.025,1-sample(0)*layer.opacity));
-          const shade = Math.max(0, sun)*(.72+.28*Math.exp(-depth*.45));
+          const shade = Math.max(0, sun) * sample(1) / Math.max(1e-8, sample(0));
           for (let channel = 0; channel < 3; channel++) {
             color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
           }
