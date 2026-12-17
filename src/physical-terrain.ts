@@ -1,4 +1,4 @@
-import { localTemperature, liquidMaximumTemperature, substances, volatileSpecies, type PhysicalSurface, type Volatile } from './planet-formation';
+import { condensedSupply, localTemperature, liquidMaximumTemperature, substances, volatileSpecies, type PhysicalSurface, type Volatile, type Volatiles } from './planet-formation';
 import { fractalNoise, mix, noise } from './spherical-noise';
 import { liquidF0 } from './liquid-reflection';
 
@@ -10,7 +10,7 @@ type LiquidLimit = { species: Volatile; maximum: number; level: number };
 export function surfaceLiquidLimits(model: PhysicalSurface): LiquidLimit[] {
   return model.liquids.map(species => ({ species,
     maximum: liquidMaximumTemperature(species, model.pressureBar),
-    level: .30 + .40 * Math.sqrt(model.volatileInventory[species]) - model.seaLevel,
+    level: .30 + .40 * Math.sqrt(condensedSupply(model, species)) - model.seaLevel,
   }));
 }
 
@@ -31,14 +31,65 @@ export function physicalSurfacePoint(model: PhysicalSurface, seed: number, x: nu
     if (coverage <= 0) continue;
     // Partition overlapping pure-substance lakes by locally available reservoirs.
     const localSupply = .65 + .7 * noise(x * 4, y * 4, z * 4, seed + 401 + volatileSpecies.indexOf(limit.species) * 79);
-    const weight = coverage * model.volatileInventory[limit.species] * localSupply;
+    const weight = coverage * condensedSupply(model, limit.species) * localSupply;
     if (weight > score) { liquid = coverage; species = limit.species; score = weight; }
   }
   return { elevation: e, temperature, liquid, species };
 }
 
+// Invert sublimation pressure at a species' actual atmospheric partial pressure.
+// The 4 K transition is subpixel frost coverage, not a new phase boundary.
+function frostTemperature(model: PhysicalSurface, species: Volatile) {
+  const substance = substances[species];
+  if (!model.vaporPartialBar) return substance.triple;
+  const pressure = model.vaporPartialBar[species];
+  if (!(pressure > 0)) return 0;
+  const inverse = 1 / substance.triple - .008314 / substance.solidHeat * Math.log(pressure / substance.bar);
+  return Math.min(substance.triple, inverse > 0 ? 1 / inverse : substance.triple);
+}
+
+export function surfaceFrostLimits(model: PhysicalSurface): Volatiles {
+  return Object.fromEntries(volatileSpecies.map(species => [species, frostTemperature(model, species)])) as Volatiles;
+}
+
+function frostWeight(model: PhysicalSurface, species: Volatile, temperature: number, elevation: number, local: number, latitude: number, limits: Volatiles) {
+  const limit = limits[species];
+  if (temperature >= limit || temperature >= substances[species].triple) return 0;
+  const inventory = condensedSupply(model, species);
+  const amount = inventory * (1.45 - .75 * smooth(-.08, .18, elevation) + .3 * model.iceFraction);
+  return clamp((amount - .035) * 2.8) * smooth(.12, .67, local + .32 * Math.abs(latitude))
+    * (1 - smooth(limit - 4, limit, temperature));
+}
+
+export interface SurfaceSurvey { liquids: Volatiles; frost: Volatiles; liquidFraction: number; frostFraction: number; bareFraction: number; samples: number; }
+
+// Fibonacci sphere: equal-area deterministic samples, independent of texture LOD.
+// The survey uses exactly the same geographic fields as the rendered textures.
+export function surveyPhysicalSurface(model: PhysicalSurface, seed: number, samples = 384): SurfaceSurvey {
+  if (!Number.isInteger(samples) || samples < 1) throw new RangeError('Invalid surface sample count');
+  const empty = (): Volatiles => ({ water: 0, methane: 0, ammonia: 0, carbonDioxide: 0 });
+  const liquids = empty(), frost = empty();
+  const limits = surfaceLiquidLimits(model), frostLimits = surfaceFrostLimits(model);
+  let liquidFraction = 0, frostFraction = 0;
+  for (let i = 0; i < samples; i++) {
+    const y = 1 - 2 * (i + .5) / samples, r = Math.sqrt(1 - y * y);
+    const longitude = Math.PI * (3 - Math.sqrt(5)) * i;
+    const x = r * Math.cos(longitude), z = r * Math.sin(longitude);
+    const point = physicalSurfacePoint(model, seed, x, y, z, undefined, limits);
+    if (point.species) liquids[point.species] += point.liquid / samples;
+    liquidFraction += point.liquid / samples;
+    const local = noise(x * 8, y * 8, z * 8, seed + 279);
+    const weights = volatileSpecies.map(species => frostWeight(model, species, point.temperature, point.elevation, local, y, frostLimits));
+    const sum = weights.reduce((a, b) => a + b, 0);
+    const scale = (1 - point.liquid) / Math.max(1, sum) / samples;
+    frostFraction += sum * scale;
+    volatileSpecies.forEach((species, index) => { frost[species] += weights[index] * scale; });
+  }
+  return { liquids, frost, liquidFraction, frostFraction, bareFraction: Math.max(0, 1 - liquidFraction - frostFraction), samples };
+}
+
 export function physicalMaterial(model: PhysicalSurface, seed: number, x: number, y: number, z: number,
-  elevation: number, grain: number, mountain: number, impact: number, limits: LiquidLimit[]) {
+  elevation: number, grain: number, mountain: number, impact: number, limits: LiquidLimit[], frostLimits = surfaceFrostLimits(model)) {
   const point = physicalSurfacePoint(model, seed, x, y, z, elevation, limits);
   const local = noise(x * 8, y * 8, z * 8, seed + 279);
   const oxidation = clamp(model.oxidation + .55 * (local - .5));
@@ -47,10 +98,7 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const rock = [mix(104, 151, oxidation), mix(104, 82, oxidation), mix(108, 57, oxidation)];
   let totalFrost = 0, red = 0, green = 0, blue = 0;
   for (const species of volatileSpecies) {
-    if (point.temperature >= substances[species].triple) continue;
-    const inventory = model.volatileInventory[species];
-    const amount = inventory * (1.45 - .75 * smooth(-.08, .18, elevation) + .3 * model.iceFraction);
-    const weight = clamp((amount - .035) * 2.8) * smooth(.12, .67, local + .32 * Math.abs(y));
+    const weight = frostWeight(model, species, point.temperature, elevation, local, y, frostLimits);
     if (weight <= 0) continue;
     totalFrost += weight;
     const color = substances[species].ice;

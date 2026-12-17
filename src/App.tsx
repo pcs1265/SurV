@@ -80,6 +80,28 @@ function PlanetDetails({ planet, system }: { planet: Planet; system: StarSystem 
           ['휘발성 물질 상대 저장량 · 이산화탄소', number.format(planet.bulk.volatileInventory.carbonDioxide)],
         ]} />
       </section>}
+      {planet.surfaceSurvey && <section className="detail-panel">
+        <h2>지표 관측 면적</h2>
+        <Metrics entries={[
+          ['액체 표면', `${number.format(100 * planet.surfaceSurvey.liquidFraction)}%`],
+          ['얼음 및 서리', `${number.format(100 * planet.surfaceSurvey.frostFraction)}%`],
+          ['노출된 고체 지표', `${number.format(100 * planet.surfaceSurvey.bareFraction)}%`],
+        ]} />
+        <p className="cloud-layer-reference">등면적 표본 {planet.surfaceSurvey.samples}개에서 추정한 면적입니다.</p>
+      </section>}
+      {planet.volatileBudget && <section className="detail-panel">
+        <h2>휘발성 물질 질량 수지</h2>
+        <Metrics entries={([
+          ['water', '물'], ['methane', '메탄'], ['ammonia', '암모니아'], ['carbonDioxide', '이산화탄소'],
+        ] as const).flatMap(([species, label]): [string, string][] => {
+          const budget = planet.volatileBudget!;
+          return [
+            [`${label} · 대기`, `${number.format(budget.vapor[species])} kg/m²`],
+            [`${label} · 응결 저장량`, `${number.format(budget.condensed[species])} kg/m²`],
+          ];
+        })} />
+        <p className="cloud-layer-reference">단위 면적당 접근 가능한 저장량의 모델 추정치입니다.</p>
+      </section>}
       <section className="detail-panel">
         <h2>자전과 공전</h2>
         <Metrics entries={[

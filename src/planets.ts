@@ -9,6 +9,8 @@ import { auInSceneUnits, planetPosition, star, earthGravityParameter, standardGr
 
 export interface Planet {
   bulk?: import('./planet-formation').PlanetBulk;
+  volatileBudget?: import('./planet-formation').VolatileBudget;
+  surfaceSurvey?: import('./physical-terrain').SurfaceSurvey;
   id: string;
   name: string;
   code: string;
@@ -34,8 +36,8 @@ type Observation = Omit<Planet, 'appearance' | 'type' | 'bulk'> & { seed: number
 function observedPlanet({ seed, interior, biosphere, ...observed }: Observation): Planet {
   const bulk = { ...interior, massEarth: observed.massEarth, radiusKm: observed.radiusKm };
   const physical = physicalSurfaceModel(bulk, observed.temperatureC + 273.15, observed.atmosphere.pressureBar, observed.spin.periodHours, biosphere, observed.spin.tiltDegrees);
-  const { terrain, type } = characterizeSurface(bulk, physical);
-  return { ...observed, bulk, type, appearance: { terrain, seed, physical,
+  const { terrain, type, survey } = characterizeSurface(bulk, physical, seed);
+  return { ...observed, bulk, type, surfaceSurvey: survey, appearance: { terrain, seed, physical,
     ...(physical.liquid ? { liquidOptics: { refractiveIndex: substances[physical.liquid].index, roughness: .09 } } : {}) } };
 }
 

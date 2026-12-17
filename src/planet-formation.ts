@@ -2,6 +2,8 @@ import type { Planet } from './planets';
 import type { PlanetAtmosphere } from './atmosphere';
 import type { Vec3 } from './space-scene';
 import { annualMeanInsolation, latitudeInsolation, meanOrbitalFlux } from './planet-insolation';
+import { partitionAtmosphere, type GasColumns } from './volatile-cycle';
+import { surveyPhysicalSurface, type SurfaceSurvey } from './physical-terrain';
 
 const clamp = (x: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -59,6 +61,9 @@ export interface PhysicalSurface {
   oxidation: number;
   activity: number;
   volatileInventory: Volatiles;
+  // Remaining condensed fraction of the accessible volatile reservoir.
+  condensedInventory?: Volatiles;
+  vaporPartialBar?: Volatiles;
   liquid?: Volatile;
   liquids: readonly Volatile[];
   biosphere?: number;
@@ -120,17 +125,22 @@ export function liquidMaximumTemperature(species: Volatile, pressureBar: number)
   return inverse <= 0 ? s.critical : Math.min(s.critical, 1 / inverse);
 }
 
+export function condensedSupply(model: PhysicalSurface, species: Volatile) {
+  return (model.condensedInventory ?? model.volatileInventory)[species];
+}
+
 export function potentialLiquids(model: PhysicalSurface) {
   const latitudes = Array.from({ length: 33 }, (_, i) => i / 32);
   const cold = Math.min(...latitudes.map(y => localTemperature(model, y, .75)));
   const hot = Math.max(...latitudes.map(y => localTemperature(model, y, 0)));
-  return volatileSpecies.filter(species => model.volatileInventory[species] > .002
+  return volatileSpecies.filter(species => condensedSupply(model, species) > .002
     && hot >= substances[species].triple
     && liquidMaximumTemperature(species, model.pressureBar) > Math.max(cold, substances[species].triple))
-    .sort((a, b) => model.volatileInventory[b] - model.volatileInventory[a]);
+    .sort((a, b) => condensedSupply(model, b) - condensedSupply(model, a));
 }
 
-export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0, tiltDegrees = 23.4): PhysicalSurface {
+export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pressureBar: number, periodHours: number, biosphere = 0, tiltDegrees = 23.4,
+  condensedInventory?: Volatiles, vaporPartialBar?: Volatiles): PhysicalSurface {
   const gas = bulk.envelopeFraction >= .12;
   const inventory = bulk.volatileInventory;
   const model: PhysicalSurface = {
@@ -138,7 +148,7 @@ export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pres
     temperatureContrast: temperature * (gas ? .07 : .12 + .36 / (1 + pressureBar ** .45)),
     latitudeInsolation: annualMeanInsolation(tiltDegrees),
     ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
-    activity: bulk.activity, volatileInventory: inventory, liquids: [], biosphere,
+    activity: bulk.activity, volatileInventory: inventory, condensedInventory, vaporPartialBar, liquids: [], biosphere,
     seaLevel: .28, reliefScale: .55 + .65 * bulk.activity,
     gasColor: [lerp(183, 89, inventory.methane), lerp(132, 181, inventory.methane), lerp(93, 209, inventory.methane)],
     bandScale: clamp(Math.sqrt(18 / Math.max(3, periodHours)), .35, 2.3),
@@ -147,36 +157,52 @@ export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pres
     model.liquids = potentialLiquids(model);
     model.liquid = model.liquids[0];
   }
-  if (model.liquid) model.seaLevel = .30 + .40 * Math.sqrt(inventory[model.liquid]);
+  if (model.liquid) model.seaLevel = .30 + .40 * Math.sqrt(condensedSupply(model, model.liquid));
   return model;
 }
 
 const volatileNames: Record<Volatile, string> = { water: '물', methane: '메탄', ammonia: '암모니아', carbonDioxide: '이산화탄소' };
 
-export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface) {
+export function characterizeSurface(bulk: PlanetBulk, model: PhysicalSurface, seed?: number) {
   const gas = bulk.envelopeFraction >= .12;
-  const { meanTemperatureK: temperature, pressureBar, volatileInventory: inventory } = model;
-  const frozenSpecies = gas ? [] : volatileSpecies.filter(species => inventory[species] > .035
-    && [0, .25, .5, .75, 1].some(y => surfacePhase(species, localTemperature(model, y, 0), pressureBar) === 'solid'));
+  const { meanTemperatureK: temperature, pressureBar } = model;
+  const survey = !gas && seed !== undefined ? surveyPhysicalSurface(model, seed) : undefined;
+  const liquids = survey ? model.liquids.filter(species => survey.liquids[species] > .001) : model.liquids;
+  const frozenSpecies = gas ? [] : volatileSpecies.filter(species => survey ? survey.frost[species] > .001
+    : condensedSupply(model, species) > .035 && [0, .25, .5, .75, 1].some(y => surfacePhase(species, localTemperature(model, y, 0), pressureBar) === 'solid'));
   const characteristics = gas ? ['기체 외피', ...(temperature < 180 ? ['저온'] : temperature > 700 ? ['고온'] : [])]
     : [bulk.ironFraction > .42 ? '금속 풍부' : '암석질',
-      ...model.liquids.map(species => volatileNames[species] + ' 액체층'),
+      ...liquids.map(species => volatileNames[species] + ' 액체층'),
       ...(frozenSpecies.length ? ['얼음 분포'] : []), ...(pressureBar < .01 ? ['희박 대기'] : []),
       ...(temperature > 700 ? ['고온'] : []), ...(bulk.activity > .75 ? ['지질 활동'] : []),
       ...(model.biosphere ? ['생물권'] : [])];
   const resources = gas ? ['수소', '헬륨'] : ['규산염', ...(bulk.ironFraction > .15 ? ['철'] : [])];
-  if (!gas) for (const species of model.liquids) resources.push(volatileNames[species]);
+  if (!gas) for (const species of liquids) resources.push(volatileNames[species]);
   if (!gas) for (const species of frozenSpecies) resources.push(volatileNames[species] + ' 얼음');
   if (model.biosphere) resources.push('바이오매스');
   const terrain = gas ? 'gas' as const : model.liquid ? 'ocean' as const : 'rock' as const;
   return {
-    type: characteristics.join(' · '), terrain, resources,
+    type: characteristics.join(' · '), terrain, resources, survey,
     description: (gas ? '질량과 기체 외피에 의해 형성된 구름층입니다. ' : '조성, 복사 평형 및 휘발성 물질의 상변화로 지표가 형성됩니다. ')
       + characteristics.join(', ') + ' 특성이 관측됩니다.',
   };
 }
 
-export type PlanetEnvironment = Pick<Planet, 'type' | 'appearance' | 'description' | 'temperatureC' | 'bondAlbedo' | 'atmosphere' | 'resources'>;
+export interface VolatileBudget {
+  total: Volatiles;
+  vapor: Volatiles;
+  condensed: Volatiles;
+  // Effective cold-trap temperature of the mixed reference atmosphere.
+  coldTrapK: number;
+}
+export type PlanetEnvironment = Pick<Planet, 'type' | 'appearance' | 'description' | 'temperatureC' | 'bondAlbedo' | 'atmosphere' | 'resources'> & {
+  volatileBudget?: VolatileBudget;
+  surfaceSurvey?: SurfaceSurvey;
+};
+
+function volatileMap(value: (species: Volatile) => number): Volatiles {
+  return Object.fromEntries(volatileSpecies.map(species => [species, value(species)])) as Volatiles;
+}
 
 export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, axisAu: number, seed: number, periodHours: number,
   orbitalClimate: { eccentricity: number; tiltDegrees: number } = { eccentricity: 0, tiltDegrees: 23.4 }): PlanetEnvironment {
@@ -188,24 +214,43 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   const inventoryPressure = clamp(gravityColumn * bulk.outgassing * bulk.atmosphereRetention, 1e-7, 180);
   const inertPressure = Math.max(1e-7, inventoryPressure * (.12 + .55 * (1 - bulk.activity)));
   const lightGas = bulk.atmosphereRetention ** 3 * bulk.envelopeFraction;
-  const partialsAt = (kelvin: number) => compositionFromPartials(gas ? {
-    hydrogen: .70, helium: .14, nitrogen: .001, argon: 0, oxygen: 0, ozone: 0,
-    water: Math.min(.04 * inventory.water, saturationBar('water', kelvin)),
-    methane: Math.min(.07 * inventory.methane, saturationBar('methane', kelvin)),
-    ammonia: Math.min(.03 * inventory.ammonia, saturationBar('ammonia', kelvin)),
-    carbonDioxide: Math.min(.002 * inventory.carbonDioxide, saturationBar('carbonDioxide', kelvin)),
-  } : {
-    hydrogen: inertPressure * lightGas, helium: inertPressure * lightGas * .16,
-    nitrogen: inertPressure * (1 - .8 * lightGas), argon: inertPressure * .012, oxygen: 0, ozone: 0,
-    water: Math.min(inventoryPressure * 4 * inventory.water, saturationBar('water', kelvin)),
-    methane: Math.min(inventoryPressure * inventory.methane, saturationBar('methane', kelvin)),
-    ammonia: Math.min(inventoryPressure * inventory.ammonia * .45, saturationBar('ammonia', kelvin)),
-    carbonDioxide: Math.min(inventoryPressure * (bulk.activity + .15) * inventory.carbonDioxide, saturationBar('carbonDioxide', kelvin)),
-  });
+  const gravity = 9.80665 * bulk.massEarth / (bulk.radiusKm / 6371) ** 2;
+  const kgPerBar = 1e5 / gravity;
+  // A finite, accessible near-surface reservoir; inventory is a seeded
+  // dimensionless abundance, not a bulk-planet mass fraction.
+  const available: GasColumns = {
+    hydrogen: inertPressure * lightGas * kgPerBar,
+    helium: inertPressure * lightGas * .16 * kgPerBar,
+    nitrogen: inertPressure * (1 - .8 * lightGas) * kgPerBar,
+    argon: inertPressure * .012 * kgPerBar,
+    water: Math.max(50, inventoryPressure * 4) * inventory.water * kgPerBar,
+    methane: Math.max(4, inventoryPressure) * inventory.methane * kgPerBar,
+    ammonia: Math.max(2, inventoryPressure * .45) * inventory.ammonia * kgPerBar,
+    carbonDioxide: Math.max(3, inventoryPressure * (bulk.activity + .15)) * inventory.carbonDioxide * kgPerBar,
+  };
+  const latitudeProfile = annualMeanInsolation(orbitalClimate.tiltDegrees);
+  const coldAnomaly = [...latitudeProfile].sort((a, b) => a - b)[6] - 1;
+  const coldTrap = (kelvin: number, pressureHint: number) => Math.max(20, kelvin
+    * (1 + (.12 + .36 / (1 + pressureHint ** .45)) * coldAnomaly));
+  const gasPhotosphere = (kelvin: number) => {
+    const mixed = compositionFromPartials({
+      hydrogen: .70, helium: .14, nitrogen: .001, argon: 0, oxygen: 0, ozone: 0,
+      water: Math.min(.04 * inventory.water, saturationBar('water', kelvin)),
+      methane: Math.min(.07 * inventory.methane, saturationBar('methane', kelvin)),
+      ammonia: Math.min(.03 * inventory.ammonia, saturationBar('ammonia', kelvin)),
+      carbonDioxide: Math.min(.002 * inventory.carbonDioxide, saturationBar('carbonDioxide', kelvin)),
+    });
+    return { pressureBar: mixed.pressure, composition: mixed.composition };
+  };
+  const surfacePartition = (kelvin: number, pressureHint: number) =>
+    partitionAtmosphere(available, volatileMap(species => saturationBar(species, coldTrap(kelvin, pressureHint))), gravity);
+  const partialsAt = (kelvin: number, pressureHint: number) => gas ? gasPhotosphere(kelvin) : surfacePartition(kelvin, pressureHint);
   let albedo = gas ? .32 : rockAlbedo, temperature = 278.3 * (flux * (1 - albedo)) ** .25;
   // Damped fixed-point iteration couples condensation, albedo and greenhouse opacity.
-  for (let i = 0; i < 18; i++) {
-    const { pressure, composition } = partialsAt(temperature);
+  let pressureHint = gas ? .85 : inertPressure;
+  for (let i = 0; i < 36; i++) {
+    const { pressureBar: pressure, composition } = partialsAt(temperature, pressureHint);
+    pressureHint = lerp(pressureHint, pressure, .5);
     const greenhouse = composition.reduce((sum, { gas, percent }) => sum
       + (gas === 'carbonDioxide' ? 1.4 : gas === 'water' ? .85 : gas === 'methane' ? .65 : gas === 'hydrogen' ? .12 : 0)
       * percent / 100 * pressure, 0);
@@ -219,10 +264,21 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
     const nextTemperature = (equilibrium ** 4 * (1 + .75 * Math.log1p(greenhouse)) + internal ** 4) ** .25;
     temperature = lerp(temperature, clamp(nextTemperature, 20, 3500), .35);
   }
-  const { pressure, composition } = partialsAt(temperature);
-  const pressureBar = Math.max(1e-7, pressure);
-  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours, 0, orbitalClimate.tiltDegrees);
-  const { terrain, type, description, resources } = characterizeSurface(bulk, model);
+  // Iterate pressure alone to reconcile the mixed column with the cold trap.
+  for (let i = 0; i < 24 && !gas; i++) pressureHint = lerp(pressureHint, surfacePartition(temperature, pressureHint).pressureBar, .5);
+  const partition = gas ? undefined : surfacePartition(temperature, pressureHint);
+  const { pressureBar, composition } = partition ?? gasPhotosphere(temperature);
+  const volatileBudget: VolatileBudget | undefined = partition ? {
+    total: volatileMap(species => available[species] ?? 0),
+    vapor: volatileMap(species => partition.vapor[species] ?? 0),
+    condensed: volatileMap(species => partition.condensed[species] ?? 0),
+    coldTrapK: coldTrap(temperature, pressureHint),
+  } : undefined;
+  const condensedInventory = volatileBudget ? volatileMap(species => volatileBudget.total[species] > 0
+    ? inventory[species] * volatileBudget.condensed[species] / volatileBudget.total[species] : 0) : undefined;
+  const model = physicalSurfaceModel(bulk, temperature, pressureBar, periodHours, 0, orbitalClimate.tiltDegrees,
+    condensedInventory, partition ? volatileMap(species => partition.partialBar[species] ?? 0) : undefined);
+  const { terrain, type, description, resources, survey } = characterizeSurface(bulk, model, seed);
   const aerosolDepth = clamp(Math.log1p(pressureBar) * (.015 + .16 * bulk.activity) + (gas ? .07 : 0), 0, 1.6);
   const atmosphere: PlanetAtmosphere = { pressureBar, composition, optics: { aerosols: {
     scaleHeightRatio: .2 + .35 * bulk.activity, opticalDepth550: aerosolDepth,
@@ -233,6 +289,6 @@ export function derivePlanetEnvironment(bulk: PlanetBulk, luminosity: number, ax
   return {
     type, appearance: { terrain, seed, physical: model,
       ...(model.liquid ? { liquidOptics: { refractiveIndex: substances[model.liquid].index, roughness: .09 } } : {}) }, description,
-    temperatureC: Math.round((temperature - 273.15) * 10) / 10, bondAlbedo: albedo, atmosphere, resources,
+    temperatureC: temperature - 273.15, bondAlbedo: albedo, atmosphere, resources, volatileBudget, surfaceSurvey: survey,
   };
 }
