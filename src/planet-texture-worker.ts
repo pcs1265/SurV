@@ -8,15 +8,20 @@ export interface PlanetTextureRequest {
   width: number;
 }
 
-export interface PlanetTextureResult {
-  key: string;
-  texture: ReturnType<typeof createGlobeTexture>;
-}
+export type PlanetTextureResult = { key: string; width: number } & (
+  { kind: 'ready'; texture: ReturnType<typeof createGlobeTexture> }
+  | { kind: 'error'; message: string }
+);
 
 self.addEventListener('message', async ({ data }: MessageEvent<PlanetTextureRequest>) => {
   const { key, appearance, width } = data;
-  const texture = await loadOrCreateTerrain(appearance, width);
-  const result: PlanetTextureResult = { key, texture };
-  const transfer = texture.faces ? [...texture.faces, ...(texture.liquidFaces ?? [])].map(face => face.buffer) : [texture.surface.buffer];
-  self.postMessage(result, { transfer });
+  try {
+    const texture = await loadOrCreateTerrain(appearance, width);
+    const result: PlanetTextureResult = { kind: 'ready', key, width, texture };
+    const transfer = texture.faces ? [...texture.faces, ...(texture.liquidFaces ?? [])].map(face => face.buffer) : [texture.surface.buffer];
+    self.postMessage(result, { transfer });
+  } catch (error) {
+    const result: PlanetTextureResult = { kind: 'error', key, width, message: String(error) };
+    self.postMessage(result);
+  }
 });

@@ -90,7 +90,15 @@ async function setup() {
     }
     throw Error('Frame was not submitted ' + JSON.stringify({ dpr: devicePixelRatio, frame: window.sample() }));
   };
-  await window.waitForFrame(s => s.reusedCapture);
+  // Texture refinement now includes small visible bodies. Wait until the
+  // worker has settled before asserting that an idle frame stays idle.
+  await window.waitForFrame(s => s && (() => {
+    const d=renderer.getTextureLodDiagnostics();
+    return !d.pending && (d.unavailable || d.bodies.every(b => b.target === undefined || b.width >= b.target));
+  })());
+  const beforeReuse = window.sample().frameTime;
+  renderer.requestSystemUpdate(() => pose(0));
+  await window.waitForFrame(s => s?.reusedCapture && s.frameTime !== beforeReuse);
   window.observe = async x => {
     const last = window.sample().frameTime;
     renderer.requestSystemUpdate(() => {

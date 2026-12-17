@@ -407,6 +407,8 @@ export function mountViewport(
       const blend = smoothStep(flight.elapsed / flight.duration);
       mapOpacity = flight.mapOpacity + (Number(nextView.view.kind === 'map') - flight.mapOpacity) * blend;
     }
+    const focus = nextView ?? currentView;
+    renderer.prioritizePlanetTexture(focus.view.kind === 'planet' ? focus.body.id : undefined);
     renderer.showOrbits(selectedBodyId ?? (lastPlanet ?? planets[0])?.id, mapOpacity);
     renderer.setCamera({ projection: 'perspective', verticalFov: navigationFov, center, ...pose }, elapsedHours);
     if (compactObject && currentView.view.kind === 'central') updateBlackHolePose(pose.position);
@@ -695,7 +697,6 @@ export function mountViewport(
       if (!body) return;
       const requested = nextView ?? currentView;
       if (requested?.view.kind === view.kind && requested.body === body) return;
-      if (view.kind === 'planet' && !('kind' in view.planet)) renderer.prioritizePlanetTexture(body.id);
       reframe = undefined;
       if (isMap() && !nextView) Object.assign(mapGoal, mapCamera);
       let initialFraming = view.kind === 'planet' ? initialPlanetFraming(view.planet, body) : defaultCentralView;

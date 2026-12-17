@@ -576,6 +576,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function drawScene(state: RenderFrame): boolean {
     const { progress, overview, flight, view, revision } = state;
     if (progress === 0 && overview) {
+      systemLayer.suspendTextureWork();
       localCapture = undefined;
       const previous = galaxyCapture;
       const last = previous?.frame;
@@ -659,6 +660,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   document.addEventListener('visibilitychange', () => {
     previousTime = undefined;
     if (document.hidden) {
+      systemLayer.suspendTextureWork();
+      localCapture = undefined;
       completion.reset(contextLost);
       performanceFrame = undefined;
       profiler.reset(contextLost);
@@ -729,6 +732,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       performanceFrame = undefined;
       invalidate();
     },
+    getTextureLodDiagnostics() { return systemLayer.textureLodDiagnostics; },
     getPerformanceSnapshot() {
       if (!performanceFrame || contextLost || failed) return undefined;
       if (gpuRenderer === undefined) {
@@ -749,6 +753,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
       destination = next;
+      if (!next || next === 'galaxy') systemLayer.suspendTextureWork();
       pendingPresentation = undefined;
       galaxyCapture = localCapture = undefined;
       completion.resetMetrics();

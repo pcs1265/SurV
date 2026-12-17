@@ -1,9 +1,18 @@
 import { createGlobeTexture } from './terrain';
-import type { PlanetAppearance } from './space-scene';
+import type { PlanetAppearance, Terrain as TerrainKind } from './space-scene';
+import { terrainTextureBytes } from './planet-texture-lod';
 
 type Terrain = ReturnType<typeof createGlobeTexture>;
 type Entry = { key: string; used: number; data: Terrain };
-const limits = { base: 2048, detail: 4 } as const;
+const limits = { base: 2048, detail: 48 } as const;
+const detailByteLimit = 48 * 1024 * 1024;
+
+function detailKeyBytes(key: IDBValidKey) {
+  try {
+    const [terrain, , , width] = JSON.parse(String(key)) as [TerrainKind, number, number, number];
+    return Number.isFinite(width) && width > 0 ? terrainTextureBytes(terrain, width, false) : detailByteLimit;
+  } catch { return detailByteLimit; }
+}
 type Store = keyof typeof limits;
 let database: Promise<IDBDatabase | undefined> | undefined;
 
@@ -69,27 +78,36 @@ async function write(store: Store, key: string, data: Terrain) {
       const transaction = db.transaction(store, 'readwrite');
       const entries = transaction.objectStore(store);
       entries.put({ key, used: Date.now(), data } satisfies Entry);
-      const count = entries.count();
-      count.onsuccess = () => {
-        let excess = count.result - limits[store];
-        if (excess <= 0) return;
+      function trim(excess: number, bytes: number) {
+        if (excess <= 0 && bytes <= detailByteLimit) return;
         const cursor = entries.index('used').openKeyCursor();
         cursor.onsuccess = () => {
           const item = cursor.result;
-          if (!item || excess <= 0) return;
+          if (!item || (excess <= 0 && bytes <= detailByteLimit)) return;
           entries.delete(item.primaryKey);
           excess--;
+          if (store === 'detail') bytes -= detailKeyBytes(item.primaryKey);
           item.continue();
         };
-      };
+      }
+      if (store === 'base') {
+        const count = entries.count();
+        count.onsuccess = () => trim(count.result - limits.base, 0);
+      } else {
+        // Read keys only, not full texture values. All existing v1 detail
+        // records already encode dimensions and terrain in their keys.
+        const keys = entries.getAllKeys();
+        keys.onsuccess = () => trim(keys.result.length - limits.detail,
+          keys.result.reduce<number>((sum, key) => sum + detailKeyBytes(key), 0));
+      }
       transaction.oncomplete = transaction.onerror = transaction.onabort = () => resolve();
     } catch { resolve(); }
   });
 }
 
 export async function loadOrCreateTerrain(appearance: PlanetAppearance, width: number): Promise<Terrain> {
-  // The two pools bound storage independently: at supported resolutions the
-  // detail pool holds at most four full maps, and the base pool only 64-wide maps.
+  // Keep tiny base maps separate from detail; detail storage is bounded
+  // by both entry count and uncompressed texel bytes.
   const store = width === 64 ? 'base' : 'detail';
   const key = terrainCacheKey(appearance, width);
   const cached = await read(store, key);

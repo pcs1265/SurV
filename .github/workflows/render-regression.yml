@@ -118,6 +118,11 @@ jobs:
             budget: 20000
             timeout: 90
             gpu: true
+          - name: planet-texture-lod
+            page: planet-texture-lod-smoke
+            budget: 45000
+            timeout: 180
+            gpu: true
           - name: asteroid-density
             page: asteroid-density-smoke
             budget: 10000
@@ -160,9 +165,14 @@ jobs:
           if [ "$GPU" = true ]; then
             flags+=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
           fi
-          timeout "${TIMEOUT}s" "$chrome" "${flags[@]}" \
-            --virtual-time-budget="$BUDGET" --dump-dom "$url" \
-            > test-results/result.html 2> test-results/chrome.log
+          if [ "$PAGE" = planet-texture-lod-smoke ]; then
+            # Worker computation and IndexedDB require real time.
+            timeout "${TIMEOUT}s" env CHROME_BIN="$chrome" SURV_TEST_URL="$url" node tests/browser/planet-texture-lod.mjs
+          else
+            timeout "${TIMEOUT}s" "$chrome" "${flags[@]}" \
+              --virtual-time-budget="$BUDGET" --dump-dom "$url" \
+              > test-results/result.html 2> test-results/chrome.log
+          fi
           cat test-results/result.html
           grep -F '<pre id="result">PASS:' test-results/result.html
       - uses: actions/upload-artifact@v4
