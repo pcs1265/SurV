@@ -23,9 +23,9 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
   const pixelSize = { value: .001 };
   // The back faces supply one ray per pixel even if the camera enters the slab.
   const geometry = new BoxGeometry(2 * ring.outer, 1, 2 * ring.outer);
-  const material = new ShaderMaterial({
+  const createMaterial = (behind: boolean) => new ShaderMaterial({
     uniforms: {
-      ...optics, ringProfileMap: { value: profile }, ringBounds: { value: bounds }, pixelSize,
+      ...optics, behind: { value: behind }, ringProfileMap: { value: profile }, ringBounds: { value: bounds }, pixelSize,
     },
     side: BackSide, transparent: true, depthWrite: false,
     blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
@@ -45,9 +45,9 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
       varying vec3 localPoint, viewPoint;
       uniform mat3 viewToBody;
       uniform mat4 projectionMatrix;
-      uniform bool perspective;
+      uniform bool perspective, behind;
       uniform vec3 sunDirection[2], sunlight[2], ringBounds;
-      uniform float bodyRadius, pixelSize;
+      uniform float bodyRadius, pixelSize, atmosphereRadius;
       uniform int solarCount;
       ${eclipseShader}
       uniform float radianceScale, planetGain;
@@ -95,14 +95,19 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
           end = min(end, max(slab.x, slab.y));
         } else if (abs(localPoint.y) > halfHeight) discard;
         if (perspective) end = min(end, length(viewPoint) / bodyRadius);
+        // Distances increase toward the eye. Split chords crossing the
+        // atmosphere at closest approach, inside the empty ring hole.
+        // The shell then attenuates only the far arc, even for edge-on rays.
+        float middle = -dot(localPoint, eye);
+        vec3 closest = localPoint + middle * eye;
+        float impact2 = dot(closest, closest);
+        if (impact2 < atmosphereRadius * atmosphereRadius) {
+          if (behind) end = min(end, middle);
+          else start = max(start, middle);
+        } else if (behind) discard;
         if (end <= start) discard;
         vec3 front = localPoint + eye * end;
         float span = end - start;
-        // Clip the far arc against the opaque globe for near-coplanar rays.
-        float t = dot(front, eye);
-        float globe = 1. - dot(front,front) + t*t;
-        if (globe > 0. && t > 0.) span = min(span, t - sqrt(globe));
-        if (span <= 0.) discard;
         vec4 clip = projectionMatrix * vec4(viewPoint + viewEye * (bodyRadius * end), 1.);
         gl_FragDepth = clamp(.5 + .5 * clip.z / max(clip.w, 1.e-7), 0., 1.);
 
@@ -177,7 +182,13 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
         gl_FragColor = vec4(min(vec3(16000.), captured), accumulatedOpacity * coverage);
       }`,
   });
+  // Both passes share all live optical uniforms and textures. The opaque
+  // surface/deck already writes depth before either transparent pass.
+  const material = createMaterial(false);
   const mesh = new Mesh(geometry, material);
+  const farArc = new Mesh(geometry, createMaterial(true));
+  farArc.renderOrder = -1;
+  mesh.add(farArc);
   mesh.renderOrder = 1;
   return {
     mesh, outer: ring.outer, bounds, profile, transmission,
@@ -190,6 +201,7 @@ export function createPlanetRing(ring: NonNullable<ScenePlanet['ring']>, optics:
       profile.dispose();
       transmission.dispose();
       geometry.dispose();
+      farArc.material.dispose();
       material.dispose();
     },
   };

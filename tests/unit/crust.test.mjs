@@ -52,3 +52,19 @@ test('solid surface labels cannot switch terrain or mountain generators', () => 
   for (const terrain of ['rock', 'ice', 'desert'])
     assert.deepEqual(createTexture({ ...a, terrain }, 64, 32), pixels);
 });
+
+test('convergent belts avoid repeated steep crests across plate densities', () => {
+  for (const [seed, count] of [[19,8], [39,22], [108,40], [571,16]]) {
+    const slopes = [];
+    for (let i = 0; i < 6000; i++) {
+      const y = 2*(i+.5)/6000-1, radius = Math.sqrt(1-y*y), angle = i*2.39996;
+      const ridge = a => crustAt(seed, radius*Math.cos(a), y, radius*Math.sin(a), count).ridge;
+      if (ridge(angle) <= .1) continue;
+      // Central difference per radian of arc, correcting for latitude.
+      slopes.push(Math.abs(ridge(angle+.002)-ridge(angle-.002))/(.004*radius));
+    }
+    assert.ok(slopes.length > 500, 'uplift belts must still be present');
+    slopes.sort((a,b) => a-b);
+    assert.ok(slopes[Math.floor(.95*slopes.length)] < 7, 'excessive short-wave ridge relief');
+  }
+});

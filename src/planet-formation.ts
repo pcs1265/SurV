@@ -1,7 +1,6 @@
 import { condensedRadiusKm, interior, retainedEnvelope, boundaryDynamics, type BoundaryForcing } from './planet-dynamics';
 import type { Planet } from './planets';
 import { gases, type PlanetAtmosphere } from './atmosphere';
-import type { Vec3 } from './space-scene';
 import { annualMeanInsolation, latitudeInsolation, meanOrbitalFlux } from './planet-insolation';
 import { partitionAtmosphere, type GasColumns } from './volatile-cycle';
 import { prepareSurfaceSurvey, surveyPhysicalSurface, type SurfaceSurvey } from './physical-terrain';
@@ -38,6 +37,7 @@ export function surfacePhase(species: Volatile, kelvin: number, pressureBar: num
 }
 
 export interface PlanetBulk {
+  ageYears?: number;
   massEarth: number;
   radiusKm: number;
   ironFraction: number;
@@ -53,6 +53,7 @@ export interface PlanetBulk {
 // Rendering inputs derived from composition and the solved reference climate.
 // The renderer's terrain enum is a storage/mesh compatibility selector only.
 export interface PhysicalSurface {
+  ageYears?: number;
   version: 2;
   body: ReturnType<typeof interior>;
   climate: ReturnType<typeof boundaryDynamics>;
@@ -75,7 +76,6 @@ export interface PhysicalSurface {
   biosphere?: number;
   seaLevel: number;
   reliefScale: number;
-  gasColor: Vec3;
 
 }
 
@@ -173,16 +173,13 @@ export function physicalSurfaceModel(bulk: PlanetBulk, temperature: number, pres
   const body = interior(bulk);
   const climate = boundaryDynamics(body, bulk.radiusKm, pressureBar, temperature, periodHours, forcing);
   const inventory = bulk.volatileInventory;
-  const methane = forcing.composition?.find(entry=>entry.gas==='methane')?.percent ?? 0;
-  const absorption = 1-Math.exp(-methane*pressureBar*30/body.gravity);
   const model: PhysicalSurface = {
-    version: 2, body, climate, radiusKm: bulk.radiusKm, meanTemperatureK: temperature, pressureBar,
+    version: 2, body, climate, radiusKm: bulk.radiusKm, ageYears:bulk.ageYears, meanTemperatureK: temperature, pressureBar,
     temperatureContrast: climate.contrast,
     latitudeInsolation: latitudeProfile, obliquityDegrees: tiltDegrees,
     ironFraction: bulk.ironFraction, iceFraction: bulk.iceFraction, oxidation: bulk.oxidation,
     activity: bulk.activity, volatileInventory: inventory, condensedInventory, vaporPartialBar, liquids: [], biosphere,
     seaLevel: .28, reliefScale: body.reliefScale,
-    gasColor: [lerp(193, 78, absorption), lerp(157, 171, absorption), lerp(122, 220, absorption)],
   };
   if (!body.buried) {
     model.liquids = potentialLiquids(model);

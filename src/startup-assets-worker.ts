@@ -9,6 +9,7 @@ const surfaceAssetKey = (appearance: PlanetAppearance) =>
 export type InitialDetail = { appearance: PlanetAppearance; width: number };
 export type StartupRequest =
   | { kind: 'prepare'; appearances: PlanetAppearance[]; detail?: InitialDetail }
+  | { kind: 'base'; appearance: PlanetAppearance }
   | { kind: 'column'; id: number; key: string };
 
 export type StartupResponse =
@@ -95,7 +96,9 @@ function send(message: StartupResponse, transfer: Transferable[] = []) {
 }
 
 async function prepare(appearances: PlanetAppearance[], detail?: InitialDetail) {
-  const surfaces = new Map(appearances.map(appearance => [surfaceAssetKey(appearance), appearance]));
+  // Retain column preloading, but simulate solids only on demand.
+  const surfaces = new Map<string, PlanetAppearance>();
+  if (detail) surfaces.set(surfaceAssetKey(detail.appearance), detail.appearance);
   // Physical profiles now vary by planet. Precompute only a bounded first
   // set; generate other columns lazily when a system is visited.
   const columns = [...new Set(appearances.map(appearanceColumnKey).filter(key => (JSON.parse(key)[0] as number) > 1))]
@@ -147,6 +150,10 @@ self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
   void (async () => {
     if (data.kind === 'prepare') {
       await prepare(data.appearances, data.detail);
+    } else if (data.kind === 'base') {
+      const terrain=await loadOrCreateTerrain(data.appearance,64);
+      const buffers=terrain.faces ? [...terrain.faces,...(terrain.liquidFaces ?? [])] : [terrain.surface!];
+      send({kind:'surface',key:surfaceAssetKey(data.appearance),data:terrain},buffers.map(f=>f.buffer as ArrayBuffer));
     } else {
       const cached = await cacheRead(data.key);
       let column: Uint16Array | undefined;

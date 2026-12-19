@@ -72,12 +72,18 @@ test('ring disposal detaches the mesh and releases its GPU resources', async () 
   assert.equal(ring.mesh.visible, true);
   assert.equal(ring.mesh.material.uniforms.pixelSize.value, .005);
   assert.equal(ring.mesh.material.uniforms.ringProfileMap.value, ring.profile);
+  const [farArc] = ring.mesh.children;
+  assert.ok(farArc.renderOrder < 0 && ring.mesh.renderOrder > 0);
+  assert.equal(farArc.material.uniforms.behind.value, true);
+  assert.equal(ring.mesh.material.uniforms.behind.value, false);
+  assert.equal(farArc.material.uniforms.pixelSize, ring.mesh.material.uniforms.pixelSize);
+  assert.equal(farArc.geometry, ring.mesh.geometry);
   let releases = 0;
-  for (const resource of [ring.mesh.geometry, ring.mesh.material, ring.profile, ring.transmission]) {
+  for (const resource of [ring.mesh.geometry, ring.mesh.material, farArc.material, ring.profile, ring.transmission]) {
     resource.addEventListener('dispose', () => releases++);
   }
   ring.dispose();
-  assert.equal(releases, 4);
+  assert.equal(releases, 5);
   assert.equal(group.children.length, 0);
 });
 

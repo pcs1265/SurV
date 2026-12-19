@@ -1,3 +1,5 @@
+import { tangentFraction } from './atmosphere-grid';
+import { displacementScale } from './atmospheric-vortices';
 import { thermalShader } from './thermal-radiance';
 import { eclipseShader } from './eclipse';
 import { ringResolution, stepsPerOctave, transmissionLayers } from './ring-profile';
@@ -217,17 +219,18 @@ const optics = /* glsl */ `
     }
     return transmission;
   }
-  // Longitude drift in turns and the gas deck's weather phase in radians.
-  uniform vec2 atmosphereMotion;
+  uniform vec3 deckReflectance;
+  uniform float deckWeatherRow;
+  uniform float flowRow;
   uniform float jetWaveNumber;
 
+  uniform sampler2D weatherMap;
+  uniform bool weatherReady;
+  uniform bool cloudDetail;
+  uniform vec2 cloudRotation;
+  // Atlas width, rows per cloud layer, and total atlas height in texels.
+  uniform vec3 weatherGrid;
   #if ATMOSPHERE_LAYERS > 0
-    uniform sampler2D weatherMap;
-    uniform bool weatherReady;
-    uniform bool cloudDetail;
-    uniform vec2 cloudRotation;
-    // Atlas width, rows per cloud layer, and total atlas height in texels.
-    uniform vec3 weatherGrid;
     uniform float weatherRows[ATMOSPHERE_LAYERS];
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
@@ -253,13 +256,30 @@ const optics = /* glsl */ `
       asin(clamp(-direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
   }
 
-  vec2 cloudUv(vec3 direction, float drift, float phase) {
+  vec2 weatherUv(vec2 uv, float row) {
+    return vec2(uv.x + 0.5 / weatherGrid.x,
+      (row + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z);
+  }
+
+  vec3 parcelDirection(vec3 direction, vec2 uv) {
+    if (!weatherReady || flowRow < 0.0) return direction;
+    vec3 packedFlow = textureLod(weatherMap,weatherUv(uv,flowRow),0.0).rgb;
+    vec3 delta = (255.0*packedFlow-128.0)*${displacementScale / 127};
+    return normalize(direction + vec3(delta.z,-delta.y,delta.x));
+  }
+
+  vec3 deepAlbedo(vec3 direction) {
     vec2 uv = terrainUv(direction);
-    float latitudeWarp = sin(asin(clamp(-direction.y,-1.0,1.0)) * jetWaveNumber + phase);
-    float poleFade = 1.0 - direction.y * direction.y;
-    uv.x += drift + poleFade * 0.075 * latitudeWarp / max(1.0, jetWaveNumber);
-    uv.y += 0.002 * poleFade * sin(dot(direction, vec3(9.0, 4.0, 7.0)) + phase);
-    return uv;
+    vec2 size = vec2(textureSize(terrain, 0));
+    vec2 origin = terrainUv(parcelDirection(direction,uv));
+    vec2 center = (origin * vec2(size.x, size.y-1.0) + 0.5) / size;
+    vec3 base = sRGBTransferEOTF(textureLod(terrain, center, 0.0)).rgb;
+    if (weatherReady && deckWeatherRow >= 0.0) {
+      float particles = textureLod(weatherMap, weatherUv(origin, deckWeatherRow), 0.0).a;
+      float change = (255.0 * particles - 128.0) / 127.0;
+      base = mix(base, vec3(step(0.0, change)), abs(change));
+    }
+    return base * deckReflectance;
   }
 
   uniform float sampleQuality;
@@ -307,9 +327,7 @@ const optics = /* glsl */ `
     }
 
     vec3 cloudWeather(vec2 baseUv, vec3 rotatedParcel, int layer, float sampleHeight) {
-      vec2 uv = baseUv;
-      uv.x += 0.5 / weatherGrid.x;
-      uv.y = (weatherRows[layer] + 0.5 + uv.y * (weatherGrid.y - 1.0)) / weatherGrid.z;
+      vec2 uv = weatherUv(baseUv, weatherRows[layer]);
       // The atlas has no mipmaps and is sampled inside divergent ray loops.
       vec3 weather = textureLod(weatherMap, uv, 0.0).rgb;
       // The detail perturbation of weather.g is bounded by +/- 0.11.
@@ -326,7 +344,7 @@ const optics = /* glsl */ `
         float shear = float(gasGiant) * smoothstep(0.0, 12.0, jetWaveNumber);
         float a = shear * .24 * sin(rotatedParcel.y * jetWaveNumber);
         vec2 advected = mat2(cos(a),sin(a),-sin(a),cos(a)) * rotatedParcel.xz;
-        vec3 parcel = vec3(advected.x, rotatedParcel.y*(1.0+2.0*shear), advected.y) + float(layer)*2.74;
+        vec3 parcel = vec3(advected.x, rotatedParcel.y*(1.0+2.0*shear), advected.y) + 32.0 * (layerParameters[layer].x - 1.0);
         float eddy = cloudNoise(parcel * 81.0);
         float wisps = cloudNoise(parcel * 227.0 + 1.8 * eddy);
         float detail = 0.68 * eddy + 0.32 * wisps - 0.5;
@@ -361,8 +379,10 @@ const optics = /* glsl */ `
         float radius = parameters.x + parameters.w * 0.45;
         float depth = -towardSun + sqrt(max(0.0, radius * radius - impactSquared));
         vec3 normal = normalize(bodyGround + depth * bodySun);
-        vec3 parcel = cloudDetail ? rotatedCloudParcel(normal) : normal;
-        float coverage = cloudWeather(terrainUv(normal), parcel, layer, -1.0).r;
+        vec3 origin = parcelDirection(normal,terrainUv(normal));
+        vec2 uv = terrainUv(origin);
+        vec3 parcel = cloudDetail ? rotatedCloudParcel(origin) : origin;
+        float coverage = cloudWeather(uv, parcel, layer, -1.0).r;
         column += -log(max(0.025, 1.0 - coverage * parameters.z)) / max(0.2, dot(normal, bodySun));
       }
       return column;
@@ -428,8 +448,9 @@ const optics = /* glsl */ `
         vec2 normalSun=along/r;
         #if ATMOSPHERE_CLOUDS == 1
           vec3 direction=normalize(frame.bodyClosest+z*frame.bodySlope);
-          vec2 uv=terrainUv(direction);
-          vec3 parcel=cloudDetail?rotatedCloudParcel(direction):direction;
+          vec3 origin=parcelDirection(direction,terrainUv(direction));
+          vec2 uv=terrainUv(origin);
+          vec3 parcel=cloudDetail?rotatedCloudParcel(origin):origin;
         #endif
         #if ATMOSPHERE_AURORAS == 1
           vec3 magnetic=normalize(frame.magneticClosest+z*frame.magneticSlope);
@@ -558,8 +579,7 @@ const optics = /* glsl */ `
       if(gasGiant){
         // A textured deck changes the endpoint weight even in clear gas.
         float z=farSide?mix(front,end,.25):mix(front,end,.75);
-        vec2 uv=cloudUv(normalize(frame.bodyClosest+z*frame.bodySlope),atmosphereMotion.x,atmosphereMotion.y);
-        deckWeight=gasWeight*sRGBTransferEOTF(textureLod(terrain,uv,0.0)).rgb;
+        deckWeight=gasWeight*deepAlbedo(normalize(frame.bodyClosest+z*frame.bodySlope));
       }
       if(firstInterval||hasCloud||previousCloud||gasGiant){
         float radius=clamp(sqrt(max(0.0,ray.radialSquared+front*front)),groundRadius(),atmosphereRadius);
@@ -602,6 +622,17 @@ const optics = /* glsl */ `
 // so texture reconstruction never mixes the foreground with the far limb.
 const atmosphereAtlasCoordinates = /* glsl */ `
   uniform vec3 atmosphereAtlasSize;
+  const float tangentFraction = ${tangentFraction};
+  float diskDistance(float projected) {
+    float gap = 1.0-projected;
+    return gap >= tangentFraction ? projected/(1.0+tangentFraction)
+      : 1.0-2.0*sqrt(max(0.0,gap)*tangentFraction)/(1.0+tangentFraction);
+  }
+  float projectedRadius(float distanceInDisk) {
+    float scaled = distanceInDisk*(1.0+tangentFraction);
+    float gap = max(0.0,1.0+tangentFraction-scaled);
+    return scaled <= 1.0-tangentFraction ? scaled : min(.999999,1.0-gap*gap/(4.0*tangentFraction));
+  }
   const float atmosphereTau = 6.283185307179586;
   uniform mat3 atmosphereAtlasFrame;
 `;
@@ -623,18 +654,18 @@ const atmosphereAtlasSampling = /* glsl */ `
       if (radius >= atmosphereRadius || scatteringShellCount <= 0)
         return AtmosphereSample(vec3(0.0), vec3(1.0));
       vec3 local = transpose(atmosphereAtlasFrame) * ray.closestPoint;
-      float u = radius > 1e-6 ? fract(atan(local.y, local.x) / atmosphereTau) : 0.0;
       float inner = minimumLookupRadius();
       float disk = atmosphereAtlasSize.y, limb = atmosphereAtlasSize.z;
-      float row;
+      vec2 uv;
       if (radius < inner) {
-        float radial = asin(clamp(radius / inner, 0.0, 1.0)) * (4.0 / atmosphereTau);
-        row = 0.5 + (disk - 1.0) * radial;
+        vec2 dir = local.xy/max(1.e-12,length(local.xy));
+        vec2 p = dir*diskDistance(radius/inner)*(disk-1.0);
+        float tile = p.y < 0.0 ? 2.0*disk-1.0 : 0.0;
+        uv = vec2(tile+disk-0.5+p.x,0.5+abs(p.y))/vec2(atmosphereAtlasSize.x,disk+limb);
       } else {
         float radial = sqrt(clamp((radius - inner) / (atmosphereRadius - inner), 0.0, 1.0));
-        row = disk + 0.5 + (limb - 1.0) * radial;
+        uv = vec2(fract(atan(local.y,local.x)/atmosphereTau),(disk+0.5+(limb-1.0)*radial)/(disk+limb));
       }
-      vec2 uv = vec2(u, row / (disk + limb));
       vec3 light = decodeRadiance(textureLod(atmosphereLightAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
       vec3 transmission = textureLod(atmosphereTransmissionAtlas, uv, 0.0).rgb;
       stellar[0] = decodeRadiance(textureLod(atmospherePrimaryAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
@@ -671,12 +702,26 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
     float row = gl_FragCoord.y - 0.5;
     bool throughLimb = row >= disk;
     float inner = minimumLookupRadius();
-    float radial = throughLimb ? (row - disk) / (atmosphereAtlasSize.z - 1.0) : row / (disk - 1.0);
-    float radius = throughLimb ? mix(inner, atmosphereRadius, radial * radial)
-      : inner * sin(min(radial, 0.999) * (0.25 * atmosphereTau));
-    float angle = gl_FragCoord.x * atmosphereTau / atmosphereAtlasSize.x;
+    float radius;
+    vec2 unit;
+    if (throughLimb) {
+      float radial = (row-disk)/(atmosphereAtlasSize.z-1.0);
+      radius = mix(inner,atmosphereRadius,radial*radial);
+      float angle = gl_FragCoord.x*atmosphereTau/atmosphereAtlasSize.x;
+      unit = vec2(cos(angle),sin(angle));
+    } else {
+      float width = 2.0*disk-1.0;
+      if (gl_FragCoord.x>=2.0*width) discard;
+      bool lower = gl_FragCoord.x>=width;
+      vec2 p = vec2(gl_FragCoord.x-(lower?width:0.0)-disk+0.5,lower?-row:row);
+      float r = length(p);
+      // Keep the entire bilinear footprint, including the last diagonal.
+      if (r>disk-1.0+1.415) discard;
+      radius = inner*projectedRadius(r/(disk-1.0));
+      unit = r>0.0 ? p/r : vec2(1.0,0.0);
+    }
     mat3 frame = atmosphereAtlasFrame;
-    vec3 radialDirection = frame * vec3(cos(angle), sin(angle), 0.0);
+    vec3 radialDirection = frame*vec3(unit,0.0);
     float slope = perspective ? min(0.99999, radius * bodyRadius / length(centerInView)) : 0.0;
     float forward = sqrt(1.0 - slope * slope);
     ViewRay ray = ViewRay(-(forward * frame[2] + slope * radialDirection),

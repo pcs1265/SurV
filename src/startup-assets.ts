@@ -15,6 +15,7 @@ export function createStartupAssets() {
   let finish: (() => void) | undefined;
   let fail: ((error: Error) => void) | undefined;
   let progress: ((completed: number, total: number) => void) | undefined;
+  const bases = new Map<string, { promise:Promise<void>; resolve:()=>void; reject:(error:Error)=>void }>();
   const pending = new Map<number, { resolve: (data: Uint16Array) => void; reject: (error: Error) => void }>();
 
   function rejectAll(error: Error) {
@@ -24,6 +25,8 @@ export function createStartupAssets() {
     finish = fail = undefined;
     for (const request of pending.values()) request.reject(error);
     pending.clear();
+    for (const request of bases.values()) request.reject(error);
+    bases.clear();
   }
 
   return {
@@ -35,7 +38,11 @@ export function createStartupAssets() {
         progress = onProgress;
         worker = new Worker(new URL('./startup-assets-worker.ts', import.meta.url), { type: 'module' });
         worker.addEventListener('message', ({ data }: MessageEvent<StartupResponse>) => {
-          if (data.kind === 'surface') surfaces.set(data.key, data.data);
+          if (data.kind === 'surface') {
+            surfaces.set(data.key,data.data);
+            bases.get(data.key)?.resolve();
+            bases.delete(data.key);
+          }
           else if (data.kind === 'detail') detailedSurfaces.set(data.key, data.data);
           else if (data.kind === 'column-preloaded') columns.set(data.key, data.data);
           else if (data.kind === 'progress') progress?.(data.completed, data.total);
@@ -58,6 +65,18 @@ export function createStartupAssets() {
         worker.addEventListener('messageerror', () => rejectAll(new Error('Resource worker message failed')));
         worker.postMessage({ kind: 'prepare', appearances, detail } satisfies StartupRequest);
       });
+    },
+    loadBase(appearance: PlanetAppearance) {
+      const key=surfaceAssetKey(appearance);
+      if (surfaces.has(key)) return Promise.resolve();
+      const existing=bases.get(key);
+      if (existing) return existing.promise;
+      if (!worker) return Promise.reject(new Error('Resource worker is unavailable'));
+      let finish!:()=>void, fail!:(error:Error)=>void;
+      const promise=new Promise<void>((resolve,reject)=>{finish=resolve;fail=reject;});
+      bases.set(key,{promise,resolve:finish,reject:fail});
+      worker.postMessage({kind:'base',appearance} satisfies StartupRequest);
+      return promise;
     },
     loadColumn(key: string) {
       const resident = columns.get(key);

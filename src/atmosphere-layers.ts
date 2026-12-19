@@ -1,4 +1,4 @@
-import { auroraCurtainCount, initialAuroraState, initialCloudState, auroraWidth } from './atmosphere-simulation';
+import { auroraCurtainCount, initialAuroraState, createAtmosphereSimulation, auroraWidth } from './atmosphere-simulation';
 import type { AtmosphereLayer, AtmosphereOptics, PlanetAppearance } from './space-scene';
 import { magneticAxis } from './space-weather';
 import { mix, TAU } from './spherical-noise';
@@ -14,8 +14,10 @@ export function orderedAtmosphereLayers(atmosphere?: Pick<AtmosphereOptics, 'lay
 
 export function createAtmosphereTexture(
   layers: readonly AtmosphereLayer[], planet: PlanetAppearance, width = layerTextureWidth, height = layerTextureHeight,
+  weather = createAtmosphereSimulation(layers, planet),
 ) {
   const { seed } = planet;
+  weather.advance(0, false);
   const mask = new Uint8Array(width * height * layers.length * layerTextureChannels);
   const longitude = Array.from({ length: width }, (_, column) => {
     const angle = column * TAU / width;
@@ -27,7 +29,10 @@ export function createAtmosphereTexture(
     const profile = auroraMorphology(hydrogen);
     const arcs = layer.kind === 'aurora' && layer.intensity > 0 ? initialAuroraState(layerSeed, hydrogen) : undefined;
     if (layer.kind === 'aurora' && !arcs) continue;
-    const clouds = layer.kind === 'cloud' ? initialCloudState(layer, layerSeed, planet) : undefined;
+    const clouds = layer.kind === 'cloud' ? {
+      width: weather.width, height: weather.cloudRows,
+      data: weather.data.subarray(weather.layerRows[index]*weather.width*4),
+    } : undefined;
     const { tilt, azimuth } = magneticAxis(seed);
     const ct = Math.cos(tilt), st = Math.sin(tilt), ca = Math.cos(azimuth), sa = Math.sin(azimuth);
     for (let row = 0; row < height; row++) {

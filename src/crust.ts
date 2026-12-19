@@ -23,8 +23,8 @@ export function crustAt(seed: number, x: number, y: number, z: number, count = 2
     cached = { seed, plates: platesFor(seed, count) };
   }
   const { plates } = cached;
-  const warp = (s: number) => .31 * (noise(x*2.7,y*2.7,z*2.7,s)-.5)
-    + .065 * (noise(x*10,y*10,z*10,s+13)-.5);
+  const warp = (s: number) => .105 * (noise(x*2.7,y*2.7,z*2.7,s)-.5)
+    + .015 * (noise(x*10,y*10,z*10,s+13)-.5);
   const a = x + warp(seed+71), b = y + warp(seed+113), c = z + warp(seed+157);
   let nearest = -Infinity;
   for (const p of plates) nearest = Math.max(nearest, a*p.x + b*p.y + c*p.z);
@@ -47,10 +47,18 @@ export function crustAt(seed: number, x: number, y: number, z: number, count = 2
   const continental = fractalNoise(a,b,c,seed,1.65);
   const regional = fractalNoise(a,b,c,seed+97,5);
   const coast = fractalNoise(a,b,c,seed+193,18)-.5;
-  const detail = fractalNoise(a,b,c,seed+311,64)-.5;
-  const base = .72*continental + .28*regional + .105*buoyancy/sum + .095*coast + .035*detail;
+  const detail = fractalNoise(x,y,z,seed+311,64)-.5;
+  // Broad depressions accumulate sediment. Exposed uplands retain
+  // small-scale relief, without distorting the high frequencies.
+  const province = .72*continental + .28*regional + .105*buoyancy/sum;
+  const high = Math.min(1, Math.max(0, (province-.36)/.24));
+  const exposure = high*high*(3-2*high);
+  const base = province + (.18+.82*exposure)*(.051*coast + .012*detail)
+    - .042*(1-exposure);
   const compression = Math.tanh(8*convergence/(sum*sum));
-  const folds = 1 - Math.abs(2*noise(a*29,b*29,c*29,seed+629)-1);
-  const ridge = Math.max(0,compression) * (.33 + .67*folds*folds);
+  // Plate convergence sets the belt geometry. Vary its amplitude with
+  // existing regional relief. Folding noise about its midpoint would
+  // turn every crossing of that contour into a sharp, connected crest.
+  const ridge = Math.max(0, compression) * (.49 + .24*regional + .12*coast);
   return { base, ridge, displacement: .26*ridge + .085*Math.min(0,compression) };
 }

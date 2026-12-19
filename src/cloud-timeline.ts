@@ -1,28 +1,30 @@
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
-import { createCloudField } from './cloud-field';
+import { createCloudColumn, type CloudReplay } from './cloud-field';
 
 const blockSteps = 64;
 const overlapSteps = 8;
 const warmupSteps = 72;
 
-type CloudField = ReturnType<typeof createCloudField>;
+type CloudLayer = Extract<AtmosphereLayer, { kind: 'cloud' }>;
+type CloudField = ReturnType<typeof createCloudColumn>;
 
 // Canonical overlapping replay windows. Any requested clock position has
 // the same result regardless of navigation, playback rate or seek history.
 // Blend the two physical trajectories before the next window begins to
 // avoid a discontinuity. The time window is a bounded memory approximation.
-export function createCloudTimeline(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number,
+export function createCloudTimeline(input: CloudLayer | readonly CloudLayer[], seed: number,
   planet: PlanetAppearance, width: number, height: number) {
   // Every block of this timeline has identical geometry and circulation.
   // Keep the immutable trajectory map while replacing the prognostic state.
-  const replay = {};
+  const layers = 'kind' in input ? [input] : input;
+  const replay: CloudReplay[] = [];
   const models = new Map<number, { tick: number; field: CloudField }>();
-  const scratch = new Uint8Array(width * height * 4);
+  const scratch = new Uint8Array(Math.max(1,layers.length) * width * height * 4);
   function at(block: number, whole: number) {
     const target = whole + 1;
     let state = models.get(block);
     if (!state || state.tick > target) {
-      state = { tick: block * blockSteps - warmupSteps - 1, field: createCloudField(layer, seed, planet, width, height, replay) };
+      state = { tick: block * blockSteps - warmupSteps - 1, field: createCloudColumn(layers, seed, planet, width, height, replay) };
       models.set(block, state);
     }
     while (state.tick < target) state.field.step(++state.tick);

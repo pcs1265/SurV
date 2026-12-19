@@ -24,9 +24,18 @@ try{
   document.body.append(renderer.domElement);
   renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
   const gl=renderer.getContext();
-  const p=planets.find(p=>p.id==='selene')??planets[0],appearance=planetAppearance(p),key=surfaceAssetKey(appearance);
+  const id=new URLSearchParams(location.search).get('planet')??'selene';
+  const geology=new URLSearchParams(location.search).has('geology');
+  let p=planets.find(p=>p.id===id);
+  if(geology && !p){
+    const {systems}=await import('/src/galaxy.ts');
+    const {companionsOf}=await import('/src/system-simulation.ts');
+    const system=systems.find(s=>s.name===new URLSearchParams(location.search).get('system'));
+    p=system.planets.flatMap(parent=>companionsOf(system,parent).moons).find(m=>m.id===id);
+  }
+  const appearance='parent' in p?p.appearance:planetAppearance(p),key=surfaceAssetKey(appearance);
   status('generating real surface');
-  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,512)]]),
+  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,geology?1024:512)]]),
     loadColumn:async key=>createAtmosphereColumnData(key)};
   const policy=createRadiancePolicy();policy.setMode('hdr');
   hdr=createHdrPipeline(renderer,{depthBuffer:true});
@@ -58,14 +67,16 @@ try{
     gl.finish();
     if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL draw error');
   }
+  if(!geology || appearance.atmosphere?.layers?.some(l=>l.kind==='cloud')){
   status('waiting for actual weather uniform');
   const deadline=performance.now()+240000;
   do{draw(view,true);if(!weatherReady)await pause(250);}while(!weatherReady&&performance.now()<deadline);
   if(!weatherReady)throw Error('Weather atlas not submitted; refusing clear-sky substitute');
+  }
   const captures={};window.planetVisualCaptures=captures;
   function capture(name,camera,detail){
     status('capturing '+name);draw(camera,detail);
-    if(!weatherReady)throw Error('Weather disappeared for '+name);
+    if(!geology&&!weatherReady)throw Error('Weather disappeared for '+name);
     captures[name]=renderer.domElement.toDataURL('image/png');
     // Compact directly viewable copy, full-size PNG retained in artifacts.
     const copy=document.createElement('canvas');copy.width=320;copy.height=320;
@@ -73,11 +84,19 @@ try{
     captures[name+'-review']=copy.toDataURL('image/jpeg',.88);
     console.log('VISUAL_CAPTURE '+name);
   }
-  capture('selene-day',view,true);
-  capture('selene-default',view,false);
-  capture('selene-polar',{...view,position:[-.8,2.8,1.2]},true);
-  capture('selene-continents',{...view,position:[-2.85,.3,-1.2]},true);
-  capture('selene-other-hemisphere',{...view,position:[2.35,.45,-2.1]},true);
+  if(geology){
+    for(const [name,position] of Object.entries({
+      front:[-2.14,.856,2.14],side:[2.2,0,2.2],back:[3.1,-.4,.2],
+      close:[1.09,0,1.09],far:[-4,1,4],pole:[0,3.2,.01]
+    }))capture(id+'-'+name,{...view,position},true);
+    status('PASS: geology');
+  }else{
+  capture(id+'-day',view,true);
+  capture(id+'-default',view,false);
+  capture(id+'-polar',{...view,position:[-.8,2.8,1.2]},true);
+  capture(id+'-continents',{...view,position:[-2.85,.3,-1.2]},true);
+  capture(id+'-other-hemisphere',{...view,position:[2.35,.45,-2.1]},true);
   status('PASS: actual system-layer + HDR weather frames ('+opticalResolution+' optical tables)');
+  }
 }catch(error){status('FAIL: '+(error.stack??error));console.error(error);}
 </script></body></html>

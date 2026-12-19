@@ -1,3 +1,4 @@
+import { simulateGeology, reliefRange } from './geology';
 import { crustAt } from './crust';
 import { irradiatedTemperature, condensedSupply, localTemperature, liquidMaximumTemperature, substances, volatileSpecies, type PhysicalSurface, type Volatile, type Volatiles } from './planet-formation';
 import { fractalNoise, mix, noise } from './spherical-noise';
@@ -187,8 +188,13 @@ export function surveyPhysicalSurface(model: PhysicalSurface, seed: number, samp
   return { liquids, frost, meltFraction: Math.min(meltFraction,bareFraction), liquidFraction, frostFraction, bareFraction, samples };
 }
 
+export function surfaceHistory(model: PhysicalSurface, seed: number) {
+  return simulateGeology(seed, { ...model, gravity: model.body.gravity, internalK: model.body.internalK },
+    (x,y,z) => physicalElevation(model, seed, x, y, z));
+}
+
 export function physicalMaterial(model: PhysicalSurface, seed: number, x: number, y: number, z: number,
-  grain: number, impact: number, limits: LiquidLimit[], frostLimits = surfaceFrostLimits(model)) {
+  grain: number, history: ReturnType<typeof surfaceHistory>, limits: LiquidLimit[], frostLimits = surfaceFrostLimits(model)) {
   const crust = crustAt(seed, x, y, z, model.body.plateCount);
   const elevation = elevationOf(model, crust);
   const mountain = crust.ridge * model.activity;
@@ -196,15 +202,17 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const local = noise(x * 8, y * 8, z * 8, seed + 279);
   const oxidation = clamp(model.oxidation + .55 * (local - .5));
   const dust = clamp((1 - model.activity) * (.55 + .65 * local)*(1-point.moisture));
+  const geology = history.sample(x,y,z,elevation * history.scaleKm);
   const weathering = point.moisture * model.climate.mixing;
+  const deposit = (1-weathering) * (.35*geology.ejecta - .31*geology.basalt);
   const melt = silicateMelt(model,point.temperature);
   const mineralDetail=fractalNoise(x,y,z,seed+577,24);
-  const sediment=fractalNoise(x,y,z,seed+1249,6.4);
+  const sediment=geology.sedimentCover;
   const strata=fractalNoise(x,y,z,seed+1277,53);
-  const shade = .63 + .38 * local + .20 * mineralDetail + .11 * grain - .28 * model.ironFraction + .15 * dust - .18 * mountain;
+  const shade = .82 + .19 * (local-.5) + .20 * mineralDetail + .11 * grain - .28 * model.ironFraction + .15 * dust - .18 * mountain;
   const rock = [mix(94, 156, oxidation), mix(95, 90, oxidation), mix(101, 59, oxidation)];
   // Exposed sedimentary and mineral reflectance varies with deposit scale.
-  const sedimentBrightness=.75+.50*sediment+.25*(strata-.5);
+  const sedimentBrightness=1+.16*(sediment-.5)+.10*(strata-.5);
   let totalFrost = 0, red = 0, green = 0, blue = 0;
   const iceWeights=surfaceIceCoverage(model,point,local,frostLimits);
   for (const species of volatileSpecies) {
@@ -224,7 +232,8 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
   const vegetation = (model.biosphere ?? 0) * smooth(273, 286, point.temperature)
     * (1 - smooth(310, 331, point.temperature)) * smooth(.17,.62,moistureClimate*.83+local*.17) * (1 - ice);
   const plantColor = [mix(78,28,moistureClimate),mix(96,87,moistureClimate),mix(36,47,moistureClimate)];
-  const alluvium = clamp((1-vegetation)*(1-mountain)*sediment*(1-point.moisture)*1.65);
+  const sedimentSupply = mix(.5, sediment, model.climate.mixing);
+  const alluvium = clamp((1-vegetation)*(1-mountain)*sedimentSupply*(1-point.moisture)*1.65);
   const seaIce=point.frozenLiquid/Math.max(1e-12,totalFrost);
   const iceGrain=noise(x*38,y*38,z*38,seed+1723);
   const sand = [201,168,117];
@@ -238,11 +247,14 @@ export function physicalMaterial(model: PhysicalSurface, seed: number, x: number
     const liquidColor = point.species ? substances[point.species].liquid[i] * (.54+.53*Math.exp(-depth*16))
       + channel*.28*Math.exp(-depth*65) : 0;
     const soil = mix(mix(channel, sand[i], alluvium), 40, melt);
-    const ground = mix(soil * shade * sedimentBrightness, plantColor[i] * (.72 + .42 * mineralDetail), vegetation);
+    const ground = mix(soil * shade * sedimentBrightness * (1+deposit), plantColor[i] * (.72 + .42 * mineralDetail), vegetation);
     return Math.round(255 * clamp(mix(mix(ground, frost, ice), liquidColor, liquid) / 255));
   });
-  const height = clamp((.075 + .78 * Math.max(0, elevation)
-    + .035 * (local - .5) + impact * (1 - model.activity) * (1-weathering) * Math.exp(-model.pressureBar)) * model.reliefScale);
-  return { color, height: mix(height, .075 * model.reliefScale, clamp(liquid+point.frozenLiquid+melt)), liquid,
+  // Offset below datum leaves room for dry basins and excavated floors.
+  const km = geology.heightKm;
+  const flatKm = (limits.find(limit => limit.species === (point.species ?? point.frozenSpecies))?.level ?? 0) * history.scaleKm;
+  const surfaceKm = mix(km, flatKm, clamp(liquid+point.frozenLiquid+melt));
+  const height = clamp((surfaceKm + .48*history.scaleKm)/(model.radiusKm*reliefRange));
+  return { color, height, liquid,
     roughness: .72 + .64 * local, f0: point.species ? liquidF0(substances[point.species].index) : undefined };
 }

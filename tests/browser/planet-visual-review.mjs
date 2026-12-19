@@ -32,7 +32,8 @@ try{
   }while(Date.now()<deadline);
   assert.ok(result?.startsWith('PASS:'),result??'GPU capture did not complete');
   await saveAvailable();
-  assert.ok(['selene-day','selene-default','selene-polar','selene-continents','selene-other-hemisphere'].every(name=>saved.has(name)));
+  const id=new URL(process.env.SURV_TEST_URL??'http://127.0.0.1:4173/').searchParams.get('planet')??'selene';
+  assert.ok(['day','default','polar','continents','other-hemisphere'].every(name=>saved.has(id+'-'+name)));
 }finally{
   await writeFile(out+'/events.json',JSON.stringify(browser.events,null,2));
   await browser.close();

@@ -1,3 +1,6 @@
+import { deckReflectance } from './cloud-climate';
+import { parcelOrigin } from './atmospheric-vortices';
+import { createAtmosphereSimulation } from './atmosphere-simulation';
 import { thermalField, thermalRadiance } from './thermal-radiance';
 import { createAtmosphereTexture, layerTextureChannels, orderedAtmosphereLayers } from './atmosphere-layers';
 import { auroraBand, auroraBandScales, auroraBands, nitrogenColor } from './aurora-profile';
@@ -7,7 +10,7 @@ import { mix, TAU } from './spherical-noise';
 import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 import { linearToDisplay, srgbToLinear } from './hdr-color';
 
-function textureSample(data: Uint8Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
+function textureSample(data: Uint8Array | Float32Array, width: number, height: number, stride: number, x: number, y: number, z: number) {
   // Rotate the observation direction consistently for surface and atmosphere.
   const longitude = Math.atan2(x, z) / TAU + .23;
   const latitude = Math.asin(Math.max(-1, Math.min(1, -y))) / Math.PI + .5;
@@ -20,19 +23,20 @@ function textureSample(data: Uint8Array, width: number, height: number, stride: 
     mix(data[(top * width + left) * stride + channel], data[(top * width + right) * stride + channel], du),
     mix(data[(bottom * width + left) * stride + channel], data[(bottom * width + right) * stride + channel], du),
     dv,
-  ) / 255;
+  ) / (data instanceof Float32Array ? 1 : 255);
 }
 
 const sun = [-.59, .44, .67] as const;
 const solarElevation = (x: number, y: number, z: number) => sun[0] * x + sun[1] * y + sun[2] * z;
 
-function terrainLighting(texture: Uint8Array, width: number, height: number, x: number, y: number, z: number,
+function terrainLighting(texture: Uint8Array | Float32Array, width: number, height: number, x: number, y: number, z: number,
   elevation: number) {
   const angle = solarElevation(x, y, z);
   if (angle <= 0) return 0;
   const { heightScale, shadowSteps, shadowStart, shadowStepScale, shadowBias } = terrainRelief;
+  const stride = texture instanceof Float32Array ? 1 : 4;
   function heightAt(px: number, py: number, pz: number, radius: number) {
-    return textureSample(texture, width, height, 4, px / radius, py / radius, pz / radius)(3) * heightScale;
+    return textureSample(texture, width, height, stride, px / radius, py / radius, pz / radius)(stride-1) * heightScale;
   }
 
   const stepSize = TAU / width;
@@ -71,14 +75,24 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
   const textureWidth = size * 2, textureHeight = size;
   const layerTextureWidth = size, layerTextureHeight = size / 2;
   const liquidMask = appearance.terrain === 'ocean' ? new Uint8Array(textureWidth * textureHeight * liquidMaterialChannels) : undefined;
-  const texture = createTexture(appearance, textureWidth, textureHeight, liquidMask);
+  const heights = appearance.terrain !== 'gas' ? new Float32Array(textureWidth*textureHeight) : undefined;
+  const texture = createTexture(appearance, textureWidth, textureHeight, liquidMask, heights);
   const liquidOptics = appearance.liquidOptics ?? defaultLiquidOptics;
   const f0 = liquidF0(Math.max(1, liquidOptics.refractiveIndex));
   const field = thermalField(appearance.physical);
   const thermalVisible = field[3]+Math.hypot(field[0],field[1],field[2]) > 350**4;
   const gasGiant = appearance.terrain === 'gas';
+  const spectrum = gasGiant ? deckReflectance(layers) : [1, 1, 1];
+  const absorption = gasGiant ? appearance.atmosphere?.absorption : undefined;
+  // Plane-parallel thumbnail approximation for both legs above a reflector.
+  function transmission(channel: number, altitude: number, light: number, view: number) {
+    if (!absorption) return 1;
+    const column = absorption.opticalDepth[channel] * Math.exp(-altitude / absorption.scaleHeight);
+    return Math.exp(-column * (1 / Math.max(.05, light) + 1 / Math.max(.05, view)));
+  }
   const deckHeight = Math.max(1e-6, appearance.atmosphere?.molecules.scaleHeight ?? .0004);
-  const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight);
+  const weather = createAtmosphereSimulation(layers,appearance);
+  const masks = createAtmosphereTexture(layers, appearance, layerTextureWidth, layerTextureHeight, weather);
   const shellSize = layerTextureWidth * layerTextureHeight * layerTextureChannels;
   const shells = layers.flatMap((layer, index) => {
     if (layer.kind === 'aurora' && layer.intensity <= 0) return [];
@@ -107,6 +121,13 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
       return { layer, mask, radius, halfSlice, bands };
     });
   }).sort((a, b) => a.radius - b.radius);
+  const storms = weather.storms();
+  const c=Math.cos(.23*TAU),s=Math.sin(.23*TAU);
+  function origin(x:number,y:number,z:number): [number,number,number] {
+    const [px,py,pz]=parcelOrigin(c*z-s*x,-y,s*z+c*x,storms);
+    return [c*pz-s*px,-py,c*px+s*pz];
+  }
+  const deck = weather.deckRow < 0 ? undefined : weather.data.subarray(weather.deckRow*weather.width*4);
   for (let row = 0; row < size; row++) {
     const y = (.5 - (row + .5) / size) * 2.24;
     for (let column = 0; column < size; column++) {
@@ -123,10 +144,12 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const surfaceRadius = Math.max(gasGiant ? 1 + 3 * deckHeight : 1, Math.sqrt(radiusSquared));
         const z = Math.sqrt(Math.max(0, surfaceRadius ** 2 - radiusSquared)) / surfaceRadius;
         const normalX = x / surfaceRadius, normalY = y / surfaceRadius;
-        const sample = textureSample(texture, textureWidth, textureHeight, 4, normalX, normalY, z);
+        const [sampleX,sampleY,sampleZ]=deck ? origin(normalX,normalY,z) : [normalX,normalY,z];
+        const sample = textureSample(texture, textureWidth, textureHeight, 4, sampleX, sampleY, sampleZ);
         const direct = gasGiant
           ? Math.max(0, solarElevation(normalX, normalY, z))
-          : terrainLighting(texture, textureWidth, textureHeight, normalX, normalY, z, sample(3));
+          : terrainLighting(heights ?? texture, textureWidth, textureHeight, normalX, normalY, z,
+            heights ? textureSample(heights,textureWidth,textureHeight,1,sampleX,sampleY,sampleZ)(0) : sample(3));
         const material = liquidMask ? textureSample(liquidMask, textureWidth, textureHeight, liquidMaterialChannels, normalX, normalY, z) : undefined;
         const liquid = material?.(0) ?? 0;
         let diffuse = direct, specular = 0;
@@ -143,12 +166,17 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
             const cosine=solarElevation(normalX,normalY,z);
             const distance=-cosine+Math.sqrt(Math.max(0,cosine*cosine+radius*radius-1));
             const wx=(normalX+distance*sun[0])/radius,wy=(normalY+distance*sun[1])/radius,wz=(z+distance*sun[2])/radius;
-            const cover=textureSample(mask,layerTextureWidth,layerTextureHeight,layerTextureChannels,wx,wy,wz)(0)*layer.opacity;
+            const cover=textureSample(mask,layerTextureWidth,layerTextureHeight,layerTextureChannels,...origin(wx,wy,wz))(0)*layer.opacity;
             cloudTransmission*=Math.pow(Math.max(.025,1-cover),1/Math.max(.25,cosine));
           }
         }
         const shade = diffuse * .9 * (.20+.80*cloudTransmission);
-        for (let channel = 0; channel < 3; channel++) color[channel] = (srgbToLinear(sample(channel)) * shade + specular*cloudTransmission) * alpha;
+        const change = deck ? (255*textureSample(deck,weather.width,weather.cloudRows,4,sampleX,sampleY,sampleZ)(3)-128)/127 : 0;
+        for (let channel = 0; channel < 3; channel++) {
+          const base = srgbToLinear(sample(channel));
+          const albedo = mix(base, change > 0 ? 1 : 0, Math.abs(change));
+          color[channel] = (albedo * spectrum[channel] * transmission(channel, 0, direct, z) * shade + specular*cloudTransmission) * alpha;
+        }
         if (thermalVisible) {
           const a = .23*TAU;
           const thermal = thermalRadiance(field,[z*Math.cos(a)-normalX*Math.sin(a),-normalY,z*Math.sin(a)+normalX*Math.cos(a)]);
@@ -163,13 +191,15 @@ export function paintPlanetPreview(appearance: PlanetAppearance, canvas: HTMLCan
         const back = halfSlice > 0 ? Math.sqrt(Math.max(0, (radius - halfSlice) ** 2 - radiusSquared)) : front;
         const z = (front + back) * .5;
         const sampleRadius = Math.sqrt(radiusSquared + z * z);
-        const sample = textureSample(mask, layerTextureWidth, layerTextureHeight, layerTextureChannels, x / sampleRadius, y / sampleRadius, z / sampleRadius);
+        const direction: [number,number,number] = [x/sampleRadius,y/sampleRadius,z/sampleRadius];
+        const sample = textureSample(mask,layerTextureWidth,layerTextureHeight,layerTextureChannels,
+          ...(layer.kind === 'cloud' ? origin(...direction) : direction));
         const sun = solarElevation(x / sampleRadius, y / sampleRadius, z / sampleRadius);
         if (layer.kind === 'cloud') {
           const opacity = 1 - (1 - sample(0) * layer.opacity) ** (1 / Math.max(.45, z / radius));
           const shade = Math.max(0, sun) * sample(1) / Math.max(1e-8, sample(0));
           for (let channel = 0; channel < 3; channel++) {
-            color[channel] = mix(color[channel], layer.color[channel] * shade, opacity);
+            color[channel] = mix(color[channel], layer.color[channel] * shade * transmission(channel, sampleRadius - 1, sun, z / sampleRadius), opacity);
           }
           alpha = mix(alpha, 1, opacity);
         } else {

@@ -1,10 +1,10 @@
 import { createAtmosphereSimulation } from './atmosphere-simulation';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 
-export type AtmosphereAtlas = Pick<ReturnType<typeof createAtmosphereSimulation>, 'data' | 'width' | 'height' | 'cloudRows' | 'layerRows'>;
+export type AtmosphereAtlas = ReturnType<ReturnType<typeof createAtmosphereSimulation>['snapshot']>;
 
 export type AtmosphereRequest =
-  | { id: number; hours: number; auroraActive: boolean; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance } }
+  | { id: number; hours: number; auroraActive: boolean; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance; resolution: number } }
   | { id: number; release: true };
 
 export interface AtmosphereResult {
@@ -22,14 +22,12 @@ self.addEventListener('message', ({ data }: MessageEvent<AtmosphereRequest>) => 
 
   let simulation = simulations.get(id);
   if (data.input) {
-    simulation = createAtmosphereSimulation(data.input.layers, data.input.appearance);
+    simulation = createAtmosphereSimulation(data.input.layers, data.input.appearance,data.input.resolution);
     simulations.set(id, simulation);
   }
   const result: AtmosphereResult = { id };
   if (simulation?.advance(data.hours, data.auroraActive)) {
-    const { width, height, cloudRows, layerRows } = simulation;
-    const pixels = simulation.data.slice();
-    result.atlas = { data: pixels, width, height, cloudRows, layerRows };
-    self.postMessage(result, { transfer: [pixels.buffer] });
+    result.atlas = simulation.snapshot();
+    self.postMessage(result, { transfer: [result.atlas.data.buffer] });
   } else self.postMessage(result);
 });

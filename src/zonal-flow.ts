@@ -32,6 +32,8 @@ export function deckPoint(x: number, y: number, z: number, seed: number, flow: R
   const tracer = fractalNoise(a,y*2.8+eddy/scale,c,seed+93,scale*4)-.5;
   const belt = noise(phase*.8,0,0,seed+149)-.5;
   const filament = Math.cos(phase*3 + eddy*3 + tracer) * flow.coherence;
-  const lift = .31*ascent + .36*flow.coherence*belt + .06*filament;
-  return { shade: .57+lift+.47*eddy+.42*tracer, cloud: .22+.7*lift+.48*tracer+.32*eddy };
+  // Smaller streaks are folded by the same eddies as the resolved belts.
+  const streak = noise(a*scale*9,(y*3.6+(eddy+.35*tracer)/scale)*scale*9,c*scale*9,seed+414)-.5;
+  const lift = .31*ascent + .36*flow.coherence*belt + .06*filament + .16*streak;
+  return { shear, ascent, shade: .57+lift+.47*eddy+.42*tracer, cloud: .22+.7*lift+.48*tracer+.32*eddy };
 }

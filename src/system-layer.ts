@@ -1,3 +1,5 @@
+import { deckReflectance } from './cloud-climate';
+import { hasDeepAtmosphere } from './air-column';
 import { thermalField } from './thermal-radiance';
 import { zonalFlow } from './zonal-flow';
 import { FrameProjection, canUsePlanetProxy } from './render-frame';
@@ -15,7 +17,7 @@ import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereAtlasBakeShader, atmosphereShader, gasDeckShader, surfaceShader, vertexShader, planetProxyVertexShader, atmosphereMediaDefines } from './planet-shaders';
 import { type createGlobeTexture } from './terrain';
 import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, surfaceFootprint, textureEvictions, textureLodBudget, trimTextureBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
-import { loadOrCreateTerrain, validTerrain } from './terrain-cache';
+import { validTerrain } from './terrain-cache';
 import { defaultLiquidOptics, liquidF0 } from './liquid-reflection';
 import { createEmissiveStar, createStellarSurfaceMap } from './emissive-star';
 import { createSpinTransform } from './render-rotation';
@@ -26,7 +28,7 @@ import { appearanceColumnKey, createAtmosphereColumnTables } from './atmosphere-
 import { surfaceAssetKey, type createStartupAssets } from './startup-assets';
 import { auInSceneUnits } from './stellar-system';
 import { auroralState, magneticAxis, addWind } from './space-weather';
-import { hash, TAU } from './spherical-noise';
+import { TAU } from './spherical-noise';
 import type { RadiancePolicy } from './radiance-policy';
 import { createBlackHoleRenderer } from './black-hole-renderer';
 import { createBlackHoleSky } from './black-hole-sky';
@@ -61,11 +63,14 @@ type GlobeTextures = { surface: DataTexture | CubeTexture; liquid?: CubeTexture 
 
 function globeTexture(data: ReturnType<typeof createGlobeTexture>): GlobeTextures {
   if (!data.faces) return { surface: sceneTexture(data.surface, data.width, data.height) };
-  const makeCube = (faces: Uint8Array[], liquid = false) => {
+  const makeCube = (faces: Uint8Array[] | Uint16Array[], liquid = false) => {
     const texture = new CubeTexture(faces.map(face => new DataTexture(face, data.size, data.size)));
     if (liquid) {
       texture.internalFormat = 'RGBA8';
       texture.unpackAlignment = 1;
+    } else {
+      texture.type = HalfFloatType;
+      texture.internalFormat = 'RGBA16F';
     }
     texture.generateMipmaps = true;
     texture.minFilter = LinearMipmapLinearFilter;
@@ -135,7 +140,9 @@ function opticalUniforms() {
     hydrogenAuroras: { value: [] as boolean[] },
     layerParameters: { value: [] as Vector4[] },
     layerBoundaries: { value: [] as number[] },
-    atmosphereMotion: { value: new Vector2() },
+    deckReflectance: { value: new Vector3(1, 1, 1) },
+    deckWeatherRow: { value: -1 },
+    flowRow: { value: -1 },
     jetWaveNumber: { value: 0 },
     thermalPower: { value: new Vector4(0,0,0,0) },
     cloudRotation: { value: new Vector2(1, 0) },
@@ -246,7 +253,6 @@ function createPlanetMesh(
   const spinTransform = createSpinTransform();
   let spin: ScenePlanet['spin'];
   let wind = 0;
-  let weatherOffset = 0;
   let hasCloudLayers = false;
   let hasAuroraLayers = false;
   let auroraActive = false;
@@ -406,24 +412,29 @@ function createPlanetMesh(
       const flow = planet.appearance.physical && zonalFlow(planet.appearance.physical);
       wind = flow?.drift ?? .012;
       optics.jetWaveNumber.value = flow?.waveNumber ?? 10;
-      weatherOffset = hash(2, 0, 0, seed) * TAU;
+      optics.deckWeatherRow.value = -1;
       optics.weatherMap.value?.dispose();
       weather?.dispose();
       optics.weatherMap.value = null;
       optics.weatherReady.value = false;
       optics.weatherRows.value = layers.map(() => 0);
-      weather = layers.length ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
-        if (optics.weatherMap.value) {
+      weather = layers.length || hasDeepAtmosphere(planet.appearance) ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
+        if (optics.weatherMap.value && optics.weatherMap.value.image.width === atlas.width
+          && optics.weatherMap.value.image.height === atlas.height) {
           optics.weatherMap.value.image.data = atlas.data;
           optics.weatherMap.value.needsUpdate = true;
         } else {
+          optics.weatherMap.value?.dispose();
+          optics.flowRow.value = atlas.flowRow;
           optics.weatherMap.value = sceneTexture(atlas.data, atlas.width, atlas.height);
           optics.weatherGrid.value.set(atlas.width, atlas.cloudRows, atlas.height);
           optics.weatherRows.value = atlas.layerRows;
+          optics.deckWeatherRow.value = atlas.deckRow;
           optics.weatherReady.value = true;
         }
       }) : undefined;
       optics.gasGiant.value = gasGiant;
+      if (gasGiant) optics.deckReflectance.value.set(...deckReflectance(layers));
       // The unit sphere covers the smaller cloud deck even at low tessellation.
       surface.material = gasGiant ? (usingProxy ? proxyGasDeck : gasDeckMaterial)
         : (usingProxy ? proxySurface : surfaceMaterial);
@@ -565,15 +576,11 @@ function createPlanetMesh(
         }
       }
       if (auroraActive && optics.weatherReady.value) auroraIntegral.prepare();
-      optics.atmosphereMotion.value.set(
-        (elapsedHours * wind) % 1,
-        weatherOffset + ((elapsedHours * wind) % 1) * TAU,
-      );
-      const cloudAngle = optics.atmosphereMotion.value.x * TAU;
+      const cloudAngle = (elapsedHours * wind) % 1 * TAU;
       optics.cloudRotation.value.set(Math.cos(cloudAngle), Math.sin(cloudAngle));
       // Skip simulation updates for subpixel planets. An existing atlas keeps
       // rendering at full strength as the planet moves farther from the camera.
-      if (screenRadius >= 1 && (hasCloudLayers || auroraActive)) weather?.advance(elapsedHours, auroraActive);
+      if (screenRadius >= 1 && (hasCloudLayers || optics.gasGiant.value || auroraActive)) weather?.advance(elapsedHours, auroraActive, screenRadius);
       if (hasAuroraLayers) optics.viewToMagnetic.value.multiplyMatrices(optics.bodyToMagnetic.value, optics.viewToBody.value);
       for (let source = 0; source < lights.length; source++) {
         optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
@@ -656,7 +663,7 @@ export function createSystemLayer(
   const auroraIntegral = createAuroraIntegralTable();
   const horizonBaker = createTerrainHorizonBaker(renderer);
   const columnTables = createAtmosphereColumnTables(startupAssets.loadColumn);
-  const atmosphereUpdates = createAtmosphereUpdates(invalidate);
+  const atmosphereUpdates = createAtmosphereUpdates(invalidate,renderer.capabilities.maxTextureSize);
   const blackHoleSkyScene = new Scene();
   let blackHoleSky: ReturnType<typeof createBlackHoleSky> | undefined;
   let blackHole: ReturnType<typeof createBlackHoleRenderer> | undefined;
@@ -918,10 +925,7 @@ export function createSystemLayer(
       for (const { appearance } of world.planets) {
         const key = surfaceAssetKey(appearance);
         if (startupAssets.surfaces.has(key)) continue;
-        const data = await loadOrCreateTerrain(appearance, baseTextureWidth);
-        if (revision !== sceneRevision) return;
-        startupAssets.surfaces.set(key, data);
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        await startupAssets.loadBase(appearance);
         if (revision !== sceneRevision) return;
       }
       suspendTextureWork();
@@ -972,6 +976,10 @@ export function createSystemLayer(
         if (inUse.has(key)) continue;
         disposeGlobe(globe);
         textures.delete(key);
+      }
+      // Keep only the current system in RAM. IndexedDB serves revisits.
+      for (const key of startupAssets.surfaces.keys()) {
+        if (!inUse.has(key)) startupAssets.surfaces.delete(key);
       }
       const activeBodies = [...bodies.values()];
       await Promise.all(activeBodies.map(body => body.columnReady));

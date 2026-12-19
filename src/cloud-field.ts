@@ -1,25 +1,82 @@
-import { jetAt, zonalFlow } from './zonal-flow';
+import { zonalFlow } from './zonal-flow';
 import { cloudShear } from './cloud-shear';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceIceCoverage } from './physical-terrain';
 import { irradiatedTemperature, localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
-import { clamp, coupledCloudPhase, diagnosticWind, advanceCloudWind, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
+import { clamp, coupledCloudPhase, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
 import { transportCloudFields } from './cloud-transport';
-import { cloudSphere, sphereGradient, makeSphereFlux, updateSphereFlux, sphereAtlasMap, sphereMixing, mixSphereColumns } from './cloud-sphere';
+import { sphereGradient, sphereAtlasMap, mixSphereColumns } from './cloud-sphere';
+import { createAirColumn, cloudStepSeconds, windInterval } from './air-column';
 
 type Layer = Extract<AtmosphereLayer,{kind:'cloud'}>;
-export const cloudStepSeconds=1125;
+export { cloudStepSeconds };
 const smooth=(a:number,b:number,x:number)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
 
 // Resolved temperature/moisture fields live on a closed cubed sphere. Two
 // separate length scales approximate planetary baroclinic disturbances and
 // rotation-limited eddies. The flow transports and stretches condensate;
 // high-frequency noise is not a source of global cloud coverage.
-export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance,width:number,height:number,
-  replay?: { shear?: ReturnType<typeof cloudShear> }){
+export type CloudReplay = { shear?: ReturnType<typeof cloudShear> };
+
+
+export function cloudPressureOrder(layers: readonly Layer[]) {
+  return layers.map((_, i) => i).sort((i,j) =>
+    layers[j].physics.pressureBar - layers[i].physics.pressureBar ||
+    layers[i].physics.species.localeCompare(layers[j].physics.species));
+}
+
+export function createCloudColumn(layers: readonly Layer[], seed: number, planet: PlanetAppearance,
+  width: number, height: number, replay: CloudReplay[] = []) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2)
+    throw new RangeError('Invalid atmosphere grid');
+  if (layers.some(l => !(l.physics.pressureBar > 0 && Number.isFinite(l.physics.pressureBar))))
+    throw new RangeError('Invalid cloud pressure');
+  // A barotropic wind advects all tracers. Compute the pressure-weighted
+  // thermal anomaly before any species advances, in a stable vertical order.
+  const order = cloudPressureOrder(layers);
+  const total = order.reduce((sum,i) => sum + layers[i].physics.pressureBar, 0);
+  const circulation = createAirColumn(planet,width,height,layers[order[0]]?.physics);
+  const fields = layers.map((layer,i) => createTracer(layer, seed, planet, width, height,
+    circulation, replay[i] ??= {}));
+  function updateWind(initial: boolean, tick: number) {
+    if (fields.length) circulation.potential.fill(0);
+    for (const i of order) fields[i].addPotential(layers[i].physics.pressureBar / total);
+    const bottom = fields[order[0]];
+    circulation.solveWind(initial,tick,bottom?.stream,bottom?.eddyScale);
+    for (const field of fields) field.updateSupply();
+  }
+  let age = 0;
+  return {
+    step(tick: number) {
+      if (age % windInterval === 0) updateWind(age === 0,tick);
+      age++;
+      circulation.step();
+      for (const field of fields) field.step(tick);
+    },
+    write(data: Uint8Array, offset: number, blend: number) {
+      const budgets = fields.map((field,i) => field.write(data,offset+i*width*height*4,blend));
+      circulation.write(data,offset+(order[0] ?? 0)*width*height*4,blend);
+      return budgets;
+    },
+    budgets: () => fields.map(field => field.massBudget()),
+  };
+}
+
+export function createCloudField(layer: Layer, seed: number, planet: PlanetAppearance, width: number, height: number) {
+  const column = createCloudColumn([layer],seed,planet,width,height);
+  return {
+    step: column.step,
+    write: (data: Uint8Array, offset: number, blend: number) => column.write(data,offset,blend)[0],
+    massBudget: () => column.budgets()[0],
+  };
+}
+
+function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, width: number, height: number,
+  circulation: ReturnType<typeof createAirColumn>, replay: CloudReplay) {
+  const { mesh, transport, east, south, potential, air, mixing } = circulation;
   const p=layer.physics,radius=p.radiusKm*1000,meanT=p.temperatureK,qScale=Math.max(1e-12,p.vaporMassFraction);
-  const mesh=cloudSphere(Math.max(4,Math.min(40,Math.round(width/6/2)*2))),count=mesh.count;
+  const count=mesh.count;
   const atlas=sphereAtlasMap(mesh,width,height);
   const R=8314.462618/Math.max(1,p.meanMolarMass),sound=Math.sqrt(1.4*R*meanT);
   const contrast=clamp(p.thermalContrastK*.21,1,meanT*.22);
@@ -29,17 +86,13 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const eddyScale=clamp(radius/rhines,2,13),planetScale=clamp(eddyScale*.19,1.05,2.6);
   const drag=1/(3600*(4+30*pressureMix));
   const forcing=new Float64Array(count),terrain=new Float64Array(count),source=new Float64Array(count);
-  const thermalWave=new Float64Array(count),phase=new Float64Array(count),stream=new Float64Array(count),potential=new Float64Array(count);
+  const thermalWave=new Float64Array(count),phase=new Float64Array(count),stream=new Float64Array(count);
   const moisture=new Float64Array(count),surfaceSupply=new Float64Array(count);
   const boundaryVapor=new Float64Array(count),humidityField=new Float64Array(count),baseAscent=new Float64Array(count);
   const thermalAdvection=new Float64Array(count),windConvergence=new Float64Array(count);
   const boundaryTemperature=new Float64Array(count),ascentPotential=new Float64Array(count);
   const frontalLift=new Float64Array(count),ascentField=new Float64Array(count);
-  const east=new Float64Array(count),south=new Float64Array(count),uplift=new Float64Array(count);
-  const momentumEast=new Float64Array(count),momentumSouth=new Float64Array(count);
-  let air=new Float64Array(count).fill(1),nextAir=new Float64Array(count);
-  const scratch=Array.from({length:4},()=>new Float64Array(count));
-  const mixing=sphereMixing(mesh,.035);
+  const uplift=new Float64Array(count);
   let vapor=new Float64Array(count),nextVapor=new Float64Array(count),cloud=new Float64Array(count),nextCloud=new Float64Array(count),heat=new Float64Array(count),nextHeat=new Float64Array(count);
   const physical=planet.physical,liquidLimits=physical?surfaceLiquidLimits(physical):[],frostLimits=physical?surfaceFrostLimits(physical):undefined;
   const coupling=clamp(p.surfaceCoupling),exposed=coupling>0&&physical;
@@ -53,7 +106,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   const overturning=new Float64Array(count),stormTrack=new Float64Array(count);
   const jets=physical && zonalFlow(physical);
   const deep = jets ? (1-coupling)*jets.coherence : 0;
-  const jetWind = new Float64Array(count);
+  const scratch=Array.from({length:3},()=>new Float64Array(count));
   const s0=seed+519;
   for(let i=0;i<count;i++){
     const [x,y,z]=mesh.points[i];
@@ -111,9 +164,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     // saturated cloud deck. Dry entrainment and moist reservoirs compete.
     moisture[i]=-.40*planetary+.60*humidityWave;
     if (jets && deep > 0) {
-      const jet = jetAt(x,y,z,planet.seed,jets);
-      const rise = jet.ascent;
-      jetWind[i] = (1-coupling)*jet.shear;
+      const rise = circulation.rise[i];
       // Deep upwelling supplies moist, cooler parcels. Downwelling warms
       // and dries neighbouring belts without imposing any opacity mask.
       forcing[i] = mix(forcing[i],contrast*(.35*synoptic-.65*rise),deep);
@@ -159,32 +210,17 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
     source[i]=liftedVaporSupply(referenceSat,available,plume);
     vapor[i]=source[i];
   }
-  const windInterval=4,transport=makeSphereFlux(mesh);
-  function evolveWind(initial:boolean){
-    for(let i=0;i<count;i++)potential[i]=.82*forcing[i]+.18*heat[i]/Math.max(.2,air[i]);
+  function addPotential(weight: number) {
+    for(let i=0;i<count;i++)potential[i]+=weight*(.82*forcing[i]+.18*heat[i]/Math.max(.2,air[i]));
+  }
+  function updateSupply() {
     for(let i=0;i<count;i++){
-      const [dx,dy]=sphereGradient(mesh,potential,i),[sx,sy]=sphereGradient(mesh,stream,i);
-      const y=mesh.points[i][1],f=-y;
-      const ax=-R*.55*dx/radius,ay=R*.55*dy/radius;
-      const [u,v]=initial?diagnosticWind(ax,ay,f,p.rotationHours,drag,sound*.22):
-        advanceCloudWind(momentumEast[i],-momentumSouth[i],ax,ay,f,p.rotationHours,drag,windInterval*cloudStepSeconds,sound*.16);
-      momentumEast[i]=u;momentumSouth[i]=-v;
-      // A weak rotational (non-divergent in the continuum) component
-      // approximates unresolved pressure eddies. Continuous in latitude;
-      // its scale follows Rhines length, not a preselected storm mask.
-      const curl=speed*1.0/Math.max(1,eddyScale*.5);
-      const jet=jetWind[i];
-      east[i]=clamp(u+curl*sy+speed*jet,-sound*.20,sound*.20);
-      south[i]=clamp(-v-curl*sx,-sound*.20,sound*.20);
       const [tx,ty]=sphereGradient(mesh,forcing,i);
       // Warm-air advection across a thermal gradient is a proxy for
       // isentropic ascent. A stationary humidity mask cannot represent this.
       thermalAdvection[i]=-(east[i]*tx+south[i]*ty)/radius;
       const [hx,hy]=sphereGradient(mesh,terrain,i);
       uplift[i]=clamp((east[i]*hx+south[i]*hy)/radius*cloudStepSeconds*p.gravity/p.heatCapacity,-meanT*.025,meanT*.025);
-    }
-    updateSphereFlux(mesh,transport,east,south,radius,cloudStepSeconds);
-    for(let i=0;i<count;i++){
       windConvergence[i]=Math.max(0,transport.received[i]-1);
       const warmAdvection=clamp(thermalAdvection[i]*18000/Math.max(1,contrast),-1,1);
       // Local moisture supply follows a moving, converging air column. A
@@ -203,8 +239,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
       source[i]=liftedVaporSupply(referenceSat,boundaryVapor[i],plume);
     }
   }
-  evolveWind(true);
-  let windAge=0;
+
   const minT=Math.max(1,meanT*.45),maxT=meanT*1.55,table=new Float64Array(512);
   for(let i=0;i<table.length;i++)table[i]=saturationMassFraction(p.species,mix(minT,maxT,i/(table.length-1)),p.pressureBar,p.meanMolarMass)/qScale;
   const sat=(temperature:number)=>{const a=clamp((temperature-minT)/(maxT-minT))*(table.length-1),i=Math.floor(a);return mix(table[i],table[Math.min(i+1,table.length-1)],a-i);};
@@ -223,8 +258,8 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   // condensation, not additional simulated mass. Sample on the sphere so
   // it has no longitude seams or polar stretching. Store it once per window.
   const textureCount=width*height;
-  const shear=replay?.shear ?? cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
-  if(replay)replay.shear=shear;
+  const shear=replay.shear ??= cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
+
   const {fineA,fineB}=shear;
   const textureArea=new Float64Array(textureCount),textureWeights=new Float64Array(textureCount);
   const localMass=new Float64Array(count),localWeightedMass=new Float64Array(count);
@@ -244,25 +279,14 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
   }
   let lastTick=0;
   return {
+    addPotential, stream, eddyScale, updateSupply,
     massBudget(){const airborne=vapor.reduce((sum,v,i)=>sum+(v+cloud[i])*mesh.area[i],0);return {initialMass,suppliedMass,precipitatedMass,airborne,residual:initialMass+suppliedMass-precipitatedMass-airborne};},
     step(tick:number){
       lastTick=tick;
-      if(++windAge>=windInterval){evolveWind(false);windAge=0;}
       transportCloudFields(transport,vapor,cloud,heat,nextVapor,nextCloud,nextHeat);
-      // Transport the carrier column with exactly the same fluxes. Without
-      // this, mass convergence was incorrectly treated as increased vapor
-      // mixing ratio, making grid-scale white filaments even in uniform air.
-      nextAir.set(air);
-      for(let e=0;e<transport.fraction.length;e++){
-        const i=transport.donor[e],j=transport.receiver[e],m=air[i]*transport.fraction[e];
-        nextAir[i]-=m;nextAir[j]+=m*mesh.area[i]/mesh.area[j];
-      }
-      mixSphereColumns(mesh,mixing,[nextAir,nextVapor,nextCloud,nextHeat],scratch);
+      mixSphereColumns(mesh,mixing,[nextVapor,nextCloud,nextHeat],scratch);
       for(let i=0;i<count;i++){
-        const carried=Math.max(1e-8,nextAir[i]);
-        // Exchange air vertically with the reference column. Removal carries
-        // the local tracer composition, inflow carries unsaturated reference air.
-        const adjusted=carried+.12*(1-carried),delta=adjusted-carried;
+        const carried=circulation.carried[i], adjusted=circulation.adjusted[i], delta=adjusted-carried;
         const vaporBefore=nextVapor[i],cloudBefore=nextCloud[i];
         let v=Math.max(0,vaporBefore),cl=Math.max(0,cloudBefore),h=nextHeat[i];
         if(delta<0){const ratio=adjusted/carried;v*=ratio;cl*=ratio;h*=ratio;}
@@ -278,9 +302,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
         precipitatedMass+=result.precipitation*adjusted*mesh.area[i];
         nextVapor[i]=result.vapor*adjusted;nextCloud[i]=result.condensed*adjusted;
         nextHeat[i]=clamp(result.temperature-meanT,-meanT*.40,meanT*.40)*adjusted;
-        nextAir[i]=adjusted;
       }
-      [air,nextAir]=[nextAir,air];
       [vapor,nextVapor]=[nextVapor,vapor];[cloud,nextCloud]=[nextCloud,cloud];[heat,nextHeat]=[nextHeat,heat];
     },
     write(data:Uint8Array,offset:number,blend:number){
@@ -331,7 +353,7 @@ export function createCloudField(layer:Layer,seed:number,planet:PlanetAppearance
         data[offset+4*i]=Math.round(255*coverage);
         data[offset+4*i+1]=Math.round(255*clamp(h+.12*anomaly*clamp(amount*5)));
         data[offset+4*i+2]=Math.round(255*Math.min(coverage,reflected/opacity));
-        data[offset+4*i+3]=0;
+        data[offset+4*i+3]=128;
       }
       return {before,after};
     },

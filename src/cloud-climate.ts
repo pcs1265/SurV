@@ -1,8 +1,23 @@
 import { substances, type PhysicalSurface } from './planet-formation';
 import type { PlanetAtmosphere } from './atmosphere';
-import type { AtmosphereLayer, AtmosphereOptics } from './space-scene';
+import type { AtmosphereLayer, AtmosphereOptics, Vec3 } from './space-scene';
 import { gases } from './atmosphere';
 import { clamp, gasThermodynamics, latentHeatJkg, moistLapse, particleOptics, saturationMassFraction, verticalProfile, liftedCloudColumn } from './cloud-physics';
+
+// Estimate the unresolved deck material from the fraction of incident
+// light intercepted by each condensate. Gas absorption belongs to the
+// light path and must not be baked into the material a second time.
+export function deckReflectance(layers: readonly AtmosphereLayer[]): Vec3 {
+  const sum: [number, number, number] = [0, 0, 0];
+  let total = 0;
+  for (const layer of layers) {
+    if (layer.kind !== 'cloud') continue;
+    const weight = layer.coverage * layer.opacity;
+    total += weight;
+    for (let c = 0; c < 3; c++) sum[c] += weight * layer.color[c];
+  }
+  return total > 0 ? [sum[0] / total, sum[1] / total, sum[2] / total] : [1, 1, 1];
+}
 
 // Material identity is chemical, not a morphology or circulation preset.
 const condensables = [

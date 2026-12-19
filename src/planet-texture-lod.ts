@@ -22,7 +22,7 @@ export function terrainTextureBytes(terrain: Terrain, width: number, mipmaps = t
       pixels += size * size;
     }
   }
-  return pixels * 6 * (terrain === 'ocean' ? 8 : 4);
+  return pixels * 6 * (terrain === 'ocean' ? 12 : 8);
 }
 
 export function extraTextureBytes(terrain: Terrain, width: number) {

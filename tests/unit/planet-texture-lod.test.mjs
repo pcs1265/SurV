@@ -40,10 +40,10 @@ test('hysteresis, invalid radius and device limits', () => {
 });
 
 test('byte accounting includes cube mips and liquid maps, gas has no mips', () => {
-  const raw=6*20*20*4;
+  const raw=6*20*20*8;
   assert.equal(terrainTextureBytes('rock',64,false),raw);
-  assert.equal(terrainTextureBytes('rock',64),6*4*(400+100+25+4+1));
-  assert.equal(terrainTextureBytes('ocean',64),terrainTextureBytes('rock',64)*2);
+  assert.equal(terrainTextureBytes('rock',64),6*8*(400+100+25+4+1));
+  assert.equal(terrainTextureBytes('ocean',64),terrainTextureBytes('rock',64)*1.5);
   assert.equal(terrainTextureBytes('gas',512),512*512*2);
   assert.equal(extraTextureBytes('rock',64),0);
   assert.ok(textureLodBudget(true,false)<generous);
