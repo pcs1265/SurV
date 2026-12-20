@@ -25,7 +25,8 @@ Use Node.js 22.12 or later and npm. Run these commands from the repository root.
 - `npm run build` checks types and builds the static site into `dist/`.
 - `npm run build:desktop` builds the Tauri frontend into `dist-desktop/` without a service worker. Do not deploy this directory to Sites.
 - `npm run desktop:dev` runs the Windows Tauri app. `npm run desktop:build` creates the offline NSIS installer with locked Rust dependencies. See `docs/desktop.md`.
-- `npm run test:desktop -- <installed-exe>` tests the installed Windows app via a test-only WebView2 CDP connection.
+- `npm run desktop:portable` builds an unbundled Windows x64 EXE and SHA-256 into `dist-portable/`. WebView2 must already be present; settings remain in the user's application data.
+- `npm run test:desktop -- <exe>` tests the installed or portable Windows app via a test-only WebView2 CDP connection.
 - `npm run preview` serves the build on `http://127.0.0.1:4173/`.
 - `npm test` runs the native Node unit tests and all numerical rendering regressions.
 - `npm run test:unit` runs `tests/unit/*.test.mjs` against the production TypeScript modules.

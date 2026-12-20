@@ -8,3 +8,5 @@ dist-desktop/
 src-tauri/target/
 src-tauri/gen/schemas/
 src-tauri/icons/
+
+dist-portable/

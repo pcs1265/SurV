@@ -66,3 +66,52 @@ jobs:
           path: test-results/desktop/
           if-no-files-found: ignore
           retention-days: 14
+  portable:
+    name: Windows x64 portable executable
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: rustup default 1.100.1-x86_64-pc-windows-msvc
+      - run: npm ci
+      - run: npm run desktop:portable
+      - name: Verify portable payload and locked dependencies
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem dist-portable/*-portable.exe)
+          if ($exe.Count -ne 1) { throw "Expected one portable executable" }
+          $actual = (Get-FileHash $exe[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = (Get-Content ($exe[0].FullName + '.sha256')).Split(' ')[0]
+          if ($actual -ne $expected) { throw "Portable checksum mismatch" }
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "Cargo.lock changed during build" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SurV-windows-x64-portable
+          path: dist-portable/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Launch portable EXE alone from a clean directory
+        shell: pwsh
+        env:
+          SURV_DESKTOP_TEST_RESULTS: test-results/portable
+        run: |
+          $exe = @(Get-ChildItem dist-portable/*-portable.exe)[0]
+          $dir = Join-Path $env:RUNNER_TEMP 'SurV portable smoke'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item $exe.FullName $dir
+          $portable = Join-Path $dir $exe.Name
+          if (@(Get-ChildItem $dir -Force).Count -ne 1) { throw "Portable smoke must start with only the EXE" }
+          npm run test:desktop -- "$portable"
+          if ($LASTEXITCODE -ne 0) { throw "Portable WebView2 smoke failed" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SurV-portable-smoke
+          path: test-results/portable/
+          if-no-files-found: ignore
+          retention-days: 14

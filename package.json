@@ -18,7 +18,8 @@
     "desktop:icons": "npm run tauri -- icon public/assets/app-icon-512.png",
     "desktop:dev": "npm run desktop:icons && npm run tauri -- dev",
     "desktop:build": "npm run desktop:icons && npm run tauri -- build -- --locked",
-    "test:desktop": "node tests/desktop/webview2-smoke.mjs"
+    "test:desktop": "node tests/desktop/webview2-smoke.mjs",
+    "desktop:portable": "npm run desktop:icons && npm run tauri -- build --no-bundle -- --locked && node scripts/package-portable.mjs"
   },
   "type": "module",
   "private": true,

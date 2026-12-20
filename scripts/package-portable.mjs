@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+assert.equal(process.platform, 'win32', 'Windows portable build only');
+assert.equal(process.arch, 'x64', 'Use x64 Node and an x64 MSVC Rust toolchain');
+const root = new URL('../', import.meta.url);
+const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+const source = new URL('src-tauri/target/release/surv.exe', root);
+const bytes = await readFile(source);
+assert.ok(bytes.length > 4096 && bytes.toString('ascii', 0, 2) === 'MZ', 'Expected Windows PE executable');
+const offset = bytes.readUInt32LE(0x3c);
+assert.ok(offset + 6 <= bytes.length && bytes.readUInt32LE(offset) === 0x4550, 'Invalid PE signature');
+assert.equal(bytes.readUInt16LE(offset + 4), 0x8664, 'Expected AMD64 executable');
+const output = new URL('dist-portable/', root);
+await rm(output, { recursive: true, force: true });
+await mkdir(output, { recursive: true });
+const filename = 'SurV_' + pkg.version + '_x64-portable.exe';
+const target = new URL(filename, output);
+await copyFile(source, target);
+const hash = createHash('sha256').update(bytes).digest('hex');
+await writeFile(new URL(filename + '.sha256', output), hash + '  ' + filename + '\n');
+console.log(fileURLToPath(target) + ' (' + bytes.length + ' bytes)');
+console.log('SHA256: ' + hash);

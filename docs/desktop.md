@@ -9,8 +9,19 @@ Node.js 22.12+, Rust 1.100.1 (MSVC; Windows CI 기준), Visual Studio C++ Build 
     npm ci
     npm run desktop:dev
     npm run desktop:build
+    npm run desktop:portable
 
 기존 npm run dev, npm run build, npm test 명령은 유지된다. CLI 2.12.1은 npm exec로 고정하여 웹 npm lockfile을 변경하지 않는다. 기존 브랜드 PNG에서 네이티브 아이콘을 생성한다. 설치 파일은 src-tauri/target/release/bundle/nsis/에 생성되며 WebView2 오프라인 설치 옵션을 사용한다. Rust Cargo.lock은 CI에서 생성·검증한 파일을 저장소에 포함하며, 빌드와 Rust 테스트는 --locked로 실행한다. 의존성을 의도적으로 변경할 때만 Cargo.lock을 갱신한다. 오프라인 WebView2 런타임 때문에 설치 파일은 수백 MiB가 될 수 있다.
+
+## 포터블 실행 파일 (권장 배포 방식)
+
+Windows x64에서 npm run desktop:portable을 실행하면 설치 마법사를 만들지 않고 Tauri 실행 파일에 프론트엔드와 LUT를 포함한다. dist-portable/SurV_1.0.0_x64-portable.exe와 SHA-256 검증 파일을 생성한다. GitHub Actions의 SurV-windows-x64-portable 아티팩트에서 같은 파일을 받을 수 있다.
+
+- EXE만 복사해 실행한다. 관리자 권한이나 SurV 설치 과정은 필요하지 않다.
+- WebView2 Evergreen 런타임은 시스템에 설치되어 있어야 한다. WebView2가 없는 PC에서는 기존 오프라인 NSIS 설치 파일을 사용한다.
+- 설정과 WebView2 캐시는 Tauri 기본 사용자 데이터 디렉터리(%LOCALAPPDATA%)를 사용한다. EXE를 USB로 이동해도 설정까지 함께 이동하는 완전 무흔적 포터블은 아니다.
+- 실제 파일 크기는 CI 결과를 기준으로 보고하며, 코드 서명 전에는 Windows SmartScreen 경고가 나타날 수 있다.
+- 포터블 CI는 설치형과 독립적으로 빌드하고 SHA-256을 확인한 뒤 EXE 하나만 있는 새 디렉터리에서 직접 실행한다.
 
 ## 검증 체크리스트
 

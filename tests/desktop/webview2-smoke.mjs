@@ -1,14 +1,14 @@
 // Windows-only: enable CDP in the test process, not in the distributed app.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, open } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 assert.equal(process.platform, 'win32');
-assert.ok(process.argv[2], 'Pass the installed SurV executable');
+assert.ok(process.argv[2], 'Pass the installed or portable SurV executable');
 const output = resolve(process.env.SURV_DESKTOP_TEST_RESULTS ?? 'test-results/desktop');
 await mkdir(output, {recursive:true});
 const profile=await mkdtemp(join(tmpdir(),'surv-webview2-'));
@@ -16,9 +16,12 @@ const server=createServer();
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
 const port=server.address().port;
 await new Promise(resolve=>server.close(resolve));
-const child=spawn(resolve(process.argv[2]),[],{
+const executable=resolve(process.argv[2]);
+const processLog=await open(join(output,'process.log'),'w');
+const child=spawn(executable,[],{
+  cwd:dirname(executable),
   env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:profile,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1 --disable-background-timer-throttling --disable-renderer-backgrounding'},
-  stdio:'ignore'
+  stdio:['ignore',processLog.fd,processLog.fd]
 });
 let spawnError;
 child.on('error',e=>{spawnError=e;});
@@ -48,18 +51,19 @@ async function waitFor(expression,label,duration=120000){
   throw Error(label+' timed out: '+JSON.stringify(last));
 }
 try{
-  let page;
+  let page, lastTargets=[], lastDiscoveryError;
   const deadline=Date.now()+60000;
   while(Date.now()<deadline&&!page){
     if(spawnError)throw spawnError;
     if(child.exitCode!==null)throw Error('SurV exited before WebView2 startup');
     try{
       const targets=await(await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(3000)})).json();
-      page=targets.find(t=>t.type==='page'&&/^https?:\/\/tauri\.localhost(?:\/|$)/.test(t.url));
-    }catch{}
+      lastTargets=targets.map(({id,type,url,title})=>({id,type,url,title}));
+      page=targets.find(t=>t.webSocketDebuggerUrl&&['page','webview'].includes(t.type)&&/^https?:\/\/tauri\.localhost(?:\/|$)/.test(t.url));
+    }catch(error){lastDiscoveryError=String(error);}
     if(!page)await sleep(300);
   }
-  assert.ok(page,'No packaged WebView2 page found');
+  assert.ok(page,'No packaged WebView2 page found: '+JSON.stringify({lastTargets,lastDiscoveryError,port}));
   socket=new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('CDP connection timed out')),10000);
@@ -117,12 +121,13 @@ try{
   const external=requests.filter(raw=>{try{const u=new URL(raw);return ['http:','https:'].includes(u.protocol)&&![origin,'http://ipc.localhost','https://ipc.localhost'].includes(u.origin);}catch{return true;}});
   assert.deepEqual(external,[],'Unexpected external HTTP requests');
   report={ok:true,origin,local,canvas,external,requests:requests.length};
-  console.log('PASS: installed WebView2 local assets, galaxy frame, native fullscreen and settings reload');
+  console.log('PASS: packaged WebView2 local assets, galaxy frame, native fullscreen and settings reload');
 }catch(error){report={ok:false,stage,error:String(error),requests:requests.slice(-100),events:events.slice(-100)};throw error;}
 finally{
   await writeFile(join(output,'report.json'),JSON.stringify(report,null,2));
   socket?.close();
   if(child.exitCode===null&&!spawnError)child.kill();
   await sleep(1000);
+  await processLog.close();
   await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:250}).catch(()=>{});
 }
