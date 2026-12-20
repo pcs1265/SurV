@@ -1,5 +1,12 @@
 // Sparse, conservative lava transport. Edge ordering matches surface-transport.ts.
 use std::cell::RefCell;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use std::arch::wasm32::*;
+
+#[no_mangle]
+pub extern "C" fn simd_enabled() -> u32 {
+    cfg!(all(target_arch = "wasm32", target_feature = "simd128")) as u32
+}
 
 thread_local! {
     static BUFFER: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
@@ -147,7 +154,17 @@ pub extern "C" fn cloud_step(n: usize, m: usize, fields: usize) {
             let j = receiver[e] as usize;
             let f = fraction[e];
             let ratio = area[i] / area[j];
-            for k in 0..fields {
+            let mut first = 0;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if fields >= 2 {
+                let v = f64x2_mul(f64x2(input[i],input[n+i]), f64x2_splat(f));
+                let src = f64x2_sub(f64x2(output[i],output[n+i]), v);
+                let dst = f64x2_add(f64x2(output[j],output[n+j]), f64x2_mul(v,f64x2_splat(ratio)));
+                output[i]=f64x2_extract_lane::<0>(src); output[n+i]=f64x2_extract_lane::<1>(src);
+                output[j]=f64x2_extract_lane::<0>(dst); output[n+j]=f64x2_extract_lane::<1>(dst);
+                first = 2;
+            }
+            for k in first..fields {
                 let a = k*n+i;
                 let b = k*n+j;
                 let v = input[a] * f;
@@ -162,7 +179,17 @@ pub extern "C" fn cloud_step(n: usize, m: usize, fields: usize) {
             let j = right[e] as usize;
             let a = mix_left[e];
             let b = mix_right[e];
-            for k in 0..fields {
+            let mut first = 0;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if fields >= 2 {
+                let d=f64x2_sub(f64x2(output[j],output[n+j]),f64x2(output[i],output[n+i]));
+                let src=f64x2_add(f64x2(input[i],input[n+i]),f64x2_mul(f64x2_splat(a),d));
+                let dst=f64x2_sub(f64x2(input[j],input[n+j]),f64x2_mul(f64x2_splat(b),d));
+                input[i]=f64x2_extract_lane::<0>(src); input[n+i]=f64x2_extract_lane::<1>(src);
+                input[j]=f64x2_extract_lane::<0>(dst); input[n+j]=f64x2_extract_lane::<1>(dst);
+                first=2;
+            }
+            for k in first..fields {
                 let u = k*n+i;
                 let v = k*n+j;
                 let d = output[v] - output[u];

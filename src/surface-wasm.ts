@@ -8,7 +8,8 @@ interface SurfaceExports {
     silica: number, density: number, gravity: number): number;
   cloud_workspace(n: number, m: number): number;
   cloud_step(n: number, m: number, fields: number): void;
-  optical_column(radius: number, hx: number, hy: number, hz: number, glow: number, hw: number, giant: number): number;
+  optical_column(radius: number, hx: number, hy: number, hz: number, glow: number, hw: number, giant: number, start:number, end:number): number;
+  simd_enabled(): number;
 }
 let engine: SurfaceExports | undefined;
 let loading: Promise<void> | undefined;
@@ -20,7 +21,7 @@ let cloudFlux: { transport: SphereFlux; revision: number } | undefined;
 export async function installSurfaceWasm(bytes: ArrayBuffer) {
   const { instance } = await WebAssembly.instantiate(bytes);
   const e = instance.exports as unknown as SurfaceExports;
-  if (!(e.memory instanceof WebAssembly.Memory) || typeof e.workspace !== 'function' || typeof e.erupt !== 'function' || typeof e.cloud_workspace !== 'function' || typeof e.cloud_step !== 'function' || typeof e.optical_column !== 'function')
+  if (!(e.memory instanceof WebAssembly.Memory) || typeof e.workspace !== 'function' || typeof e.erupt !== 'function' || typeof e.cloud_workspace !== 'function' || typeof e.cloud_step !== 'function' || typeof e.optical_column !== 'function' || typeof e.simd_enabled !== 'function')
     throw new Error('Invalid surface transport WASM exports');
   engine = e;
   surfaceGeometry = undefined;
@@ -28,12 +29,29 @@ export async function installSurfaceWasm(bytes: ArrayBuffer) {
   cloudFlux = undefined;
 }
 
+export function wasmSimdActive(){return engine?.simd_enabled()===1;}
+
+// Minimal module containing v128.const; validates support without network.
+export function supportsWasmSimd(){
+  return typeof WebAssembly!=='undefined' && WebAssembly.validate(new Uint8Array([
+    0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,23,1,21,0,
+    253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26,11
+  ]));
+}
+
 export function prepareSurfaceWasm() {
   return loading ??= (async () => {
     // Vite fingerprints this asset and includes it in the offline build.
-    const response = await fetch(new URL('./generated/surface-transport.wasm', import.meta.url), {signal:AbortSignal.timeout(10000)});
-    if (!response.ok) throw new Error('Surface WASM load failed: ' + response.status);
-    await installSurfaceWasm(await response.arrayBuffer());
+    const load=async(url:URL)=>{
+      const response=await fetch(url,{signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw new Error('Surface WASM load failed: '+response.status);
+      await installSurfaceWasm(await response.arrayBuffer());
+    };
+    if(supportsWasmSimd()){
+      try{await load(new URL('./generated/surface-transport-simd.wasm', import.meta.url));return;}
+      catch(error){console.warn('SIMD WASM unavailable; using scalar WASM',error);}
+    }
+    await load(new URL('./generated/surface-transport.wasm', import.meta.url));
   })();
 }
 
@@ -107,12 +125,12 @@ export function prepareOptionalWasm() {
   return prepareSurfaceWasm().catch(error => { console.warn('SurV WASM initialization failed; using reference CPU kernels', error); });
 }
 
-export function opticalColumnWasm(radius:number, heights:number[], glow:number[], giant:boolean) {
+export function opticalColumnWasm(radius:number, heights:number[], glow:number[], giant:boolean, start=0,end=576) {
   const e=engine;
   if(!e || ![radius,...heights,...glow].every(Number.isFinite) || heights.length!==3 || glow.length!==2 || radius<1)
     return undefined;
-  const ptr=e.optical_column(radius,heights[0],heights[1],heights[2],glow[0],glow[1],Number(giant));
+  const ptr=e.optical_column(radius,heights[0],heights[1],heights[2],glow[0],glow[1],Number(giant),start,end);
   // The atlas is sent through a transferable message. Never detach WASM
   // memory; copy exactly once into its own buffer.
-  return new Uint16Array(e.memory.buffer,ptr,576*768*4).slice();
+  return new Uint16Array(e.memory.buffer,ptr,(end-start)*768*4).slice();
 }

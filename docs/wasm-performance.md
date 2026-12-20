@@ -48,3 +48,22 @@ WASM parity tests but failed several browser timeouts. Windows WebView2 smoke
 tests also failed on the original main revision. These failures are not waived;
 the latest full browser regression and desktop smoke must be examined before
 merging. The 100x target remains unverified.
+
+
+Phase 4 builds scalar and SIMD128 WASM binaries. Runtime feature validation
+selects SIMD on compatible WebAssembly engines; scalar WASM and then the
+reference CPU path remain initialization fallbacks. The cloud transport
+kernel uses f64x2 vector arithmetic across two independent tracer channels
+while retaining per-edge reduction order. Optical quadrature vectorizes
+paired radii and four normalized channels; exponential evaluation remains
+scalar and uses the same physical equation.
+
+Cold optical tables are partitioned by independent x columns and computed
+by up to four dedicated workers, each with its own Rust/WASM instance.
+The worker count is bounded by half the reported logical CPUs (maximum
+four); small devices and failed workers use the same single-worker
+integrator. Workers return transferable row strips, which are assembled
+without changing atlas dimensions or reduction order. No cross-origin
+isolation or shared memory is needed. The pool serializes atlas requests
+and terminates idle workers. The parity test exercises actual Node worker
+threads and verifies identical scalar/SIMD and merged atlas values.

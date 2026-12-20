@@ -1,5 +1,5 @@
-import { prepareOptionalWasm } from './surface-wasm';
-import { appearanceColumnKey, createAtmosphereColumnData } from './atmosphere-column';
+import { createParallelOpticalColumn } from './optical-pool';
+import { appearanceColumnKey } from './atmosphere-column';
 import { createGlobeTexture } from './terrain';
 import { loadOrCreateTerrain } from './terrain-cache';
 import type { PlanetAppearance } from './space-scene';
@@ -122,14 +122,12 @@ async function prepare(appearances: PlanetAppearance[], detail?: InitialDetail) 
     // transitions. Additional profiles stay in lossless persistent storage.
     const cached = await cacheRead(key, !keepResident);
     if (cached === undefined) {
-      await prepareOptionalWasm();
-      column = createAtmosphereColumnData(key);
+      column = await createParallelOpticalColumn(key);
       await cacheWrite(key, await encode(column));
     } else if (keepResident && cached instanceof Blob) {
       try { column = await decode(cached); }
       catch {
-        await prepareOptionalWasm();
-        column = createAtmosphereColumnData(key);
+        column = await createParallelOpticalColumn(key);
         await cacheWrite(key, await encode(column));
       }
     }
@@ -164,8 +162,7 @@ self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
         try { column = await decode(cached); } catch { /* Rebuild invalid cache entries. */ }
       }
       if (!column) {
-        await prepareOptionalWasm();
-      column = createAtmosphereColumnData(data.key);
+        column = await createParallelOpticalColumn(data.key);
         await cacheWrite(data.key, await encode(column));
       }
       send({ kind: 'column', id: data.id, data: column }, [column.buffer as ArrayBuffer]);
