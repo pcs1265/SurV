@@ -22,7 +22,13 @@ export default defineConfig(({ command, mode }) => {
     mode: command === 'serve' ? 'dev' : 'build',
     generatedAt: new Date().toISOString(),
   };
+  // Pages project sites are served below /<repository>/, while the
+  // existing web host and desktop builds retain their original root.
+  const base = mode === 'desktop' ? '/' : (process.env.SURV_BASE_PATH || '/');
+  if (!/^\/(?:[A-Za-z0-9_.-]+\/)*$/.test(base) || base.split('/').some(part => part === '.' || part === '..'))
+    throw new Error('Invalid SURV_BASE_PATH: ' + base);
   return {
+    base,
     plugins: [react(), {
       name: 'surv-desktop-html',
       transformIndexHtml: html => mode === 'desktop' ? html.replace(/<link rel="manifest"[^>]*>\s*/, '') : html,
