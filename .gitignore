@@ -10,3 +10,6 @@ src-tauri/gen/schemas/
 src-tauri/icons/
 
 dist-portable/
+
+wasm/surface-transport/target/
+src/generated/

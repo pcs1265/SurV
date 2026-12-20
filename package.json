@@ -19,7 +19,14 @@
     "desktop:dev": "npm run desktop:icons && npm run tauri -- dev",
     "desktop:build": "npm run desktop:icons && npm run tauri -- build -- --locked",
     "test:desktop": "node tests/desktop/webview2-smoke.mjs",
-    "desktop:portable": "npm run desktop:icons && npm run tauri -- build --no-bundle -- --locked && node scripts/package-portable.mjs"
+    "desktop:portable": "npm run desktop:icons && npm run tauri -- build --no-bundle -- --locked && node scripts/package-portable.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "predev": "npm run build:wasm",
+    "predev:desktop": "npm run build:wasm",
+    "prebuild": "npm run build:wasm",
+    "prebuild:desktop": "npm run build:wasm",
+    "test:wasm": "npm run build:wasm && node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/wasm/surface-transport.test.mjs",
+    "bench:wasm": "npm run build:wasm && node --experimental-strip-types --import ./tests/register-typescript.mjs scripts/benchmark-wasm.mjs"
   },
   "type": "module",
   "private": true,

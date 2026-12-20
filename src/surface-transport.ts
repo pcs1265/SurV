@@ -1,3 +1,4 @@
+import { eruptWasm } from './surface-wasm';
 import type { SurfaceGrid } from './surface-grid';
 
 // SI units. A single bulk density per body makes thickness*area a
@@ -107,6 +108,7 @@ export function relaxSlopes(s: Surface, steps: number, creepM2=0) {
 export function erupt(s: Surface, vent: number, volumeM3: number, kelvin: number, silica: number) {
   if (!Number.isInteger(vent) || vent<0 || vent>=s.grid.n || ![volumeM3,kelvin,silica].every(Number.isFinite)
       || volumeM3<0 || kelvin<=0 || silica<0 || silica>1) throw new RangeError('Invalid eruption');
+  if (eruptWasm(s,vent,volumeM3,kelvin,silica)) return;
   s.active ??= new Uint32Array(s.grid.from.length);
   const lava=s.grid.field();
   lava[vent]=volumeM3/s.area[vent];
