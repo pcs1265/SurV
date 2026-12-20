@@ -115,7 +115,9 @@ export function auroraSimulation(seed: number, hydrogen: boolean, width = aurora
       for (let row = 0; row < 2 * auroraCurtainCount; row++) {
         const start = offset + row * width * 4;
         const end = start + longitudeCount * 4;
-        data.copyWithin(end, start, end);
+        for (let column = longitudeCount; column < width; column += longitudeCount) {
+          data.copyWithin(start + column * 4, start, Math.min(end, start + (width - column) * 4));
+        }
       }
     },
   };
