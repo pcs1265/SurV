@@ -10,7 +10,7 @@ Node.js 22.12+, Rust 1.100.1 (MSVC; Windows CI 기준), Visual Studio C++ Build 
     npm run desktop:dev
     npm run desktop:build
 
-기존 npm run dev, npm run build, npm test 명령은 유지된다. CLI 2.12.1은 npm exec로 고정하여 웹 npm lockfile을 변경하지 않는다. 기존 브랜드 PNG에서 네이티브 아이콘을 생성한다. 설치 파일은 src-tauri/target/release/bundle/nsis/에 생성되며 WebView2 오프라인 설치 옵션을 사용한다. Rust 빌드는 --locked로 실행한다. Cargo.lock이 아직 없는 초기 통합 단계에서만 CI lockfile 작업으로 생성하고, 생성 파일을 저장소에 포함한다. 오프라인 WebView2 런타임 때문에 설치 파일은 수백 MiB가 될 수 있다.
+기존 npm run dev, npm run build, npm test 명령은 유지된다. CLI 2.12.1은 npm exec로 고정하여 웹 npm lockfile을 변경하지 않는다. 기존 브랜드 PNG에서 네이티브 아이콘을 생성한다. 설치 파일은 src-tauri/target/release/bundle/nsis/에 생성되며 WebView2 오프라인 설치 옵션을 사용한다. Rust Cargo.lock은 CI에서 생성·검증한 파일을 저장소에 포함하며, 빌드와 Rust 테스트는 --locked로 실행한다. 의존성을 의도적으로 변경할 때만 Cargo.lock을 갱신한다. 오프라인 WebView2 런타임 때문에 설치 파일은 수백 MiB가 될 수 있다.
 
 ## 검증 체크리스트
 

@@ -10,31 +10,7 @@ concurrency:
   group: desktop-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  lockfile:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: rustup default 1.100.1
-      - name: Resolve and verify Rust lockfile
-        shell: bash
-        run: |
-          if [ ! -f src-tauri/Cargo.lock ]; then
-            cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
-            node -e "const b=require('node:fs').readFileSync('src-tauri/Cargo.lock').toString('base64'); for(let i=0;i<b.length;i+=4000) console.log('SURV_LOCK:'+b.slice(i,i+4000))"
-          fi
-          cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml > /dev/null
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SurV-cargo-lock
-          path: src-tauri/Cargo.lock
-          if-no-files-found: error
-          retention-days: 14
   windows:
-    needs: lockfile
     runs-on: windows-latest
     timeout-minutes: 55
     steps:
@@ -44,15 +20,17 @@ jobs:
           node-version: '22'
           cache: npm
       - run: rustup default 1.100.1
-      - uses: actions/download-artifact@v4
-        with:
-          name: SurV-cargo-lock
-          path: src-tauri/
+      - run: cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml
       - run: npm ci
       - run: npm run test:unit
       - run: npm run build
       - run: npm run desktop:build
       - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
+      - name: Ensure dependency lock remains unchanged
+        shell: pwsh
+        run: |
+          git diff --exit-code -- src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "Cargo.lock changed during build" }
       - name: Verify isolated desktop and web assets
         shell: pwsh
         run: |
