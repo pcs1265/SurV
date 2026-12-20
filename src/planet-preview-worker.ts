@@ -1,4 +1,4 @@
-import { prepareSurfaceWasm } from './surface-wasm';
+import { prepareOptionalWasm } from './surface-wasm';
 import { paintPlanetPreview } from './planet-preview';
 import type { PlanetAppearance } from './space-scene';
 
@@ -17,7 +17,7 @@ self.addEventListener('message', async ({ data }: MessageEvent<PreviewRequest>) 
   const { key, appearance, size } = data;
   const result: PreviewResponse = { key };
   try {
-    if (appearance.terrain !== 'gas') await prepareSurfaceWasm();
+    if (appearance.terrain !== 'gas') await prepareOptionalWasm();
     const canvas = new OffscreenCanvas(size, size);
     if (paintPlanetPreview(appearance, canvas, size)) {
       const blob = await canvas.convertToBlob();

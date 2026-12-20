@@ -1,4 +1,4 @@
-import { prepareSurfaceWasm } from './surface-wasm';
+import { prepareOptionalWasm } from './surface-wasm';
 import { createAtmosphereSimulation } from './atmosphere-simulation';
 import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 
@@ -14,7 +14,7 @@ export interface AtmosphereResult {
 }
 
 const simulations = new Map<number, ReturnType<typeof createAtmosphereSimulation>>();
-const ready = prepareSurfaceWasm().catch(error => { console.warn('Atmosphere WASM unavailable', error); });
+const ready = prepareOptionalWasm();
 self.addEventListener('message', async ({ data }: MessageEvent<AtmosphereRequest>) => {
   await ready;
   const { id } = data;

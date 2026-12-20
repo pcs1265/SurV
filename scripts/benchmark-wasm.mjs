@@ -1,3 +1,4 @@
+import { createAtmosphereColumnData } from '../src/atmosphere-column.ts';
 import { performance } from 'node:perf_hooks';
 import { readFile } from 'node:fs/promises';
 import { surfaceGrid, surfaceNeighborhood } from '../src/surface-grid.ts';
@@ -63,13 +64,30 @@ function impactSample(){
   const reference=timing(scan),optimized=timing(indexed);
   return {reference,optimized,speedup:reference.medianMs/optimized.medianMs,workload:'200 impact neighborhoods at level 5'};
 }
-const impact=impactSample(),reference=sample(), cloudReference=cloudSample();
+function opticalSample(){
+  const profiles=[
+    JSON.stringify([1.03,[.008,.004,.012],[.02,.001],false]),
+    JSON.stringify([1.04,[.008,.008,.008],[.03,.002],true]),
+    JSON.stringify([1.01,[1,1,1],[0,1],false]),
+  ];
+  const times=[];
+  for(let i=0;i<21;i++){
+    const start=performance.now();
+    const atlas=createAtmosphereColumnData(profiles[i%profiles.length]);
+    if(atlas.length!==576*768*4)throw Error('Wrong optical atlas size');
+    if(i>=3)times.push(performance.now()-start);
+  }
+  times.sort((a,b)=>a-b);
+  return {medianMs:times[Math.floor(times.length/2)],p95Ms:times[Math.ceil(times.length*.95)-1]};
+}
+const impact=impactSample(),reference=sample(), cloudReference=cloudSample(), opticalReference=opticalSample();
 const bytes=await readFile(new URL('../src/generated/surface-transport.wasm',import.meta.url));
 await installSurfaceWasm(Uint8Array.from(bytes).buffer);
-const wasm=sample(),cloudWasm=cloudSample();
+const wasm=sample(),cloudWasm=cloudSample(),opticalWasm=opticalSample();
 if(Math.abs(reference.volume-wasm.volume)>1e-10*Math.max(1,Math.abs(reference.volume)))
   throw Error('Mass mismatch');
 console.log(JSON.stringify({reference,wasm,speedup:reference.medianMs/wasm.medianMs,
   impact,
+  optical:{reference:opticalReference,wasm:opticalWasm,speedup:opticalReference.medianMs/opticalWasm.medianMs,workload:'full 576x768 optical column atlas including output copy'},
   cloud:{reference:cloudReference,wasm:cloudWasm,speedup:cloudReference.medianMs/cloudWasm.medianMs,workload:'48x48x6 three-tracer advection and mixing, warm fixed wind'},
   target:100, workload:'level-5 local eruption, including JS/WASM transfer'},null,2));

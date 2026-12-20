@@ -33,3 +33,18 @@ surface vertex has one spatial bin. The query includes a conservative box,
 checks the original squared distance, and restores ascending vertex order
 before mass reductions. A full scan remains the efficient broad-query
 strategy. A standalone benchmark compares this query with the full scan.
+
+
+Phase 3 moves cold optical-column atlas generation into Rust/WASM while
+preserving the 576x768 atlas, two-point Gauss-Legendre quadrature, tangent
+limits, and split binary16 representation. Equal scale heights share
+density evaluations. An independent production-reference parity test decodes
+the atlas channels, including split precision. The benchmark includes the
+complete atlas allocation and return copy. WASM asset initialization has a
+bounded fetch and uses the original CPU equations if initialization fails.
+
+The preceding revision passed compilation, numerical regressions, unit and
+WASM parity tests but failed several browser timeouts. Windows WebView2 smoke
+tests also failed on the original main revision. These failures are not waived;
+the latest full browser regression and desktop smoke must be examined before
+merging. The 100x target remains unverified.

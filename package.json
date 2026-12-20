@@ -25,7 +25,7 @@
     "predev:desktop": "npm run build:wasm",
     "prebuild": "npm run build:wasm",
     "prebuild:desktop": "npm run build:wasm",
-    "test:wasm": "npm run build:wasm && node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/wasm/surface-transport.test.mjs tests/wasm/cloud-transport.test.mjs",
+    "test:wasm": "npm run build:wasm && node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/wasm/surface-transport.test.mjs tests/wasm/cloud-transport.test.mjs tests/wasm/optical-column.test.mjs",
     "bench:wasm": "npm run build:wasm && node --experimental-strip-types --import ./tests/register-typescript.mjs scripts/benchmark-wasm.mjs"
   },
   "type": "module",

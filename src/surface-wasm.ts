@@ -8,6 +8,7 @@ interface SurfaceExports {
     silica: number, density: number, gravity: number): number;
   cloud_workspace(n: number, m: number): number;
   cloud_step(n: number, m: number, fields: number): void;
+  optical_column(radius: number, hx: number, hy: number, hz: number, glow: number, hw: number, giant: number): number;
 }
 let engine: SurfaceExports | undefined;
 let loading: Promise<void> | undefined;
@@ -19,7 +20,7 @@ let cloudFlux: { transport: SphereFlux; revision: number } | undefined;
 export async function installSurfaceWasm(bytes: ArrayBuffer) {
   const { instance } = await WebAssembly.instantiate(bytes);
   const e = instance.exports as unknown as SurfaceExports;
-  if (!(e.memory instanceof WebAssembly.Memory) || typeof e.workspace !== 'function' || typeof e.erupt !== 'function' || typeof e.cloud_workspace !== 'function' || typeof e.cloud_step !== 'function')
+  if (!(e.memory instanceof WebAssembly.Memory) || typeof e.workspace !== 'function' || typeof e.erupt !== 'function' || typeof e.cloud_workspace !== 'function' || typeof e.cloud_step !== 'function' || typeof e.optical_column !== 'function')
     throw new Error('Invalid surface transport WASM exports');
   engine = e;
   surfaceGeometry = undefined;
@@ -30,7 +31,7 @@ export async function installSurfaceWasm(bytes: ArrayBuffer) {
 export function prepareSurfaceWasm() {
   return loading ??= (async () => {
     // Vite fingerprints this asset and includes it in the offline build.
-    const response = await fetch(new URL('./generated/surface-transport.wasm', import.meta.url));
+    const response = await fetch(new URL('./generated/surface-transport.wasm', import.meta.url), {signal:AbortSignal.timeout(10000)});
     if (!response.ok) throw new Error('Surface WASM load failed: ' + response.status);
     await installSurfaceWasm(await response.arrayBuffer());
   })();
@@ -97,4 +98,21 @@ export function advectMixWasm(mesh: CloudSphere, weights: Float64Array, transpor
   e.cloud_step(n,m,fields.length);
   outputs.forEach((field,k)=>field.set(buffer.subarray(offset+k*n,offset+(k+1)*n)));
   return true;
+}
+
+
+// Keep transport functional when a stale offline cache or a device policy
+// prevents WASM initialization. Do not hide failures inside a running kernel.
+export function prepareOptionalWasm() {
+  return prepareSurfaceWasm().catch(error => { console.warn('SurV WASM initialization failed; using reference CPU kernels', error); });
+}
+
+export function opticalColumnWasm(radius:number, heights:number[], glow:number[], giant:boolean) {
+  const e=engine;
+  if(!e || ![radius,...heights,...glow].every(Number.isFinite) || heights.length!==3 || glow.length!==2 || radius<1)
+    return undefined;
+  const ptr=e.optical_column(radius,heights[0],heights[1],heights[2],glow[0],glow[1],Number(giant));
+  // The atlas is sent through a transferable message. Never detach WASM
+  // memory; copy exactly once into its own buffer.
+  return new Uint16Array(e.memory.buffer,ptr,576*768*4).slice();
 }

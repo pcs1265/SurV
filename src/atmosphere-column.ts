@@ -1,3 +1,4 @@
+import { opticalColumnWasm } from './surface-wasm';
 import { DataTexture, DataUtils, HalfFloatType, LinearFilter, RGBAFormat, type Vector2, type Vector3 } from 'three';
 import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 
@@ -35,6 +36,8 @@ export function appearanceColumnKey(appearance: PlanetAppearance) {
 
 export function createAtmosphereColumnData(key: string) {
   const [radius, heights, glow, giant] = JSON.parse(key) as [number, number[], number[], boolean];
+  const accelerated = opticalColumnWasm(radius, heights, glow, giant);
+  if (accelerated) return accelerated;
   const outerSquared = radius * radius;
   const scales = { x: heights[0], y: heights[1], z: heights[2] };
   const airglow = { x: glow[0], y: glow[1] };

@@ -1,4 +1,4 @@
-import { prepareSurfaceWasm } from './surface-wasm';
+import { prepareOptionalWasm } from './surface-wasm';
 import { createGlobeTexture } from './terrain';
 import type { PlanetAppearance, Terrain as TerrainKind } from './space-scene';
 import { terrainTextureBytes } from './planet-texture-lod';
@@ -113,7 +113,7 @@ export async function loadOrCreateTerrain(appearance: PlanetAppearance, width: n
   const key = terrainCacheKey(appearance, width);
   const cached = await read(store, key);
   if (cached && validTerrain(cached, appearance, width)) return cached;
-  if (appearance.terrain !== 'gas' && typeof self !== 'undefined' && typeof document === 'undefined') await prepareSurfaceWasm();
+  if (appearance.terrain !== 'gas' && typeof self !== 'undefined' && typeof document === 'undefined') await prepareOptionalWasm();
   const data = createGlobeTexture(appearance, width);
   await write(store, key, data);
   return data;
