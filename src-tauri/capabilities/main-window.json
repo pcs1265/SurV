@@ -1,0 +1,11 @@
+{
+  "identifier": "main-window",
+  "description": "Local SurV window fullscreen control only.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-fullscreen"
+  ]
+}

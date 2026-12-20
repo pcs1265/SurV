@@ -3,3 +3,8 @@ dist/
 .codex-attachments/
 
 test-results/
+
+dist-desktop/
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/icons/
