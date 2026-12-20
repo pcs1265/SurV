@@ -17,7 +17,8 @@
     "tauri": "npm exec --yes --package=@tauri-apps/cli@2.12.1 -- tauri",
     "desktop:icons": "npm run tauri -- icon public/assets/app-icon-512.png",
     "desktop:dev": "npm run desktop:icons && npm run tauri -- dev",
-    "desktop:build": "npm run desktop:icons && npm run tauri -- build"
+    "desktop:build": "npm run desktop:icons && npm run tauri -- build -- --locked",
+    "test:desktop": "node tests/desktop/webview2-smoke.mjs"
   },
   "type": "module",
   "private": true,

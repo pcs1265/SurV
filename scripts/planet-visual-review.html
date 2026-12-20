@@ -36,6 +36,7 @@ try{
   const appearance='parent' in p?p.appearance:planetAppearance(p),key=surfaceAssetKey(appearance);
   status('generating real surface');
   const assets={surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,geology?1024:512)]]),
+    async loadBase(appearance){this.surfaces.set(surfaceAssetKey(appearance),createGlobeTexture(appearance,64))},
     loadColumn:async key=>createAtmosphereColumnData(key)};
   const policy=createRadiancePolicy();policy.setMode('hdr');
   hdr=createHdrPipeline(renderer,{depthBuffer:true});

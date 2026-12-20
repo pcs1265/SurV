@@ -41,24 +41,7 @@
     </main>
     <noscript><style>#boot-loading { display: none; }</style><div class="error-page"><div class="error-screen"><p>브라우저에서 JavaScript를 켜면 SurV를 열 수 있습니다.</p></div></div></noscript>
   </div>
-  <script>
-    const retry = new URL(window.location.href);
-    retry.searchParams.set('retry', Date.now());
-    document.getElementById('boot-retry').href = retry.href;
-    window.addEventListener('error', event => {
-      const fallback = document.getElementById('boot-error');
-      if (!fallback || !fallback.hidden) return;
-      const failedModule = event.target instanceof HTMLScriptElement && event.target.type === 'module';
-      if (!(event instanceof ErrorEvent) && !failedModule) return;
-      const detail = failedModule ? event.target.src : event.error?.stack || event.message;
-      fallback.querySelector('pre').textContent = detail || '오류 메시지가 없습니다.';
-      document.getElementById('boot-loading')?.setAttribute('hidden', '');
-      fallback.hidden = false;
-      const heading = document.getElementById('boot-title');
-      document.title = `${heading.textContent} · SurV`;
-      heading.focus({ preventScroll: true });
-    }, true);
-  </script>
+  <script src="%BASE_URL%boot.js"></script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

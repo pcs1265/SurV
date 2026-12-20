@@ -1,37 +1,90 @@
 name: Windows desktop build
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: rustup default 1.100.1
+      - name: Resolve and verify Rust lockfile
+        shell: bash
+        run: |
+          if [ ! -f src-tauri/Cargo.lock ]; then
+            cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+            node -e "const b=require('node:fs').readFileSync('src-tauri/Cargo.lock').toString('base64'); for(let i=0;i<b.length;i+=4000) console.log('SURV_LOCK:'+b.slice(i,i+4000))"
+          fi
+          cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SurV-cargo-lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14
   windows:
+    needs: lockfile
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
-      - run: rustup default stable
+      - run: rustup default 1.100.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: SurV-cargo-lock
+          path: src-tauri/
       - run: npm ci
       - run: npm run test:unit
+      - run: npm run build
       - run: npm run desktop:build
-      - name: Check desktop asset bundle
+      - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
+      - name: Verify isolated desktop and web assets
         shell: pwsh
         run: |
-          if (Test-Path dist-desktop/sw.js) { throw "Desktop build contains a service worker" }
-          if (!(Test-Path dist-desktop/assets/aurora-integral-v1.bin)) { throw "Missing aurora LUT" }
+          if (Test-Path dist-desktop/sw.js) { throw "Desktop service worker found" }
+          if (!(Test-Path dist-desktop/assets/aurora-integral-v1.bin)) { throw "Missing desktop LUT" }
+          if (!(Test-Path dist-desktop/boot.js)) { throw "Missing desktop bootstrap" }
+          if (!(Test-Path dist/sw.js)) { throw "Missing web service worker" }
+          if (!(Test-Path dist/assets/aurora-integral-v1.bin)) { throw "Missing web LUT" }
+          if (!(Select-String -Path dist/index.html -Pattern 'rel="manifest"' -SimpleMatch)) { throw "Missing web manifest" }
+          if (Select-String -Path dist-desktop/index.html -Pattern 'rel="manifest"' -SimpleMatch) { throw "Desktop PWA manifest linked" }
       - uses: actions/upload-artifact@v4
         with:
           name: SurV-windows-installer
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
+      - name: Install and exercise packaged WebView2 application
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
+          if ($installer.Count -ne 1) { throw "Expected one NSIS installer" }
+          $installDir = Join-Path $env:RUNNER_TEMP SurV-test-install
+          $p = Start-Process -FilePath $installer[0].FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = Join-Path $installDir 'surv.exe'
+          if (!(Test-Path $exe)) { throw "Installed SurV binary missing" }
+          npm run test:desktop -- "$exe"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged WebView2 smoke failed" }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: SurV-windows-cargo-lock
-          path: src-tauri/Cargo.lock
-          if-no-files-found: error
+          name: SurV-desktop-smoke
+          path: test-results/desktop/
+          if-no-files-found: ignore
           retention-days: 14

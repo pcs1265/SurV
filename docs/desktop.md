@@ -1,16 +1,16 @@
 # SurV 데스크톱 지원 (Phase 1)
 
-기존 웹/PWA와 Three.js WebGL2/HDR 렌더러를 유지하고 Windows용 Tauri 2 셸을 추가한다. 웹 배포 경로인 dist/와 데스크톱 경로인 dist-desktop/을 분리한다. 데스크톱 패키지는 로컬 리소스를 사용하고 서비스 워커를 등록하지 않는다. 전체 화면은 플랫폼 어댑터를 통해 처리한다. 네이티브 권한은 해당 창의 전체 화면 조회/설정으로 제한한다.
+기존 웹/PWA와 Three.js WebGL2/HDR 렌더러를 유지하고 Windows용 Tauri 2 셸을 추가한다. 웹 배포 경로인 dist/와 데스크톱 경로인 dist-desktop/을 분리한다. 데스크톱 패키지는 로컬 리소스를 사용하고 서비스 워커를 등록하지 않는다. 전체 화면은 플랫폼 어댑터를 통해 처리한다. 네이티브 IPC 권한은 해당 창의 전체 화면 조회/설정으로 제한한다. 앱 로컬 origin만 WebView 내 탐색을 허용하고 두 VizieR 관측 자료 링크만 시스템 브라우저로 전달한다.
 
 ## Windows 개발
 
-Node.js 22.12+, Rust stable (MSVC), Visual Studio C++ Build Tools, WebView2 필요. 저장소 루트에서:
+Node.js 22.12+, Rust 1.100.1 (MSVC; Windows CI 기준), Visual Studio C++ Build Tools, WebView2 필요. 저장소 루트에서:
 
     npm ci
     npm run desktop:dev
     npm run desktop:build
 
-기존 npm run dev, npm run build, npm test 명령은 유지된다. CLI 2.12.1은 npm exec로 고정하여 웹 npm lockfile을 변경하지 않는다. 기존 브랜드 PNG에서 네이티브 아이콘을 생성한다. 설치 파일은 src-tauri/target/release/bundle/nsis/에 생성되며 WebView2 오프라인 설치 옵션을 사용한다. Rust Cargo.lock은 최초 Windows CI에서 생성된 파일을 검토해 커밋하고, 후속 CI에서 잠금 빌드를 적용해야 한다.
+기존 npm run dev, npm run build, npm test 명령은 유지된다. CLI 2.12.1은 npm exec로 고정하여 웹 npm lockfile을 변경하지 않는다. 기존 브랜드 PNG에서 네이티브 아이콘을 생성한다. 설치 파일은 src-tauri/target/release/bundle/nsis/에 생성되며 WebView2 오프라인 설치 옵션을 사용한다. Rust 빌드는 --locked로 실행한다. Cargo.lock이 아직 없는 초기 통합 단계에서만 CI lockfile 작업으로 생성하고, 생성 파일을 저장소에 포함한다. 오프라인 WebView2 런타임 때문에 설치 파일은 수백 MiB가 될 수 있다.
 
 ## 검증 체크리스트
 
@@ -18,7 +18,8 @@ Node.js 22.12+, Rust stable (MSVC), Visual Studio C++ Build Tools, WebView2 필�
 - WebView2 WebGL2와 필요한 HDR 텍스처, 셰이더, GPU query, context loss/restore 검증.
 - 은하, 행성, 블랙홀, 궤도 지도, 전체 화면, DPI 변경, IndexedDB 및 설정 유지.
 - 동일 GPU·해상도·품질·장면에서 Chrome과 WebView2의 CPU/GPU frame time, p95, 메모리 비교. 실제 GPU 측정은 별도 진행.
-- CI 빌드는 설치 파일 생성 여부를 검증하며 실제 GPU 호환성이나 성능을 보장하지 않는다.
+- Windows CI는 설치 파일 생성, NSIS 설치, WebView2의 로컬 LUT·첫 은하 프레임·전체 화면·저장소 재로딩을 검증한다. CDP는 테스트 프로세스에서만 활성화한다. 실제 네트워크 차단·GPU 드라이버별 성능·서명 및 SmartScreen 검증은 실기기에서 별도로 수행한다.
+- 기존 웹 및 수치 회귀 기준은 변경하지 않는다.
 
 ## WebGPU 및 Rust wgpu 검토
 
