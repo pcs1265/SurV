@@ -1,6 +1,6 @@
 import { addVortexWind, createVortexField } from './atmospheric-vortices';
 import { advanceCloudWind, clamp, diagnosticWind, type CloudPhysics } from './cloud-physics';
-import { cloudSphere, makeSphereFlux, mixSphereColumns, sphereAtlasMap, sphereGradient, sphereMixing, updateSphereFlux } from './cloud-sphere';
+import { cloudSphere, makeSphereFlux, advectMixColumns, sphereAtlasMap, sphereGradient, sphereMixing, updateSphereFlux } from './cloud-sphere';
 import { irradiatedTemperature } from './planet-formation';
 import type { PlanetAppearance } from './space-scene';
 import { mix, TAU } from './spherical-noise';
@@ -76,20 +76,8 @@ export function createAirColumn(planet: PlanetAppearance, width: number, height:
     updateSphereFlux(mesh,transport,east,south,radius,cloudStepSeconds);
   }
   function step() {
-    carried.set(air);
-    if (deck && nextDeck) nextDeck.set(deck);
-    for (let e=0;e<transport.fraction.length;e++) {
-      const i=transport.donor[e], j=transport.receiver[e], fraction=transport.fraction[e];
-      const ratio=mesh.area[i]/mesh.area[j], mass=air[i]*fraction;
-      carried[i]-=mass;
-      carried[j]+=mass*ratio;
-      if (deck && nextDeck) {
-        const particles=deck[i]*fraction;
-        nextDeck[i]-=particles;
-        nextDeck[j]+=particles*ratio;
-      }
-    }
-    mixSphereColumns(mesh,mixing,nextDeck ? [carried,nextDeck] : [carried],scratch);
+    if(deck && nextDeck) advectMixColumns(mesh,mixing,transport,[air,deck],[carried,nextDeck],scratch);
+    else advectMixColumns(mesh,mixing,transport,[air],[carried],scratch);
     for (let i=0;i<mesh.count;i++) {
       carried[i]=Math.max(1e-8,carried[i]);
       const delta=.12*(1-carried[i]);

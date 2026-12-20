@@ -1,3 +1,4 @@
+import { advectMixWasm } from './surface-wasm';
 // Gnomonic cubed sphere. All finite-volume cells are bounded, including
 // both poles. Coordinates match the existing south-positive texture atlas.
 type V = readonly [number,number,number];
@@ -70,12 +71,14 @@ export function sphereGradient(mesh:CloudSphere,field:ArrayLike<number>,i:number
   let x=0,y=0;for(let k=0;k<4;k++){const a=4*i+k,d=field[mesh.neighbors[a]]-field[i];x+=d*mesh.gx[a];y+=d*mesh.gy[a];}return [x,y];
 }
 export interface SphereFlux {
+  revision:number;
   area:Float64Array;donor:Int32Array;receiver:Int32Array;fraction:Float64Array;received:Float64Array;outgoing:Float64Array;
 }
 export function makeSphereFlux(mesh:CloudSphere):SphereFlux{
-  const n=mesh.edges.length;return {area:mesh.area,donor:new Int32Array(n),receiver:new Int32Array(n),fraction:new Float64Array(n),received:new Float64Array(mesh.count),outgoing:new Float64Array(mesh.count)};
+  const n=mesh.edges.length;return {revision:0,area:mesh.area,donor:new Int32Array(n),receiver:new Int32Array(n),fraction:new Float64Array(n),received:new Float64Array(mesh.count),outgoing:new Float64Array(mesh.count)};
 }
 export function updateSphereFlux(mesh:CloudSphere,t:SphereFlux,east:Float64Array,south:Float64Array,radius:number,dt:number){
+  t.revision++;
   t.outgoing.fill(0);t.received.fill(1);
   for(let k=0;k<mesh.edges.length;k++){
     const {i,j,length,normal}=mesh.edges[k];
@@ -144,4 +147,21 @@ export function mixSphereColumns(mesh:CloudSphere,weights:Float64Array,fields:Fl
     }
   }
   for(let k=0;k<fields.length;k++)fields[k].set(scratch[k]);
+}
+
+
+// One conservative transport + mixing operation for carrier, deck and
+// chemical tracers. The reference path uses the same frozen edge order.
+export function advectMixColumns(mesh:CloudSphere,weights:Float64Array,t:SphereFlux,
+  fields:Float64Array[],outputs:Float64Array[],scratch:Float64Array[]){
+  if(advectMixWasm(mesh,weights,t,fields,outputs))return;
+  for(let k=0;k<fields.length;k++)outputs[k].set(fields[k]);
+  for(let e=0;e<t.fraction.length;e++){
+    const i=t.donor[e],j=t.receiver[e],f=t.fraction[e],ratio=mesh.area[i]/mesh.area[j];
+    for(let k=0;k<fields.length;k++){
+      const v=fields[k][i]*f;
+      outputs[k][i]-=v;outputs[k][j]+=v*ratio;
+    }
+  }
+  mixSphereColumns(mesh,weights,outputs,scratch);
 }

@@ -16,3 +16,13 @@ installs the standard WASM target and builds a dependency-free locked crate.
 The 100x target is aspirational, not a measured result. Benchmark cold terrain,
 cloud replay, atmosphere LUT generation, and frame CPU/GPU time separately before
 claiming an end-to-end speedup. Do not lower model resolution or physical accuracy.
+
+
+Phase 2: immutable surface geometry is retained in the WASM workspace and
+only changed wet vertices are copied back for sparse pulses. The cubed-sphere
+carrier and chemical tracers share a batched conservative advection/diffusion
+kernel. Mesh and mixing coefficients are uploaded only on geometry changes;
+wind fluxes are uploaded only after a wind revision. Separate workspaces
+prevent surface and cloud operations from invalidating each other's cache.
+The cloud parity test compares all three channels with the independent
+reference passes and exercises changed winds and alternating meshes.
