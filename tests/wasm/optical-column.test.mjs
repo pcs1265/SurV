@@ -13,7 +13,7 @@ test('WASM optical columns preserve physical atlas layout and split precision',a
     JSON.stringify([1.04,[.008,.008,.008],[.03,.002],true]),
     JSON.stringify([1.01,[1,1,1],[0,1],false]),
   ])];
-  const references=profiles.map(createAtmosphereColumnData);
+  const references=profiles.map(key=>createAtmosphereColumnData(key));
   const bytes=await readFile(new URL('../../src/generated/surface-transport.wasm',import.meta.url));
   await installSurfaceWasm(Uint8Array.from(bytes).buffer);
   const plane=576*384*4;
