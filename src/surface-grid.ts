@@ -91,3 +91,50 @@ export function surfaceGrid(level = 5) {
 }
 
 export type SurfaceGrid = ReturnType<typeof surfaceGrid>;
+
+
+// Exact Cartesian broad-phase for a spherical mesh. A fixed 0.1-wide
+// bin partitions vertices (not faces); each vertex belongs to one bin.
+// Sorting candidate IDs restores the reference traversal/reduction order.
+const vertexBins = new WeakMap<SurfaceGrid, Map<number, number[]>>();
+const bin = (value:number) => Math.floor(value*10);
+const binKey = (a:number,b:number,c:number) => (a*64+b)*64+c;
+export function surfaceNeighborhood(grid:SurfaceGrid, x:number,y:number,z:number, radius:number) {
+  let bins=vertexBins.get(grid);
+  if(!bins){
+    bins=new Map();
+    for(let i=0;i<grid.n;i++){
+      const key=binKey(bin(grid.x[i]),bin(grid.y[i]),bin(grid.z[i]));
+      let list=bins.get(key);
+      if(!list){list=[];bins.set(key,list);}
+      list.push(i);
+    }
+    vertexBins.set(grid,bins);
+  }
+  const ids:number[]=[];
+  // Expand the box by rounding slack before the exact distance test.
+  // This prevents a boundary bin from being dropped by floating-point error.
+  const reach=radius+8*Number.EPSILON;
+  const a0=Math.max(-10,bin(x-reach)),a1=Math.min(10,bin(x+reach));
+  const b0=Math.max(-10,bin(y-reach)),b1=Math.min(10,bin(y+reach));
+  const c0=Math.max(-10,bin(z-reach)),c1=Math.min(10,bin(z+reach));
+  const r2=radius*radius;
+  // For broad queries a contiguous scan avoids sorting most of the sphere.
+  if((a1-a0+1)*(b1-b0+1)*(c1-c0+1)>grid.n/4){
+    for(let i=0;i<grid.n;i++){
+      const d2=(grid.x[i]-x)**2+(grid.y[i]-y)**2+(grid.z[i]-z)**2;
+      if(d2<r2)ids.push(i);
+    }
+    return ids;
+  }
+  for(let a=a0;a<=a1;a++)for(let b=b0;b<=b1;b++)for(let c=c0;c<=c1;c++){
+    const list=bins.get(binKey(a,b,c));
+    if(!list)continue;
+    for(const i of list){
+      const d2=(grid.x[i]-x)**2+(grid.y[i]-y)**2+(grid.z[i]-z)**2;
+      if(d2<r2)ids.push(i);
+    }
+  }
+  ids.sort((a,b)=>a-b);
+  return ids;
+}

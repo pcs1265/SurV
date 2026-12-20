@@ -21,16 +21,17 @@ test('sparse WASM matches reference fields and conserves mass', async () => {
         return s;
       };
       const reference = make(), candidate = make();
-      const vent = grid.n-1, pulse = depth*reference.area[vent], initial = volume(reference);
-      erupt(reference,vent,pulse,kelvin,silica);
-      cases.push({reference,candidate,vent,pulse,kelvin,silica,initial});
+      const vent = grid.n-1, initial = volume(reference);
+      const pulses=[vent,Math.floor(grid.n/2),0].map(i=>[i,depth*reference.area[i]]);
+      for(const [i,v] of pulses)erupt(reference,i,v,kelvin,silica);
+      cases.push({reference,candidate,pulses,kelvin,silica,initial});
     }
   }
   const bytes = await readFile(new URL('../../src/generated/surface-transport.wasm',import.meta.url));
   await installSurfaceWasm(Uint8Array.from(bytes).buffer);
-  for (const {reference,candidate,vent,pulse,kelvin,silica,initial} of cases) {
-    erupt(candidate,vent,pulse,kelvin,silica);
-    near(volume(candidate),initial+pulse);
+  for (const {reference,candidate,pulses,kelvin,silica,initial} of cases) {
+    for(const [i,v] of pulses)erupt(candidate,i,v,kelvin,silica);
+    near(volume(candidate),initial+pulses.reduce((sum,p)=>sum+p[1],0));
     for(const field of ['rock','soil','basalt']) for(let i=0;i<candidate.grid.n;i++)
       near(candidate[field][i],reference[field][i]);
   }

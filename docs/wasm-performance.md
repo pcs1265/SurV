@@ -26,3 +26,10 @@ wind fluxes are uploaded only after a wind revision. Separate workspaces
 prevent surface and cloud operations from invalidating each other's cache.
 The cloud parity test compares all three channels with the independent
 reference passes and exercises changed winds and alternating meshes.
+
+
+Phase 2 also uses an exact Cartesian broad-phase for resolved impacts. Each
+surface vertex has one spatial bin. The query includes a conservative box,
+checks the original squared distance, and restores ascending vertex order
+before mass reductions. A full scan remains the efficient broad-query
+strategy. A standalone benchmark compares this query with the full scan.

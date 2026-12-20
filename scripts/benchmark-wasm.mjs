@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { readFile } from 'node:fs/promises';
-import { surfaceGrid } from '../src/surface-grid.ts';
+import { surfaceGrid, surfaceNeighborhood } from '../src/surface-grid.ts';
 import { surfaceState, erupt, volume } from '../src/surface-transport.ts';
 import { cloudSphere, makeSphereFlux, updateSphereFlux, sphereMixing, advectMixColumns } from '../src/cloud-sphere.ts';
 import { installSurfaceWasm } from '../src/surface-wasm.ts';
@@ -35,12 +35,41 @@ function cloudSample(){
   times.sort((a,b)=>a-b);
   return {medianMs:times[Math.floor(times.length/2)],p95Ms:times[Math.ceil(times.length*.95)-1]};
 }
-const reference=sample(), cloudReference=cloudSample();
+function impactSample(){
+  const queries=Array.from({length:200},(_,i)=>{
+    const y=(i+.5)/100-1,r=Math.sqrt(1-y*y),a=i*2.3999632297;
+    return [r*Math.cos(a),y,r*Math.sin(a),.04+(i%8)*.012];
+  });
+  const scan=([x,y,z,r])=>{
+    const ids=[];
+    for(let i=0;i<grid.n;i++)
+      if((grid.x[i]-x)**2+(grid.y[i]-y)**2+(grid.z[i]-z)**2<r*r)ids.push(i);
+    return ids;
+  };
+  const indexed=q=>surfaceNeighborhood(grid,...q);
+  for(const q of queries){
+    if(scan(q).join(',')!==indexed(q).join(','))throw Error('Neighborhood mismatch');
+  }
+  function timing(fn){
+    const times=[];
+    for(let k=0;k<15;k++){
+      const start=performance.now();
+      for(const q of queries)fn(q);
+      times.push(performance.now()-start);
+    }
+    times.sort((a,b)=>a-b);
+    return {medianMs:times[7],p95Ms:times[14]};
+  }
+  const reference=timing(scan),optimized=timing(indexed);
+  return {reference,optimized,speedup:reference.medianMs/optimized.medianMs,workload:'200 impact neighborhoods at level 5'};
+}
+const impact=impactSample(),reference=sample(), cloudReference=cloudSample();
 const bytes=await readFile(new URL('../src/generated/surface-transport.wasm',import.meta.url));
 await installSurfaceWasm(Uint8Array.from(bytes).buffer);
 const wasm=sample(),cloudWasm=cloudSample();
 if(Math.abs(reference.volume-wasm.volume)>1e-10*Math.max(1,Math.abs(reference.volume)))
   throw Error('Mass mismatch');
 console.log(JSON.stringify({reference,wasm,speedup:reference.medianMs/wasm.medianMs,
+  impact,
   cloud:{reference:cloudReference,wasm:cloudWasm,speedup:cloudReference.medianMs/cloudWasm.medianMs,workload:'48x48x6 three-tracer advection and mixing, warm fixed wind'},
   target:100, workload:'level-5 local eruption, including JS/WASM transfer'},null,2));

@@ -1,4 +1,5 @@
 import { advectMixWasm } from './surface-wasm';
+import { transportCloudFields } from './cloud-transport';
 // Gnomonic cubed sphere. All finite-volume cells are bounded, including
 // both poles. Coordinates match the existing south-positive texture atlas.
 type V = readonly [number,number,number];
@@ -155,6 +156,11 @@ export function mixSphereColumns(mesh:CloudSphere,weights:Float64Array,fields:Fl
 export function advectMixColumns(mesh:CloudSphere,weights:Float64Array,t:SphereFlux,
   fields:Float64Array[],outputs:Float64Array[],scratch:Float64Array[]){
   if(advectMixWasm(mesh,weights,t,fields,outputs))return;
+  if(fields.length===3){
+    transportCloudFields(t,fields[0],fields[1],fields[2],outputs[0],outputs[1],outputs[2]);
+    mixSphereColumns(mesh,weights,outputs,scratch);
+    return;
+  }
   for(let k=0;k<fields.length;k++)outputs[k].set(fields[k]);
   for(let e=0;e<t.fraction.length;e++){
     const i=t.donor[e],j=t.receiver[e],f=t.fraction[e],ratio=mesh.area[i]/mesh.area[j];
