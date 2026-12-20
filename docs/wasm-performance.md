@@ -67,3 +67,10 @@ without changing atlas dimensions or reduction order. No cross-origin
 isolation or shared memory is needed. The pool serializes atlas requests
 and terminates idle workers. The parity test exercises actual Node worker
 threads and verifies identical scalar/SIMD and merged atlas values.
+
+Run `npm run bench:parallel` outside CI for a direct comparison of JavaScript,
+scalar WASM, SIMD WASM and the warm parallel SIMD worker pool. The report
+includes worker initialization time separately and includes output copies
+and row-strip merging in the per-atlas times. It checks all atlas bytes
+before timing. Neither SIMD nor worker parallelism guarantees a speedup
+on every device; no 100x performance claim is made without measurements.
