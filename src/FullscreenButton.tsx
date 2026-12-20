@@ -1,34 +1,55 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { desktopWindow, fullscreenController } from './platform';
 
 export function FullscreenButton() {
+  const [controller] = useState(() => fullscreenController(document, window, desktopWindow(window, import.meta.env.MODE)));
+  const [pending, setPending] = useState(false);
+  const operation = useRef(false);
+  const revision = useRef(0);
   const [active, setActive] = useState(() => Boolean(document.fullscreenElement));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const update = () => {
-      setActive(Boolean(document.fullscreenElement));
-      setFailed(false);
+    let alive = true;
+    const update = async () => {
+      const current = ++revision.current;
+      try {
+        const value = await controller.isActive();
+        if (alive && current === revision.current) setActive(value);
+      } catch {
+        if (alive && current === revision.current) setFailed(true);
+      }
     };
-    document.addEventListener('fullscreenchange', update);
-    return () => document.removeEventListener('fullscreenchange', update);
-  }, []);
+    void update();
+    const unsubscribe = controller.subscribe(update);
+    return () => { alive = false; unsubscribe(); };
+  }, [controller]);
 
-  if (!document.fullscreenEnabled) return null;
+  if (!controller.supported) return null;
 
   async function toggleFullscreen() {
+    if (operation.current) return;
+    operation.current = true;
+    ++revision.current;
     setFailed(false);
+    setPending(true);
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
+      await controller.toggle();
+      const current = ++revision.current;
+      const active = await controller.isActive();
+      if (current === revision.current) setActive(active);
     } catch {
       setFailed(true);
+    } finally {
+      operation.current = false;
+      setPending(false);
     }
   }
 
   return (
     <div className="fullscreen-control">
       <button type="button" className="icon-button fullscreen-button" aria-label="전체 화면"
-        aria-pressed={active} title={active ? '전체 화면 종료' : '전체 화면'} onClick={toggleFullscreen}>
+        aria-pressed={active} disabled={pending} title={active ? '전체 화면 종료' : '전체 화면'} onClick={toggleFullscreen}>
         <span className="fullscreen-icon" aria-hidden="true"><i /><i /><i /><i /></span>
       </button>
       <span role="status" className={failed ? 'fullscreen-status' : 'visually-hidden'}>

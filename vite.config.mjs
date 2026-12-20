@@ -11,7 +11,7 @@ function git(...args) {
   }
 }
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
   const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
   const revision = git('rev-parse', 'HEAD');
   const status = revision ? git('status', '--porcelain', '--untracked-files=normal') : null;
@@ -23,7 +23,10 @@ export default defineConfig(({ command }) => {
     generatedAt: new Date().toISOString(),
   };
   return {
-    plugins: [react()],
+    plugins: [react(), {
+      name: 'surv-desktop-html',
+      transformIndexHtml: html => mode === 'desktop' ? html.replace(/<link rel="manifest"[^>]*>\s*/, '') : html,
+    }],
     resolve: { dedupe: ['react', 'react-dom'] },
     define: { __BUILD_INFO__: JSON.stringify(buildInfo) },
   };
