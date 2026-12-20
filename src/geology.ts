@@ -1,4 +1,4 @@
-import { surfaceGrid } from './surface-grid';
+import { surfaceGrid, surfaceNeighborhood } from './surface-grid';
 import { surfaceState, erupt, relaxSlopes, volume } from './surface-transport';
 import { hash, mix, noise, TAU } from './spherical-noise';
 
@@ -120,9 +120,8 @@ export function simulateGeology(seed: number, inputs: GeologyInputs,
     // Keep small profiles analytical. Only exchange resolved volumes.
     if (event.radius<Math.sqrt(4*Math.PI/n)) return;
     let removed=0, apron=0, length=0;
-    for (let i=0;i<n;i++) {
+    for (const i of surfaceNeighborhood(grid,event.x,event.y,event.z,reach)) {
       const d2=(x[i]-event.x)**2+(y[i]-event.y)**2+(z[i]-event.z)**2;
-      if (d2>=reach*reach) continue;
       const d=Math.sqrt(d2)/event.radius*(1+.1*(noise(4*x[i]/event.radius,4*y[i]/event.radius,4*z[i]/event.radius,seed+947)-.5));
       if (d>=2) continue;
       const h=1000*profileAt(event,d);

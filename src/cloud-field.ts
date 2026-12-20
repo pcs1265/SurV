@@ -5,8 +5,7 @@ import { physicalSurfacePoint, surfaceLiquidLimits, surfaceFrostLimits, surfaceI
 import { irradiatedTemperature, localTemperature, substances } from './planet-formation';
 import { mix, noise, TAU } from './spherical-noise';
 import { clamp, coupledCloudPhase, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
-import { transportCloudFields } from './cloud-transport';
-import { sphereGradient, sphereAtlasMap, mixSphereColumns } from './cloud-sphere';
+import { sphereGradient, sphereAtlasMap, advectMixColumns } from './cloud-sphere';
 import { createAirColumn, cloudStepSeconds, windInterval } from './air-column';
 
 type Layer = Extract<AtmosphereLayer,{kind:'cloud'}>;
@@ -283,8 +282,7 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
     massBudget(){const airborne=vapor.reduce((sum,v,i)=>sum+(v+cloud[i])*mesh.area[i],0);return {initialMass,suppliedMass,precipitatedMass,airborne,residual:initialMass+suppliedMass-precipitatedMass-airborne};},
     step(tick:number){
       lastTick=tick;
-      transportCloudFields(transport,vapor,cloud,heat,nextVapor,nextCloud,nextHeat);
-      mixSphereColumns(mesh,mixing,[nextVapor,nextCloud,nextHeat],scratch);
+      advectMixColumns(mesh,mixing,transport,[vapor,cloud,heat],[nextVapor,nextCloud,nextHeat],scratch);
       for(let i=0;i<count;i++){
         const carried=circulation.carried[i], adjusted=circulation.adjusted[i], delta=adjusted-carried;
         const vaporBefore=nextVapor[i],cloudBefore=nextCloud[i];

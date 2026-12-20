@@ -1,3 +1,4 @@
+import { opticalColumnWasm } from './surface-wasm';
 import { DataTexture, DataUtils, HalfFloatType, LinearFilter, RGBAFormat, type Vector2, type Vector3 } from 'three';
 import { atmosphereLayerThickness, type PlanetAppearance } from './space-scene';
 
@@ -33,8 +34,12 @@ export function appearanceColumnKey(appearance: PlanetAppearance) {
     atmosphere?.absorption?.scaleHeight ?? 1], [atmosphere?.airglow?.altitude ?? 0, atmosphere?.airglow?.width ?? 1], giant]);
 }
 
-export function createAtmosphereColumnData(key: string) {
+export function createAtmosphereColumnData(key: string, start=0,end=width) {
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>width||start>=end)throw new RangeError('Invalid optical column range');
+  const stride=end-start;
   const [radius, heights, glow, giant] = JSON.parse(key) as [number, number[], number[], boolean];
+  const accelerated = opticalColumnWasm(radius, heights, glow, giant,start,end);
+  if (accelerated) return accelerated;
   const outerSquared = radius * radius;
   const scales = { x: heights[0], y: heights[1], z: heights[2] };
   const airglow = { x: glow[0], y: glow[1] };
@@ -43,7 +48,7 @@ export function createAtmosphereColumnData(key: string) {
   const innerRadius = Math.max(.5, 1 - 5 * hx);
   const innerSquared = innerRadius * innerRadius;
   const cuts = [0, innerSquared, 1, outerSquared];
-  const data = new Uint16Array(width * height * 4);
+  const data = new Uint16Array(stride * height * 4);
   const cumulative = new Float64Array(5);
   const normalized = new Float64Array(5);
 
@@ -63,7 +68,7 @@ export function createAtmosphereColumnData(key: string) {
     out[4] += weight * Math.exp(-altitude * altitude) / hw;
   }
 
-  for (let x = 0; x < width; x++) {
+  for (let x = start; x < end; x++) {
     const branch = Math.floor(x / branchWidth);
     const t = (x % branchWidth) / (branchWidth - 1);
     const b2 = cuts[branch] + (cuts[branch + 1] - cuts[branch]) * (branch === 2 ? t * t : 1 - (1 - t) ** 2);
@@ -98,8 +103,8 @@ export function createAtmosphereColumnData(key: string) {
       }
 
       normalized[3] *= deckStorageScale;
-      const a = (y * width + x) * 4;
-      const b = ((y + planeHeight) * width + x) * 4;
+      const a = (y * stride + x-start) * 4;
+      const b = ((y + planeHeight) * stride + x-start) * 4;
       for (let c = 0; c < 4; c++) data[a + c] = DataUtils.toHalfFloat(normalized[c]);
       // Preserve the low bits where cancellation matters most: molecular,
       // deck and narrow emission columns. The other two remain normalized.
