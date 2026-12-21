@@ -7,6 +7,7 @@ import type { GraphicsSettings } from './graphics-settings';
 import { createExposureMeter } from './exposure-meter';
 import { captureExposureEV } from './exposure-model';
 import { createPostprocessGraph } from './engine/rendering/graph/postprocess-graph';
+import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
 // Only the display-relevant part of very high radiance participates in
 // the approximate glare PSF. The remaining energy stays in the direct image.
@@ -33,6 +34,8 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float')
     || renderer.extensions.has('EXT_color_buffer_half_float');
   const type = halfFloat ? HalfFloatType : UnsignedByteType;
+  const targets = targetRegistryFor(renderer);
+  const colorBytes = halfFloat ? 8 : 4;
   // A linear scale keeps ordinary blending valid on devices limited to RGBA8.
   const radianceRange = { value: halfFloat ? 8 : 4 };
   const radianceScale = { value: 1 / radianceRange.value };
@@ -180,10 +183,15 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   quad.frustumCulled = false;
   scene.add(quad);
 
-  function renderPass(material: ShaderMaterial, target: WebGLRenderTarget | null) {
+  function renderPass(material: ShaderMaterial, target: WebGLRenderTarget | null,
+    label = 'display', sampled: readonly WebGLRenderTarget[] = []) {
     quad.material = material;
-    renderer.setRenderTarget(target);
-    renderer.render(scene, camera);
+    const draw = () => {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+    };
+    if (target) targets.write(target,label,colorBytes,draw,sampled);
+    else draw();
   }
 
   function releaseTargets() {
@@ -192,7 +200,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     captureEV = undefined;
     meter.releaseTargets();
     bloomAllocated = false;
-    for (const target of [capture, highlights, horizontal]) target.dispose();
+    for (const target of [capture, highlights, horizontal]) targets.release(target);
   }
 
   return {
@@ -256,9 +264,10 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     samplesFor,
     begin(width: number, height: number, multisample = true) {
       glowReady = false;
+      targets.invalidate(capture);
       const samples = multisample ? samplesFor(width, height) : 0;
       if (capture.samples !== samples) {
-        capture.dispose();
+        targets.release(capture);
         capture.samples = samples;
       }
       capture.setSize(width, height);
@@ -271,12 +280,15 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     },
     present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number],
       reusedCapture = false, preferCpuHistogram = false) {
+      // Capture writes are complete at this boundary (resolve occurs on target switch).
+      if (!reusedCapture || targets.version(capture) === undefined)
+        targets.publish(capture,'hdr.capture',colorBytes + (depthBuffer ? 4 : 0) + capture.samples * (colorBytes + (depthBuffer ? 4 : 0)));
       let adapting = false;
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
       if (!bloomEnabled && bloomAllocated) {
-        highlights.dispose();
-        horizontal.dispose();
+        targets.release(highlights);
+        targets.release(horizontal);
         bloomAllocated = false;
         glowReady = false;
       }
@@ -297,16 +309,16 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       try {
         postprocess.execute(work, {
           meter() { adapting = meter.sample(time, invalidate, center, reusedCapture, preferCpuHistogram); },
-          extract() { renderPass(extract, highlights); },
+          extract() { renderPass(extract, highlights,'hdr.highlights',[capture]); },
           horizontal() {
             blur.uniforms.source.value = highlights.texture;
             blur.uniforms.axis.value.set(1 / highlights.width, 0);
-            renderPass(blur, horizontal);
+            renderPass(blur, horizontal,'hdr.horizontal',[highlights]);
           },
           vertical() {
             blur.uniforms.source.value = horizontal.texture;
             blur.uniforms.axis.value.set(0, 1 / horizontal.height);
-            renderPass(blur, glow);
+            renderPass(blur, glow,'hdr.glow',[horizontal]);
           },
           composite() { renderPass(composite, null); },
         }, reusedCapture);

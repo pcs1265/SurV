@@ -6,6 +6,7 @@ import {
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
 import { gpuInputsEqual, diffuseViewKey } from './galaxy-cache-key';
+import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { galaxySupport } from './galaxy-support';
@@ -20,6 +21,7 @@ import { createLensedStarCatalog, encodeStarRadiance, samplePackedRadiance } fro
 const pi = '3.141592653589793';
 
 export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }, pointGain: { value: number }) {
+  const targets = targetRegistryFor(renderer);
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
   const scene = new Scene();
   const volumeScene = new Scene();
@@ -165,7 +167,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     const level = renderer.getActiveMipmapLevel();
     try {
       renderer.setRenderTarget(referenceTarget);
-      renderer.render(referenceScene, referenceCamera);
+      targets.write(referenceTarget,'galaxy.reference-column',4,()=>renderer.render(referenceScene, referenceCamera));
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
@@ -243,7 +245,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     try {
       slot.position = undefined;
       renderer.setRenderTarget(slot.target);
-      renderer.render(observerScene, referenceCamera);
+      targets.write(slot.target,'galaxy.observer-column',4,()=>renderer.render(observerScene, referenceCamera));
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
@@ -790,12 +792,12 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         volumePath.value = 2;
         volumeReuseSource.value = null;
         renderer.setRenderTarget(spareVolumeTarget);
-        renderer.render(volumeScene, camera);
+        targets.write(spareVolumeTarget,'galaxy.checkerboard',halfFloat?8:4,()=>renderer.render(volumeScene, camera));
         volumeReuseSource.value = spareVolumeTarget.texture;
       }
       volumePath.value = checker ? 3 : useHistory ? 1 : 0;
       renderer.setRenderTarget(volumeTarget);
-      renderer.render(volumeScene, camera);
+      targets.write(volumeTarget,'galaxy.volume',halfFloat?8:4,()=>renderer.render(volumeScene, camera),checker||useHistory?[spareVolumeTarget]:[]);
       skyMaterial.uniforms.source.value = volumeTarget.texture;
       historyFresh = !useHistory && !checker;
       usedCheckerboard = checker;
@@ -824,7 +826,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       volumeReuseSource.value = null;
       try {
         renderer.setRenderTarget(angularTarget);
-        renderer.render(volumeScene, camera);
+        targets.write(angularTarget,'galaxy.angular',halfFloat?8:4,()=>renderer.render(volumeScene, camera));
       } finally {
         panorama.value = false;
         renderer.setRenderTarget(previous, face, level);
