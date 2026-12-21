@@ -49,8 +49,15 @@ async function compute(key:string){
   await prepareOptionalWasm();
   return createAtmosphereColumnData(key);
 }
-export function createParallelOpticalColumn(key:string):Promise<Uint16Array>{
-  const result=queue.then(()=>compute(key));
+export function createParallelOpticalColumn(key:string,signal?:AbortSignal):Promise<Uint16Array>{
+  const result=queue.then(async()=>{
+    // Skip superseded jobs before they acquire workers. A running native
+    // calculation can finish, but must not publish a cancelled result.
+    signal?.throwIfAborted();
+    const data=await compute(key);
+    signal?.throwIfAborted();
+    return data;
+  });
   queue=result.then(()=>{},()=>{});
   return result;
 }

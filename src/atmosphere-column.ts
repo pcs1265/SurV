@@ -127,16 +127,16 @@ function createColumnTexture(data: Uint16Array) {
 
 // Share radial profiles across procedural planets, independent of their
 // surface maps, illumination, camera, and optical coefficient magnitudes.
-export function createAtmosphereColumnTables(load: (key: string) => Promise<Uint16Array>) {
-  const entries = new Map<string, { ready: Promise<DataTexture>; texture?: DataTexture; users: number }>();
+export function createAtmosphereColumnTables(load: (key: string, signal?: AbortSignal) => Promise<Uint16Array>) {
+  const entries = new Map<string, { ready: Promise<DataTexture>; texture?: DataTexture; users: number; controller: AbortController }>();
   return {
     key: profileKey,
     acquire(profile: ColumnProfile) {
       const key = profileKey(profile);
       let entry = entries.get(key);
       if (!entry) {
-        const created = { users: 0 } as { ready: Promise<DataTexture>; texture?: DataTexture; users: number };
-        created.ready = load(key).then(data => {
+        const created = { users: 0, controller: new AbortController() } as { ready: Promise<DataTexture>; texture?: DataTexture; users: number; controller: AbortController };
+        created.ready = load(key,created.controller.signal).then(data => {
           const texture = createColumnTexture(data);
           created.texture = texture;
           if (entries.get(key) !== created) texture.dispose();
@@ -155,6 +155,7 @@ export function createAtmosphereColumnTables(load: (key: string) => Promise<Uint
           released = true;
           if (entries.get(key) !== acquired) return;
           if (--acquired.users === 0) {
+            acquired.controller.abort();
             acquired.texture?.dispose();
             entries.delete(key);
           }
@@ -162,7 +163,7 @@ export function createAtmosphereColumnTables(load: (key: string) => Promise<Uint
       };
     },
     dispose() {
-      for (const entry of entries.values()) entry.texture?.dispose();
+      for (const entry of entries.values()) { entry.controller.abort(); entry.texture?.dispose(); }
       entries.clear();
     },
   };

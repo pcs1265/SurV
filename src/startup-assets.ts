@@ -44,14 +44,14 @@ export function createStartupAssets() {
   let fail: ((error: Error) => void) | undefined;
   let progress: ((completed: number, total: number) => void) | undefined;
   const bases = new Map<string, { promise:Promise<void>; resolve:()=>void; reject:(error:Error)=>void }>();
-  const pending = new Map<number, { resolve: (data: Uint16Array) => void; reject: (error: Error) => void }>();
+  const pending = new Map<number, { resolve: (data: Uint16Array) => void; reject: (error: Error) => void; cleanup: () => void }>();
 
   function rejectAll(error: Error) {
     worker?.terminate();
     worker = undefined;
     fail?.(error);
     finish = fail = undefined;
-    for (const request of pending.values()) request.reject(error);
+    for (const request of pending.values()) { request.cleanup(); request.reject(error); }
     pending.clear();
     for (const request of bases.values()) request.reject(error);
     bases.clear();
@@ -79,13 +79,17 @@ export function createStartupAssets() {
             finish?.();
             finish = fail = undefined;
           } else if (data.kind === 'column') {
-            pending.get(data.id)?.resolve(data.data);
+            const request=pending.get(data.id);
+            request?.cleanup();
+            request?.resolve(data.data);
             pending.delete(data.id);
           } else if (data.kind === 'error') {
             const error = new Error(data.message);
             if (data.id === undefined) rejectAll(error);
             else {
-              pending.get(data.id)?.reject(error);
+              const request=pending.get(data.id);
+              request?.cleanup();
+              request?.reject(error);
               pending.delete(data.id);
             }
           }
@@ -107,14 +111,24 @@ export function createStartupAssets() {
       worker.postMessage({kind:'base',appearance} satisfies StartupRequest);
       return promise;
     },
-    loadColumn(key: string) {
+    loadColumn(key: string,signal?:AbortSignal) {
+      if(signal?.aborted)return Promise.reject(signal.reason);
       const resident = columns.get(key);
       if (resident) return Promise.resolve(resident);
       return new Promise<Uint16Array>((resolve, reject) => {
         if (!worker) { reject(new Error('Resource worker is unavailable')); return; }
         const id = ++nextId;
-        pending.set(id, { resolve, reject });
-        worker.postMessage({ kind: 'column', key, id } satisfies StartupRequest);
+        const owner=worker;
+        const cleanup=()=>signal?.removeEventListener('abort',cancel);
+        const cancel=()=>{
+          if(!pending.delete(id))return;
+          cleanup();
+          owner.postMessage({kind:'cancel-column',id} satisfies StartupRequest);
+          reject(signal?.reason ?? new Error('Optical request cancelled'));
+        };
+        pending.set(id, { resolve, reject, cleanup });
+        signal?.addEventListener('abort',cancel,{once:true});
+        owner.postMessage({ kind: 'column', key, id } satisfies StartupRequest);
       });
     },
     dispose() {

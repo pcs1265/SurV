@@ -11,7 +11,8 @@ export type InitialDetail = { appearance: PlanetAppearance; width: number };
 export type StartupRequest =
   | { kind: 'prepare'; appearances: PlanetAppearance[]; detail?: InitialDetail }
   | { kind: 'base'; appearance: PlanetAppearance }
-  | { kind: 'column'; id: number; key: string };
+  | { kind: 'column'; id: number; key: string }
+  | { kind: 'cancel-column'; id: number };
 
 export type StartupResponse =
   | { kind: 'surface' | 'detail'; key: string; data: ReturnType<typeof createGlobeTexture> }
@@ -147,7 +148,14 @@ async function prepare(appearances: PlanetAppearance[], detail?: InitialDetail) 
   send({ kind: 'prepared' });
 }
 
+const columnRequests = new Map<number,AbortController>();
 self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
+  if(data.kind==='cancel-column'){
+    columnRequests.get(data.id)?.abort();
+    return;
+  }
+  const controller=data.kind==='column'?new AbortController():undefined;
+  if(data.kind==='column'&&controller)columnRequests.set(data.id,controller);
   void (async () => {
     if (data.kind === 'prepare') {
       await prepare(data.appearances, data.detail);
@@ -157,16 +165,22 @@ self.addEventListener('message', ({ data }: MessageEvent<StartupRequest>) => {
       send({kind:'surface',key:surfaceAssetKey(data.appearance),data:terrain},buffers.map(f=>f.buffer as ArrayBuffer));
     } else {
       const cached = await cacheRead(data.key);
+      controller?.signal.throwIfAborted();
       let column: Uint16Array | undefined;
       if (cached instanceof Blob) {
         try { column = await decode(cached); } catch { /* Rebuild invalid cache entries. */ }
       }
       if (!column) {
-        column = await createParallelOpticalColumn(data.key);
+        column = await createParallelOpticalColumn(data.key,controller?.signal);
         await cacheWrite(data.key, await encode(column));
       }
+      controller?.signal.throwIfAborted();
       send({ kind: 'column', id: data.id, data: column }, [column.buffer as ArrayBuffer]);
     }
-  })().catch(error => send({ kind: 'error', id: data.kind === 'column' ? data.id : undefined,
-    message: error instanceof Error ? error.message : String(error) }));
+  })().catch(error => {
+    if(!controller?.signal.aborted)send({ kind:'error',id:data.kind==='column'?data.id:undefined,
+      message:error instanceof Error?error.message:String(error) });
+  }).finally(()=>{
+    if(data.kind==='column')columnRequests.delete(data.id);
+  });
 });
