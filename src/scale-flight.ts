@@ -2,9 +2,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { smootherStep } from './camera-motion';
 import { galaxyFocalLength, galaxyProjection, type GalaxyFrame } from './galaxy-camera';
 import type { SpaceCamera, Vec3 } from './space-scene';
-import { earthRadiusKm } from './stellar-system';
-
-const lightYearInSceneUnits = 9_460_730_472_580.8 / earthRadiusKm;
+import { systemToGalaxy, galaxyToSystem } from './engine/coordinates/space-reference';
 const upright = new Vector3(0, 1, 0);
 const forward = new Vector3(0, 0, -1);
 
@@ -14,11 +12,7 @@ export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number
   const up = right.cross(direction);
   return {
     width, height,
-    position: includeLocalOffset ? [
-      system[0] + view.position[0] / lightYearInSceneUnits,
-      system[1] + view.position[1] / lightYearInSceneUnits,
-      system[2] + view.position[2] / lightYearInSceneUnits,
-    ] : system,
+    position: includeLocalOffset ? systemToGalaxy(view.position, system) : system,
     forward: direction.toArray(), up: up.toArray(),
     verticalFov: view.projection === 'perspective' ? view.verticalFov : 48,
     center: view.projection === 'perspective' ? view.center : [
@@ -30,7 +24,7 @@ export function systemGalaxyFrame(view: SpaceCamera, system: Vec3, width: number
 
 export function sampleScaleFlight(start: GalaxyFrame, system: Vec3, end: SpaceCamera, progress: number) {
   if (progress >= 1 || end.projection !== 'perspective') return { view: end, drawSystem: true };
-  const from = new Vector3(...start.position).sub(new Vector3(...system)).multiplyScalar(lightYearInSceneUnits);
+  const from = new Vector3(...galaxyToSystem(start.position, system));
   const target = new Vector3(...end.target);
   const initial = from.clone().sub(target);
   const final = new Vector3(...end.position).sub(target);

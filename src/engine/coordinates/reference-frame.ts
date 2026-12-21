@@ -43,6 +43,8 @@ function fromParent(p:Position3,f:ReferenceFrame):Position3 {
 // parent cannot be recovered by this operation.
 export function transformPoint(point:Position3,source:ReferenceFrame,target:ReferenceFrame):Position3 {
   if(source===target)return [...point];
+  if(source.parent===target)return toParent(point,source);
+  if(target.parent===source)return fromParent(point,target);
   const ancestors=new Set<ReferenceFrame>();
   for(let f:ReferenceFrame|undefined=source;f;f=f.parent)ancestors.add(f);
   const descent:ReferenceFrame[]=[];
