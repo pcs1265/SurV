@@ -1076,7 +1076,7 @@ export function createSystemLayer(
           getBlackHoleSky();
           return blackHole!.prepareShaders(perspectiveCamera);
         } },
-        { name: '블랙홀 배경', compile: () => blackHoleSky!.prepareShaders(skyCamera) },
+        { name: '블랙홀 배경', compile: () => getBlackHoleSky().prepareShaders(skyCamera) },
         { name: '항성광 투과', compile: () => solarBaker.prepareShaders() },
         { name: '다중 산란', compile: () => scatteringBaker.prepareShaders() },
         { name: '지형 지평선', compile: () => horizonBaker.prepareShaders() },

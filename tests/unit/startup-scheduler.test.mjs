@@ -68,13 +68,65 @@ test('shader progress waits for each job, counts cached jobs and names failures'
     { name: 'HDR', compile: () => pending },
     { name: '표면', compile: async () => {} },
   ];
-  const compilation = prepareShaderJobs(jobs, step, report);
+  const compilation = prepareShaderJobs(jobs, step, report, 1);
   assert.deepEqual(progress, [[0, 2, 'HDR']]);
   release();
   await compilation;
   assert.deepEqual(progress, [[0, 2, 'HDR'], [1, 2, '표면'], [2, 2, '']]);
   jobs[1].compile = async () => { throw Error('link failure'); };
   progress.length = 0;
-  await assert.rejects(prepareShaderJobs(jobs, step, report), /2\/2.*표면.*\n.*link failure/);
+  await assert.rejects(prepareShaderJobs(jobs, step, report, 1), /2\/2.*표면.*\n.*link failure/);
   assert.deepEqual(progress.at(-1), [1, 2, '표면']);
+});
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+test('shader jobs overlap with a fixed limit and report only completed jobs', async () => {
+  const starts = [], progress = [], releases = [];
+  const jobs = Array.from({ length: 4 }, (_, i) => ({ name: String(i), compile: () => {
+    starts.push(i);
+    return new Promise(resolve => { releases[i] = resolve; });
+  } }));
+  const done = prepareShaderJobs(jobs, compile => compile(), (...values) => progress.push(values));
+  assert.deepEqual(starts, [0, 1]);
+  assert.deepEqual(progress, [[0, 4, '0']]);
+  releases[1]();
+  await turn();
+  assert.deepEqual(starts, [0, 1, 2]);
+  assert.deepEqual(progress.at(-1), [1, 4, '0']);
+  releases[0]();
+  await turn();
+  assert.deepEqual(starts, [0, 1, 2, 3]);
+  releases[3]();
+  releases[2]();
+  await done;
+  assert.deepEqual(progress.map(entry => entry[0]), [0, 1, 2, 3, 4]);
+  assert.deepEqual(progress.at(-1), [4, 4, '']);
+});
+
+test('shader failure stops new submissions including jobs waiting for paint', async () => {
+  let releasePaint;
+  const paint = new Promise(resolve => { releasePaint = resolve; });
+  let steps = 0;
+  const starts = [], progress = [];
+  const jobs = ['failure', 'waiting', 'later'].map(name => ({ name, compile: async () => {
+    starts.push(name);
+    if (name === 'failure') throw Error('link failure');
+  } }));
+  const done = prepareShaderJobs(jobs, async compile => {
+    if (++steps === 2) await paint;
+    return compile();
+  }, (...values) => progress.push(values));
+  await assert.rejects(done, /1\/3.*failure.*\n.*link failure/);
+  releasePaint();
+  await turn();
+  assert.deepEqual(starts, ['failure']);
+  assert.deepEqual(progress, [[0, 3, 'failure']]);
+});
+
+test('empty shader list completes and invalid concurrency is rejected', async () => {
+  const progress = [];
+  await prepareShaderJobs([], compile => compile(), (...values) => progress.push(values));
+  assert.deepEqual(progress, [[0, 0, '']]);
+  await assert.rejects(prepareShaderJobs([], compile => compile(), () => {}, 0), RangeError);
 });
