@@ -26,6 +26,26 @@ export function atmosphereMediaDefines(layers: readonly AtmosphereLayer[]) {
   };
 }
 
+// Only the inputs that affect a pass belong in its program cache key.
+// Cloud shadows still index the original ordered layer arrays.
+export function planetPassDefines(layers: readonly AtmosphereLayer[], giant: boolean,
+  hasAtmosphere: boolean, diffuseAurora = false) {
+  const media = atmosphereMediaDefines(layers);
+  const gas = Number(giant), solar = Number(hasAtmosphere);
+  const surface: Record<string, number> = {
+    PLANET_TRANSPORT_ATLAS: 1, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: solar,
+    ATMOSPHERE_LAYERS: media.ATMOSPHERE_CLOUDS ? layers.length : 0,
+    ATMOSPHERE_CLOUDS: media.ATMOSPHERE_CLOUDS,
+  };
+  const composite: Record<string, number> = { PLANET_TRANSPORT_ATLAS: 1, PLANET_GAS_GIANT: gas };
+  const bake: Record<string, number> = {
+    PLANET_GAS_GIANT: gas, USE_SOLAR_TRANSMISSION_TABLE: solar,
+    ATMOSPHERE_LAYERS: layers.length, ...media,
+    ...(diffuseAurora ? { DIFFUSE_AURORA: 1 } : {}),
+  };
+  return { surface, composite, bake };
+}
+
 export const vertexShader = /* glsl */ `
   varying vec3 viewPoint;
   varying vec3 localPoint;
@@ -127,7 +147,7 @@ export const planetViewRay = /* glsl */ `
   #endif
 `;
 
-const optics = /* glsl */ `
+const sharedOptics = /* glsl */ `
   // Standalone shader consumers without explicit media definitions keep
   // the general path; production supplies the exact media classification.
   #ifndef ATMOSPHERE_CLOUDS
@@ -158,7 +178,6 @@ const optics = /* glsl */ `
   uniform vec3 emission;
   uniform vec3 diffuseAurora;
   uniform vec2 emissionLayer;
-  ${atmosphereColumnLookup}
   ${brunetonLookup}
   uniform sampler2D terrain;
   uniform highp sampler2D solarTransmissionTable;
@@ -219,6 +238,13 @@ const optics = /* glsl */ `
     }
     return transmission;
   }
+  struct AtmosphereSample {
+    vec3 light;
+    vec3 transmission;
+  };
+`;
+
+const mediaOptics = /* glsl */ `
   uniform vec3 deckReflectance;
   uniform float deckWeatherRow;
   uniform float flowRow;
@@ -246,9 +272,6 @@ const optics = /* glsl */ `
         return ATMOSPHERE_HYDROGEN == 1;
       #endif
     }
-  #endif
-  #if ATMOSPHERE_BOUNDARIES > 0
-    uniform float layerBoundaries[ATMOSPHERE_BOUNDARIES];
   #endif
 
   vec2 terrainUv(vec3 direction) {
@@ -311,11 +334,6 @@ const optics = /* glsl */ `
     #endif
   }
 
-  struct AtmosphereSample {
-    vec3 light;
-    vec3 transmission;
-  };
-
   #if ATMOSPHERE_LAYERS > 0
 
     #if ATMOSPHERE_CLOUDS == 1
@@ -359,9 +377,6 @@ const optics = /* glsl */ `
     }
 
     #endif
-    #if ATMOSPHERE_AURORAS == 1
-    ${auroraShader}
-    #endif
 
     #if ATMOSPHERE_CLOUDS == 1
     float cloudColumn(vec3 ground, int source) {
@@ -390,6 +405,13 @@ const optics = /* glsl */ `
     #endif
   #endif
 
+`;
+
+const transportOptics = /* glsl */ `
+  ${atmosphereColumnLookup}
+  #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
+    ${auroraShader}
+  #endif
   // Dynamic media are sampled only inside their physical shells. The
   // static source integral is never recomputed at display resolution.
   struct ShellFrame {
@@ -689,7 +711,9 @@ const atmosphereAtlasSampling = /* glsl */ `
 `;
 
 export const atmosphereAtlasBakeShader = /* glsl */ `
-  ${optics}
+  ${sharedOptics}
+  ${mediaOptics}
+  ${transportOptics}
   ${atmosphereAtlasCoordinates}
   uniform bool atmosphereAtlasEncoded;
   layout(location = 0) out vec4 lightOut;
@@ -737,9 +761,7 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
   }
 `;
 
-export const surfaceShader = /* glsl */ `
-  ${optics}
-  ${atmosphereAtlasSampling}
+const surfaceMain = /* glsl */ `
   varying vec3 localPoint;
   ${thermalShader}
   uniform samplerCube surfaceTerrain;
@@ -918,6 +940,10 @@ export const surfaceShader = /* glsl */ `
   }
 `;
 
+// Standalone consumers retain direct tracing; production samples its Atlas.
+export const surfaceShader = `${sharedOptics}${mediaOptics}${transportOptics}${atmosphereAtlasSampling}${surfaceMain}`;
+export const surfaceAtlasShader = `${sharedOptics}${mediaOptics}${atmosphereAtlasSampling}${surfaceMain}`;
+
 export const gasDeckShader = /* glsl */ `
   ${planetViewRay}
   #ifdef PLANET_DECK_BATCH
@@ -938,9 +964,7 @@ export const gasDeckShader = /* glsl */ `
   }
 `;
 
-export const atmosphereShader = /* glsl */ `
-  ${optics}
-  ${atmosphereAtlasSampling}
+const atmosphereMain = /* glsl */ `
 
   void main() {
     ViewRay ray = viewRay();
@@ -969,3 +993,6 @@ export const atmosphereShader = /* glsl */ `
     gl_FragColor = vec4(safeCapturedRadiance(color * coverage), extinctionAlpha * coverage);
   }
 `;
+
+export const atmosphereShader = `${sharedOptics}${mediaOptics}${transportOptics}${atmosphereAtlasSampling}${atmosphereMain}`;
+export const atmosphereCompositeShader = `${sharedOptics}${atmosphereAtlasSampling}${atmosphereMain}`;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {atmosphereMediaDefines} from '../../src/planet-shaders.ts';
+import {atmosphereMediaDefines,planetPassDefines,surfaceAtlasShader,atmosphereCompositeShader,atmosphereAtlasBakeShader,surfaceShader,atmosphereShader} from '../../src/planet-shaders.ts';
 import {planetAppearance,planets} from '../../src/planets.ts';
 import {orderedAtmosphereLayers} from '../../src/atmosphere-layers.ts';
 
@@ -64,4 +64,34 @@ test('conservative auroral interval bounds never reject original nonzero support
   }
   assert.ok(rejected>30000&&oldRejected>=rejected&&sharpRejected>30000);
   console.log(JSON.stringify({intervals:200000,oldRejected,rejected,sharpRejected,falseRejections:0}));
+});
+
+test('planet program keys only specialize the media used by each pass',()=>{
+  const empty=planetPassDefines([],false,true);
+  const glowing=planetPassDefines([aurora,hydrogen],false,true,true);
+  assert.deepEqual(empty.surface,glowing.surface);
+  assert.deepEqual(empty.composite,glowing.composite);
+  assert.notDeepEqual(empty.bake,glowing.bake);
+  const cloudy=planetPassDefines([cloud,aurora],false,true);
+  const hydrogenCloud=planetPassDefines([cloud,hydrogen],false,true);
+  assert.deepEqual(cloudy.surface,hydrogenCloud.surface);
+  assert.deepEqual(cloudy.composite,hydrogenCloud.composite);
+  assert.notDeepEqual(cloudy.bake,hydrogenCloud.bake);
+  assert.notDeepEqual(empty.surface,cloudy.surface);
+  assert.notDeepEqual(empty.surface,planetPassDefines([],false,false).surface);
+  assert.notDeepEqual(empty.composite,planetPassDefines([],true,true).composite);
+  assert.equal('ATMOSPHERE_BOUNDARIES' in cloudy.bake,false);
+});
+
+test('atlas display shaders omit the expensive ray transport source',()=>{
+  for(const source of [surfaceAtlasShader,atmosphereCompositeShader]){
+    assert.ok(!source.includes('AtmosphereSample traceAtmosphere('));
+    assert.ok(!source.includes('void dynamicShell('));
+    assert.ok(!source.includes('uniform highp sampler2D viewColumnMap'));
+  }
+  for(const source of [atmosphereAtlasBakeShader,surfaceShader,atmosphereShader]){
+    assert.ok(source.includes('AtmosphereSample traceAtmosphere('));
+  }
+  assert.ok(surfaceAtlasShader.includes('float cloudColumn('));
+  assert.ok(!atmosphereCompositeShader.includes('float cloudColumn('));
 });

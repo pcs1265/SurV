@@ -96,7 +96,7 @@ try{
   let productionShaders=0;
   const sphere=new SphereGeometry(1,24,16);
   for(const proxy of [false,true])for(const [shader,giant,radius] of [[surfaceShader,0,1],[gasDeckShader,1,1],[atmosphereShader,0,1.1],[atmosphereShader,1,1.1]]){
-    const material=new ShaderMaterial({uniforms:u,defines:{...(proxy?{PLANET_PROXY:1}:{}),ATMOSPHERE_LAYERS:0,ATMOSPHERE_BOUNDARIES:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
+    const material=new ShaderMaterial({uniforms:u,defines:{...(proxy?{PLANET_PROXY:1}:{}),ATMOSPHERE_LAYERS:0,PLANET_GAS_GIANT:giant,USE_SOLAR_TRANSMISSION_TABLE:0},
       vertexShader:proxy?planetProxyVertexShader:vertexShader,fragmentShader:shader,toneMapped:false});
     const mesh=new Mesh(proxy?quad:sphere,material);mesh.frustumCulled=false;mesh.position.copy(center);mesh.scale.setScalar(2*radius);
     scene.add(mesh);renderer.clear();renderer.render(scene,camera);scene.remove(mesh);material.dispose();
