@@ -235,8 +235,8 @@ export function createBrunetonBaker(renderer:WebGLRenderer,resolution:OpticalTab
         for(int side=0;side<2;side++){
           float span=side==0?tangent:distance-tangent;
           if(span<=0.0)continue;
-          for(int i=0;i<32;i++){
-            if(i>=n)break;
+          // The order chooses 16 or 32 nodes; no fixed-ceiling expansion.
+          for(int i=0;i<n;i++){
             float a=float(i)/float(n),b=float(i+1)/float(n);
             float t0=side==0?tangent-span*(1.0-a)*(1.0-a):tangent+span*a*a;
             float t1=side==0?tangent-span*(1.0-b)*(1.0-b):tangent+span*b*b;

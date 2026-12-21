@@ -95,3 +95,9 @@ test('atlas display shaders omit the expensive ray transport source',()=>{
   assert.ok(surfaceAtlasShader.includes('float cloudColumn('));
   assert.ok(!atmosphereCompositeShader.includes('float cloudColumn('));
 });
+
+test('atlas transport loops use actual bounded sample and shell counts',()=>{
+  assert.match(atmosphereAtlasBakeShader,/int sampleCount=min\(samples,12\);\s*for\(int j=0;j<sampleCount;j\+\+\)/);
+  assert.match(atmosphereAtlasBakeShader,/int eventCount=min\(count,\d+\)\*2;\s*for\(int event=0;event<eventCount;event\+\+\)/);
+  assert.doesNotMatch(atmosphereAtlasBakeShader,/if\(j>=samples\)break|if\(event>=2\*count\)break/);
+});

@@ -462,8 +462,10 @@ const transportOptics = /* glsl */ `
       }
       if(samples==0)return;
       float ds=span/float(samples);
-      for(int j=0;j<12;j++){
-        if(j>=samples)break;
+      // Use the actual sample count, bounded by the original safety cap.
+      // A literal loop ceiling invites expansion of the entire media body.
+      int sampleCount=min(samples,12);
+      for(int j=0;j<sampleCount;j++){
         float z=front-(float(j)+.5)*ds;
         float r2=ray.radialSquared+z*z,r=sqrt(max(1e-12,r2));
         vec2 along=frame.sunBase+z*frame.sunSlope;
@@ -559,8 +561,10 @@ const transportOptics = /* glsl */ `
     bool firstInterval=true,previousCloud=false;
     // A shared endpoint contributes only when its foreground weight
     // changes. Adjacent clear intervals cancel that endpoint exactly.
-    for(int event=0;event<${maxScatteringShells * 2};event++){
-      if(event>=2*count)break;
+    // Keep the original maximum, but let the uniform shell count bound
+    // the loop directly rather than expanding all possible shell events.
+    int eventCount=min(count,${maxScatteringShells})*2;
+    for(int event=0;event<eventCount;event++){
       bool farSide=event>=count;
       if(farSide&&(back>=0.0||impactRadius<minimumLookupRadius()))break;
       int shell=farSide?event-count:count-1-event;
