@@ -6,6 +6,7 @@ import { hdrToneMapping } from './hdr-color';
 import type { GraphicsSettings } from './graphics-settings';
 import { createExposureMeter } from './exposure-meter';
 import { captureExposureEV } from './exposure-model';
+import { createPostprocessGraph } from './engine/rendering/graph/postprocess-graph';
 
 // Only the display-relevant part of very high radiance participates in
 // the approximate glare PSF. The remaining energy stays in the direct image.
@@ -53,6 +54,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   // Extraction is dead after the horizontal pass. Reuse its target for
   // the vertical pass; the final glare stays there until the next extraction.
   const glow = highlights;
+  const postprocess = createPostprocessGraph();
   let bloomAllocated = false;
   let glowReady = false;
   let glowPostExposure = 1;
@@ -185,6 +187,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
   }
 
   function releaseTargets() {
+    postprocess.reset();
     glowReady = false;
     captureEV = undefined;
     meter.releaseTargets();
@@ -268,7 +271,7 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
     },
     present(bloomEnabled: boolean, time: number, invalidate: () => void, center?: readonly [number, number],
       reusedCapture = false, preferCpuHistogram = false) {
-      const adapting = meter.sample(time, invalidate, center, reusedCapture, preferCpuHistogram);
+      let adapting = false;
       composite.uniforms.bloomEnabled.value = bloomEnabled;
       composite.uniforms.glow.value = bloomEnabled ? glow.texture : capture.texture;
       if (!bloomEnabled && bloomAllocated) {
@@ -288,18 +291,33 @@ export function createHdrPipeline(renderer: WebGLRenderer, { depthBuffer = true,
       }
       // The scatter shoulder is nonlinear in displayed brightness. A
       // reused scene does not imply reusable glare when post exposure changes.
-      if (bloomEnabled && (!reusedCapture || !glowReady || glowPostExposure !== postExposure.value)) {
-        renderPass(extract, highlights);
-        blur.uniforms.source.value = highlights.texture;
-        blur.uniforms.axis.value.set(1 / highlights.width, 0);
-        renderPass(blur, horizontal);
-        blur.uniforms.source.value = horizontal.texture;
-        blur.uniforms.axis.value.set(0, 1 / horizontal.height);
-        renderPass(blur, glow);
+      const work = !bloomEnabled ? 'disabled'
+        : !reusedCapture || !glowReady || glowPostExposure !== postExposure.value ? 'rebuild' : 'reuse';
+      if (work === 'rebuild') glowReady = false;
+      try {
+        postprocess.execute(work, {
+          meter() { adapting = meter.sample(time, invalidate, center, reusedCapture, preferCpuHistogram); },
+          extract() { renderPass(extract, highlights); },
+          horizontal() {
+            blur.uniforms.source.value = highlights.texture;
+            blur.uniforms.axis.value.set(1 / highlights.width, 0);
+            renderPass(blur, horizontal);
+          },
+          vertical() {
+            blur.uniforms.source.value = horizontal.texture;
+            blur.uniforms.axis.value.set(0, 1 / horizontal.height);
+            renderPass(blur, glow);
+          },
+          composite() { renderPass(composite, null); },
+        }, reusedCapture);
+      } catch (error) {
+        glowReady = false;
+        throw error;
+      }
+      if (work === 'rebuild') {
         glowReady = true;
         glowPostExposure = postExposure.value;
       }
-      renderPass(composite, null);
       return adapting;
     },
     releaseTargets,
