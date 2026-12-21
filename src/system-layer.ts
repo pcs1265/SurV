@@ -43,6 +43,7 @@ import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
 import { transportInputKey } from './transport-cache-key';
+import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manager';
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 
 const atmosphereBakeVertex = /* glsl */ `
@@ -285,6 +286,14 @@ function createPlanetMesh(
     optics.terrainHorizonReady.value = false;
   }
 
+  function releaseAtlas() {
+    atlas?.dispose();
+    atlas = undefined;
+    atlasKey = undefined;
+    optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
+    optics.atmospherePrimaryAtlas.value = optics.atmosphereSecondaryAtlas.value = null;
+  }
+
   function releaseGraphics(preserveColumn = false) {
     ring?.dispose();
     ring = undefined;
@@ -313,11 +322,7 @@ function createPlanetMesh(
     proxyGasDeck.dispose();
     proxyAtmosphere.dispose();
     atlasMaterial.dispose();
-    atlas?.dispose();
-    atlas = undefined;
-    atlasKey = undefined;
-    optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
-    optics.atmospherePrimaryAtlas.value = optics.atmosphereSecondaryAtlas.value = null;
+    releaseAtlas();
   }
 
   function prepareOpticalResources() {
@@ -355,6 +360,10 @@ function createPlanetMesh(
 
   return {
     group,
+    get atlasBytes() { return atlas ? atlas.width * atlas.height * 4 * (halfFloat ? 8 : 4) : 0; },
+    get horizonBytes() { return horizon ? horizon.size * horizon.size * 6 * 2 * 4 : 0; },
+    releaseAtlas,
+    releaseHorizon,
     centerInView: optics.centerInView.value,
     get ringRadius() { return ring?.outer ?? 0; },
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
@@ -720,6 +729,8 @@ export function createSystemLayer(
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
+  let resourceFrame = 0;
+  const resourceLastUsed = new WeakMap<ReturnType<typeof createPlanetMesh>,number>();
 
   function residentTextures() {
     return [...textures].map(([key, entry]) => ({ key, terrain: entry.appearance.terrain, width: entry.width }));
@@ -895,6 +906,20 @@ export function createSystemLayer(
         if (stellarSurfaceMap.ready.value) invalidate();
       } });
     }
+    // A shared optional-residency budget includes terrain detail and
+    // all per-body transport/horizon caches. Visible resources are pinned;
+    // a budget never reduces the requested optical resolution.
+    const budget = (constrained ? 12 : coarsePointer.matches ? 24 : 64) * 1024 * 1024;
+    const entries: GpuCacheEntry[] = [];
+    for (const [id,body] of bodies) {
+      const active = body.group.visible;
+      const lastUsed = resourceLastUsed.get(body) ?? 0;
+      if (body.atlasBytes) entries.push({key:'atlas:'+id,bytes:body.atlasBytes,active,lastUsed,dispose:body.releaseAtlas});
+      if (body.horizonBytes) entries.push({key:'horizon:'+id,bytes:body.horizonBytes,active,lastUsed,dispose:body.releaseHorizon});
+    }
+    const terrainBytes = residentTextures().reduce((sum,r)=>sum+extraTextureBytes(r.terrain,r.width),0);
+    const victim = selectIdleGpuEvictions(entries,Math.max(0,budget-terrainBytes))[0];
+    if(victim)tasks.push({key:'idle-cache:'+victim.key,priority:0,run:victim.dispose});
     resourceTasks.reconcile(tasks);
     const ran = resourceTasks.dispatch(allowBackground);
     if (ran || resourceTasks.pending) requestFrame();
@@ -1190,6 +1215,7 @@ export function createSystemLayer(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: () => void,
       quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality, allowBackground = true, deferBackground = false,
     ) {
+      resourceFrame++;
       const camera = prepareCamera(view);
       renderer.getDrawingBufferSize(deckViewport);
       projection.resize(camera, deckViewport.x, deckViewport.y);
@@ -1229,6 +1255,7 @@ export function createSystemLayer(
           body.group.visible = visible;
           body.setDeckBatched(false);
           if (visible) {
+            resourceLastUsed.set(body,resourceFrame);
             const depth = -projection.toView(camera, position, body.centerInView).z;
             const screenRadius = projection.radiusPixels(radius, depth);
             // Evaluate every visible solid surface independently of mesh LOD,
