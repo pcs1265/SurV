@@ -25,7 +25,7 @@ test('packed half-disks fit with guard texels over the whole quality range', () 
   }
 });
 
-test('paused zoom rebuilds the weather grid only at a resolution boundary and honors texture limits', async () => {
+test('paused zoom changes only weather reconstruction at a resolution boundary and honors texture limits', async () => {
   const {createAtmosphereUpdates}=await import('../../src/atmosphere-updates.ts');
   const previous=globalThis.Worker;
   const messages=[];
@@ -44,13 +44,18 @@ test('paused zoom rebuilds the weather grid only at a resolution boundary and ho
       body.advance(0,false,radius);
       const last=messages.at(-1);
       deliver({data:{id:last.id,atlas:{}}});
-      return last.input?.resolution;
+      return last.resolution;
     };
     assert.equal(advance(small,70),512);
+    assert.equal(messages[0].input.resolution,512);
     assert.equal(advance(small,150),1024);
+    assert.equal(messages[1].input,undefined,'resize must not initialize a new physical simulation');
+    assert.equal(messages[1].id,messages[0].id);
     advance(small,100);
     assert.equal(messages.length,2);
     assert.equal(advance(small,80),512);
+    assert.equal(messages[2].input,undefined);
+    assert.equal(messages[2].id,messages[0].id);
     const many=create(3);
     assert.equal(advance(many,250),512);
     small.dispose();
