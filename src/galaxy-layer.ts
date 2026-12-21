@@ -5,6 +5,7 @@ import {
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, ZeroFactor, type Texture,
 } from 'three';
 import type { GalaxyFrame } from './galaxy-camera';
+import { gpuInputsEqual, diffuseViewKey } from './galaxy-cache-key';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { galaxySupport } from './galaxy-support';
@@ -665,6 +666,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   angularTarget.texture.wrapS = RepeatWrapping;
   let angularObserver: Vec3 | undefined;
   let angularSamples = 0;
+  let diffuseKey: number[] | undefined;
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama, angularSky,
@@ -811,7 +813,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     const maximum = Math.min(renderer.capabilities.maxTextureSize, halfFloat ? 2048 : 1536);
     const size = Math.min(maximum, Math.max(256, 256 * Math.ceil(2 * Math.PI * focal / 256)));
     const samples = pixelBudget < 220000 ? 64 : 96;
-    if (!angularObserver || frame.position.some((value, i) => value !== angularObserver![i])
+    if (!angularObserver || !gpuInputsEqual(frame.position, angularObserver)
       || angularTarget.width < size || angularSamples !== samples) {
       const previous = renderer.getRenderTarget();
       const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
@@ -827,7 +829,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         panorama.value = false;
         renderer.setRenderTarget(previous, face, level);
       }
-      angularObserver = frame.position;
+      angularObserver = [...frame.position];
       angularSamples = samples;
     }
     skyMaterial.uniforms.source.value = angularTarget.texture;
@@ -934,13 +936,25 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
         cullStars(frame);
-        if (fixedObserver) sampleAngularSky(frame, pixelBudget);
-        else renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
+        if (fixedObserver) {
+          sampleAngularSky(frame, pixelBudget);
+          diffuseKey = undefined;
+        } else {
+          // The volume shader sees Float32 origin and matrices, not the
+          // high/low position used by the star vertex shader.
+          const key = diffuseViewKey(frame.position, projectionToView.value.elements,
+            viewToGalaxy.value.elements, frame.width * density, frame.height * density, overview, pixelBudget);
+          if (!diffuseKey || !gpuInputsEqual(key, diffuseKey)) {
+            renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
+            diffuseKey = key;
+          }
+        }
         cachedView = { frame, density, overview, pixelBudget, fixedObserver };
       }
       renderer.render(scene, camera);
     },
     drawPanorama(position: Vec3) {
+      diffuseKey = undefined;
       bakeReferenceTransmission();
       cachedView = undefined;
       historyFresh = false;
@@ -957,6 +971,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       finally { dots.visible = true; }
     },
     dispose() {
+      diffuseKey = undefined;
       cachedView = undefined;
       referenceReady = false;
       observerPosition = undefined;
