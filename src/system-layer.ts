@@ -943,12 +943,13 @@ export function createSystemLayer(
     },
     async setScene(world: SpaceScene, initialPlanetId?: string) {
       const revision = ++sceneRevision;
-      // Unique satellite maps are requested only for the current system.
-      // Yield between cold cache misses and discard superseded destinations.
-      for (const { appearance } of world.planets) {
-        const key = surfaceAssetKey(appearance);
-        if (startupAssets.surfaces.has(key)) continue;
-        await startupAssets.loadBase(appearance);
+      // Batch only a few unique cold base maps at a time. This overlaps
+      // cache reads without queuing an entire superseded system in the worker.
+      const cold = [...new Map(world.planets.map(({ appearance }) =>
+        [surfaceAssetKey(appearance), appearance] as const)).values()]
+        .filter(appearance => !startupAssets.surfaces.has(surfaceAssetKey(appearance)));
+      for (let offset = 0; offset < cold.length; offset += 4) {
+        await Promise.all(cold.slice(offset, offset + 4).map(appearance => startupAssets.loadBase(appearance)));
         if (revision !== sceneRevision) return;
       }
       suspendTextureWork();
@@ -1000,18 +1001,17 @@ export function createSystemLayer(
         disposeGlobe(globe);
         textures.delete(key);
       }
-      // Keep only the current system in RAM. IndexedDB serves revisits.
-      for (const key of startupAssets.surfaces.keys()) {
-        if (!inUse.has(key)) startupAssets.surfaces.delete(key);
-      }
+      startupAssets.trimSurfaces(inUse);
       const activeBodies = [...bodies.values()];
-      await Promise.all(activeBodies.map(body => body.columnReady));
-      for (const body of activeBodies) {
-        // Upload one body's resources per task while the sky flight is running.
+      // Pipeline uploads/bakes with independent column loads instead of
+      // idling until the slowest column is ready. Each body still uses its
+      // own complete physical tables, and the final readiness gate remains.
+      await Promise.all(activeBodies.map(async body => {
+        await body.columnReady;
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         if (revision !== sceneRevision) return;
         body.prepareOpticalResources();
-      }
+      }));
     },
     resize(nextWidth: number, nextHeight: number) {
       width = nextWidth;

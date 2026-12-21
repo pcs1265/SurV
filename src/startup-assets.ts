@@ -6,6 +6,34 @@ export type StartupProgress = { label: string; shaderTask?: string; completed?: 
 export const surfaceAssetKey = (appearance: PlanetAppearance) =>
   JSON.stringify([appearance.terrain, appearance.seed, appearance.surfaceVariant ?? 0, appearance.physical ?? null]);
 
+type SurfaceAsset = ReturnType<typeof createGlobeTexture>;
+const baseSurfaceCacheBudget = 8 * 1024 * 1024;
+
+function surfaceBytes(asset: SurfaceAsset) {
+  if (!asset.faces) return asset.surface!.byteLength;
+  return [...asset.faces, ...(asset.liquidFaces ?? [])].reduce((sum, face) => sum + face.byteLength, 0);
+}
+
+// Keep only bounded CPU-side base maps across systems. Active assets are
+// pinned because texture budget eviction needs their exact base data.
+export function trimBaseSurfaces(surfaces: Map<string, SurfaceAsset>, active: ReadonlySet<string>, budget = baseSurfaceCacheBudget) {
+  for (const key of active) {
+    const asset = surfaces.get(key);
+    if (asset) {
+      surfaces.delete(key);
+      surfaces.set(key, asset);
+    }
+  }
+  let bytes = 0;
+  for (const asset of surfaces.values()) bytes += surfaceBytes(asset);
+  for (const [key, asset] of surfaces) {
+    if (bytes <= budget) break;
+    if (active.has(key)) continue;
+    surfaces.delete(key);
+    bytes -= surfaceBytes(asset);
+  }
+}
+
 export function createStartupAssets() {
   const surfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();
   const detailedSurfaces = new Map<string, ReturnType<typeof createGlobeTexture>>();
@@ -31,6 +59,7 @@ export function createStartupAssets() {
 
   return {
     surfaces, detailedSurfaces,
+    trimSurfaces(active: ReadonlySet<string>) { trimBaseSurfaces(surfaces, active); },
     prepare(appearances: PlanetAppearance[], onProgress: (completed: number, total: number) => void, detail?: InitialDetail) {
       return new Promise<void>((resolve, reject) => {
         finish = resolve;
