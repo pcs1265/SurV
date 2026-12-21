@@ -162,6 +162,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let local: { camera: SpaceCamera; hours: number } | undefined;
   let progress: number | undefined;
   let previousTime: number | undefined;
+  let lastDispatchTime: number | undefined;
+  let deferredBackgroundFrames = 0;
   let flying = false;
   let contextLost = false;
   let failed = false;
@@ -412,14 +414,23 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     const quality = settings.quality;
     const dispatchDelay = profile ? Math.max(0, performance.now() - frameRequestedAt) : 0;
     const enteringGalaxy = destination === 'galaxy';
-    // At high refresh a compositor fence can arrive two callbacks after
-    // submission. Leave one more slot for the current camera input.
-    const highRefreshObservation = !enteringGalaxy && progress === 1;
+    // A compositor fence can arrive two callbacks after submission.
+    // Preserve the existing local-view allowance and use it during
+    // high-refresh navigation too, rather than losing every third frame.
+    const dispatchInterval = lastDispatchTime === undefined ? Infinity : time - lastDispatchTime;
+    lastDispatchTime = time;
+    const highRefreshObservation = (!enteringGalaxy && progress === 1)
+      || (dispatchInterval > 0 && dispatchInterval <= 12);
     if (!completion.canSubmitObservation(time, highRefreshObservation)) {
       // Keep the newest camera input pending until the GPU can accept a frame.
       invalidate();
       return;
     }
+    // Prefer visible work when the queue is busy. A bounded fairness
+    // allowance prevents an incomplete texture or shadow from starving
+    // indefinitely even if navigation never settles.
+    const allowBackground = completion.canScheduleBackgroundWork(time) || ++deferredBackgroundFrames >= 8;
+    if (allowBackground) deferredBackgroundFrames = 0;
     let slowPlayback = false;
     if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
@@ -470,12 +481,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         // Keep displaying the ordinary volume pass until the complete map
         // is available; a partial panorama never becomes visible.
         const targetSky = systemGalaxyFrame(local.camera, sceneSystem.position, width, height, false);
-        const preparation = galaxyLayer.prepareAngularSky(targetSky, state.volumeBudget);
+        const preparation = galaxyLayer.prepareAngularSky(targetSky, state.volumeBudget, allowBackground);
         if (preparation === 'pending') invalidate();
         else if (preparation === 'completed') state.revision = ++localSceneRevision;
       }
       hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
-      reusedCapture = drawScene(state);
+      reusedCapture = drawScene(state, allowBackground);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       timing?.beginPost();
@@ -582,7 +593,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(state: RenderFrame): boolean {
+  function drawScene(state: RenderFrame, allowBackground: boolean): boolean {
     const { progress, overview, flight, view, revision } = state;
     if (progress === 0 && overview) {
       systemLayer.suspendTextureWork();
@@ -637,7 +648,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         systemLayer.draw(view, state.hours, system.position, () => {
           begin(state.multisample);
           if (!system.blackHole) drawSky();
-        }, state.atmosphereDetail, state.cloudDetail, !state.multisample);
+        }, state.atmosphereDetail, state.cloudDetail, !state.multisample, state.atmosphereDetail, allowBackground);
       } else {
         begin();
         drawSky();
@@ -667,7 +678,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }, { signal });
   motion.addEventListener('change', invalidate, { signal });
   document.addEventListener('visibilitychange', () => {
-    previousTime = undefined;
+    previousTime = lastDispatchTime = undefined;
+    deferredBackgroundFrames = 0;
     if (document.hidden) {
       systemLayer.suspendTextureWork();
       localCapture = undefined;

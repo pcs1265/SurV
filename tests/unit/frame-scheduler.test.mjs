@@ -105,3 +105,15 @@ test('GPU timing separates scene and post work and ignores disjoint results',()=
   const active=profiler.begin(32);active.end();profiler.reset();
   assert.equal(gl.deleted.length,4);
 });
+
+
+test('the third high-refresh queue slot is reserved for visible frames',()=>withFrameClock(clock=>{
+  const gl=fakeFences(),tracker=createFrameCompletion(gl);
+  assert.equal(tracker.canScheduleBackgroundWork(0),true);
+  tracker.submit(false);tracker.submit(false);
+  assert.equal(tracker.canSubmitObservation(8,true),true);
+  assert.equal(tracker.canScheduleBackgroundWork(8),false);
+  gl.wait=gl.ALREADY_SIGNALED;clock.tick(16);
+  assert.equal(tracker.canScheduleBackgroundWork(16),true);
+  tracker.reset();
+}));

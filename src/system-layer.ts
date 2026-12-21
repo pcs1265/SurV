@@ -806,7 +806,7 @@ export function createSystemLayer(
     }
   }
 
-  function scheduleTextureWork(demands: readonly TextureDemand[], maxWidth: number) {
+  function scheduleTextureWork(demands: readonly TextureDemand[], maxWidth: number, allowBackground: boolean) {
     const budget = detailBudget();
     texturePlan = planTextureLod(demands, budget);
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
@@ -820,6 +820,12 @@ export function createSystemLayer(
     for (const key of trim ?? []) { restoreBaseTexture(key); changed = true; }
     if (changed) invalidate();
     if (completedUpgrade) {
+      if (!allowBackground) {
+        // Keep the completed CPU data without uploading or evicting GPU
+        // textures while the visible-frame queue is under pressure.
+        invalidate();
+        return;
+      }
       const result = completedUpgrade;
       completedUpgrade = undefined;
       finishTextureUpgrade(result);
@@ -1121,7 +1127,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: () => void,
-      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality, allowBackground = true,
     ) {
       const camera = prepareCamera(view);
       renderer.getDrawingBufferSize(deckViewport);
@@ -1147,14 +1153,15 @@ export function createSystemLayer(
         }
         drawSkyStars ||= star.mesh.parent === skyScene;
       }
-      if (needsSurfaceMap && stellarSurfaceMap.bakeNextFace(constrained)) invalidate();
+      if (needsSurfaceMap && !stellarSurfaceMap.ready.value
+        && (!allowBackground || stellarSurfaceMap.bakeNextFace(constrained))) invalidate();
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       deckInstances.length = deckBodies.length = 0;
       const demands = new Map<string, TextureDemand>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
       if (bodies.size) {
-        let horizonBakeBudget = 1;
+        let horizonBakeBudget = allowBackground ? 1 : 0;
         const allowHorizonBake = () => horizonBakeBudget-- > 0;
         for (const [id, body] of bodies) {
           const { position, scale } = body.group;
@@ -1211,7 +1218,7 @@ export function createSystemLayer(
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
-      scheduleTextureWork([...demands.values()], maxWidth);
+      scheduleTextureWork([...demands.values()], maxWidth, allowBackground);
     },
     drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;

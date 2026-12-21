@@ -84,6 +84,15 @@ export function createFrameCompletion(gl: WebGL2RenderingContext) {
       deferred++;
       return false;
     },
+    canScheduleBackgroundWork(time: number) {
+      // At high refresh the extra queue slot is for a visible frame, not
+      // an additional expensive bake. Poll fences without blocking.
+      if (pending.length >= maxObservationFrames && time !== lastPollTime) {
+        cancelAnimationFrame(pollFrame);
+        poll(time);
+      }
+      return pending.length < maxObservationFrames;
+    },
     submit(profile: boolean) {
       if (!available) return;
       if (pending.length >= maxTrackedFrames) {

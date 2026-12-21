@@ -827,8 +827,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   // Bake exact destination rays in small, even-row scissor strips. The full
   // viewport keeps ray coordinates and 2x2 derivative quads identical to
   // a single panorama pass. Do not publish an incomplete texture.
-  function prepareAngularSky(frame: GalaxyFrame, pixelBudget: number): 'ready' | 'pending' | 'completed' {
+  function prepareAngularSky(frame: GalaxyFrame, pixelBudget: number, allowWork = true): 'ready' | 'pending' | 'completed' {
     if (angularReady(frame, pixelBudget)) return 'ready';
+    if (!allowWork) return 'pending';
     const { size, samples } = angularRequirements(frame, pixelBudget);
     if (!angularJob || !sameAngularObserver(angularJob.position, frame.position)
       || angularJob.samples !== samples || angularTarget.width < size) {
