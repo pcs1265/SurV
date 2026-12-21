@@ -696,6 +696,19 @@ const atmosphereAtlasSampling = /* glsl */ `
     uniform sampler2D atmosphereSecondaryAtlas;
     uniform sampler2D atmosphereTransmissionAtlas;
     uniform bool atmosphereAtlasEncoded;
+
+    // The disk and limb use logical texel coordinates. Storage can be larger
+    // than the current grid, so wrap the limb at its logical seam rather
+    // than at the edge of the backing texture.
+    vec4 sampleTransportAtlas(sampler2D atlas, vec2 texel, vec2 storage, bool limb) {
+      float width = atmosphereAtlasSize.x;
+      if (limb && (texel.x < 0.5 || texel.x > width-0.5)) {
+        vec2 last = vec2(width-0.5,texel.y)/storage;
+        vec2 first = vec2(0.5,texel.y)/storage;
+        return mix(textureLod(atlas,last,0.0),textureLod(atlas,first,0.0),fract(texel.x-0.5));
+      }
+      return textureLod(atlas,texel/storage,0.0);
+    }
   #endif
 
   AtmosphereSample sampleAtmosphere(ViewRay ray, float back) {
@@ -707,21 +720,23 @@ const atmosphereAtlasSampling = /* glsl */ `
       vec3 local = transpose(atmosphereAtlasFrame) * ray.closestPoint;
       float inner = minimumLookupRadius();
       float disk = atmosphereAtlasSize.y, limb = atmosphereAtlasSize.z;
-      vec2 uv;
-      if (radius < inner) {
+      vec2 texel;
+      bool throughLimb = radius >= inner;
+      if (!throughLimb) {
         vec2 dir = local.xy/max(1.e-12,length(local.xy));
         vec2 p = dir*diskDistance(radius/inner)*(disk-1.0);
         float tile = p.y < 0.0 ? 2.0*disk-1.0 : 0.0;
-        uv = vec2(tile+disk-0.5+p.x,0.5+abs(p.y))/vec2(atmosphereAtlasSize.x,disk+limb);
+        texel = vec2(tile+disk-0.5+p.x,0.5+abs(p.y));
       } else {
         float radial = sqrt(clamp((radius - inner) / (atmosphereRadius - inner), 0.0, 1.0));
-        uv = vec2(fract(atan(local.y,local.x)/atmosphereTau),(disk+0.5+(limb-1.0)*radial)/(disk+limb));
+        texel = vec2(fract(atan(local.y,local.x)/atmosphereTau)*atmosphereAtlasSize.x,disk+0.5+(limb-1.0)*radial);
       }
-      vec3 light = decodeRadiance(textureLod(atmosphereLightAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
-      vec3 transmission = textureLod(atmosphereTransmissionAtlas, uv, 0.0).rgb;
-      stellar[0] = decodeRadiance(textureLod(atmospherePrimaryAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
+      vec2 storage = vec2(textureSize(atmosphereLightAtlas, 0));
+      vec3 light = decodeRadiance(sampleTransportAtlas(atmosphereLightAtlas, texel, storage, throughLimb).rgb, atmosphereAtlasEncoded);
+      vec3 transmission = sampleTransportAtlas(atmosphereTransmissionAtlas, texel, storage, throughLimb).rgb;
+      stellar[0] = decodeRadiance(sampleTransportAtlas(atmospherePrimaryAtlas, texel, storage, throughLimb).rgb, atmosphereAtlasEncoded);
       if (solarCount > 1)
-        stellar[1] = decodeRadiance(textureLod(atmosphereSecondaryAtlas, uv, 0.0).rgb, atmosphereAtlasEncoded);
+        stellar[1] = decodeRadiance(sampleTransportAtlas(atmosphereSecondaryAtlas, texel, storage, throughLimb).rgb, atmosphereAtlasEncoded);
       AtmosphereSample result = AtmosphereSample(light, transmission);
     #else
       AtmosphereSample result = traceAtmosphere(ray, back, stellar);

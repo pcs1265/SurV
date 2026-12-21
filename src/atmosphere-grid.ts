@@ -11,3 +11,11 @@ export function atmosphereGrid(screenRadius: number, quality: number) {
   const limb = Math.max(4, Math.min(Math.round(32 + 24 * fidelity), angular / 8));
   return { angular, disk, limb };
 }
+
+// Retain storage between nearby projected sizes. The logical grid is still
+// calculated for every pose; only its backing allocation is quantized.
+// Shrink with a separate threshold so crossing a tier cannot oscillate.
+export function atmosphereAtlasCapacity(current: number, required: number, maximum: number) {
+  if (current >= required && current < required * 4) return current;
+  return Math.max(required, Math.min(maximum, 2 ** Math.ceil(Math.log2(required))));
+}

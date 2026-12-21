@@ -3,7 +3,7 @@ import { hasDeepAtmosphere } from './air-column';
 import { thermalField } from './thermal-radiance';
 import { zonalFlow } from './zonal-flow';
 import { FrameProjection, canUsePlanetProxy } from './render-frame';
-import { atmosphereGrid } from './atmosphere-grid';
+import { atmosphereGrid, atmosphereAtlasCapacity } from './atmosphere-grid';
 import { createEclipseFrame } from './eclipse';
 import { createPlanetRing } from './planet-ring';
 import {
@@ -592,7 +592,14 @@ function createPlanetMesh(
           atlasRight.y, atlasUp.y, atlasForward.y,
           atlasRight.z, atlasUp.z, atlasForward.z,
         );
-        atlas.setSize(angular, disk + limb);
+        const rows = disk + limb;
+        // Preserve the exact integration grid and only grow/shrink backing
+        // storage at capacity boundaries. Three.js uses target.viewport when
+        // binding the target, so unused storage never runs the bake shader.
+        const capacityWidth = atmosphereAtlasCapacity(atlas.width, angular, 1536);
+        const capacityHeight = atmosphereAtlasCapacity(atlas.height, rows, 352);
+        if (atlas.width !== capacityWidth || atlas.height !== capacityHeight) atlas.setSize(capacityWidth, capacityHeight);
+        atlas.viewport.set(0, 0, angular, rows);
         optics.atmosphereLightAtlas.value = atlas.textures[0];
         optics.atmosphereTransmissionAtlas.value = atlas.textures[1];
         optics.atmospherePrimaryAtlas.value = atlas.textures[2];
