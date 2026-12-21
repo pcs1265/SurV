@@ -45,6 +45,8 @@ import { createPlanetOpticalFrame } from './planet-optical-frame';
 import { transportInputKey } from './transport-cache-key';
 import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manager';
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
+import { createSystemGraph } from './engine/rendering/graph/system-graph';
+import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
 const atmosphereBakeVertex = /* glsl */ `
   varying vec3 viewPoint;
@@ -184,6 +186,7 @@ function createPlanetMesh(
   drawAtlas: (material: ShaderMaterial, target: WebGLRenderTarget) => void,
 ) {
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  const targets = targetRegistryFor(renderer);
   const eclipses = createEclipseFrame();
   const optics = {
     ...eclipses.uniforms,
@@ -287,7 +290,7 @@ function createPlanetMesh(
   }
 
   function releaseAtlas() {
-    atlas?.dispose();
+    if (atlas) targets.release(atlas);
     atlas = undefined;
     atlasKey = undefined;
     optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
@@ -621,11 +624,14 @@ function createPlanetMesh(
         optics.atmosphereTransmissionAtlas.value = atlas.textures[1];
         optics.atmospherePrimaryAtlas.value = atlas.textures[2];
         optics.atmosphereSecondaryAtlas.value = atlas.textures[3];
-        const key = transportInputKey(atlasMaterial.uniforms);
-        if (key === undefined || key !== atlasKey) {
-          drawAtlas(atlasMaterial, atlas);
-          atlasKey = key;
-        }
+      }
+    },
+    bakeTransport() {
+      if (!atlas || optics.scatteringShellCount.value <= 0) return;
+      const key = transportInputKey(atlasMaterial.uniforms);
+      if (key === undefined || key !== atlasKey || targets.version(atlas) === undefined) {
+        drawAtlas(atlasMaterial, atlas);
+        atlasKey = key;
       }
     },
     dispose() {
@@ -643,6 +649,9 @@ export function createSystemLayer(
   requestFrame: () => void = invalidate,
 ) {
   const scene = new Scene();
+  const graph = createSystemGraph();
+  const targets = targetRegistryFor(renderer);
+  const transportBodies: ReturnType<typeof createPlanetMesh>[] = [];
   const atlasGeometry = new BufferGeometry();
   atlasGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   const atlasQuad = new Mesh<BufferGeometry, ShaderMaterial | ShaderMaterial[]>(atlasGeometry, []);
@@ -656,7 +665,8 @@ export function createSystemLayer(
     atlasQuad.material = material;
     try {
       renderer.setRenderTarget(target);
-      renderer.render(atlasScene, atlasCamera);
+      targets.write(target,'system.atmosphere-transport',target.textures.length * (target.textures[0].type === HalfFloatType ? 8 : 4),
+        () => renderer.render(atlasScene, atlasCamera));
     } finally {
       renderer.setRenderTarget(previous, face, level);
     }
@@ -984,6 +994,8 @@ export function createSystemLayer(
           desired: texturePlan?.desired.get(key), target: texturePlan?.targets.get(key) })) };
     },
     releaseGraphics() {
+      graph.reset();
+      transportBodies.length = 0;
       sceneRevision++;
       suspendTextureWork();
       resourceTasks.reset();
@@ -1217,101 +1229,115 @@ export function createSystemLayer(
     ) {
       resourceFrame++;
       const camera = prepareCamera(view);
-      renderer.getDrawingBufferSize(deckViewport);
-      projection.resize(camera, deckViewport.x, deckViewport.y);
-      if (lightHours !== elapsedHours) {
-        for (let i = 0; i < lights.length; i++) {
-          const light = lights[i];
-          if (light.positionAt) frameLights[i].position = light.positionAt(elapsedHours);
-        }
-        eclipseVersion++;
-        lightHours = elapsedHours;
-      }
-      const { perspective } = projection;
-      let drawSkyStars = false;
-      let needsSurfaceMap = false;
-      for (const [index, star] of stars.entries()) {
-        const light = blackHoleModel ? undefined : frameLights[index];
-        const bounds = star.update(light, camera, skyCamera, elapsedHours);
-        if (!bounds) continue;
-        // The procedural detail fades out below this approximate screen radius.
-        if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * deckViewport.x >= 40) {
-          needsSurfaceMap = true;
-        }
-        drawSkyStars ||= star.mesh.parent === skyScene;
-      }
-      stellarMapNeeded = needsSurfaceMap && !stellarSurfaceMap.ready.value;
-      horizonCandidates.length = 0;
-      if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
-      const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
-      deckInstances.length = deckBodies.length = 0;
+      let drawSkyStars = false, coversBackground: boolean | undefined;
       const demands = new Map<string, TextureDemand>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
-      if (bodies.size) {
-        for (const [id, body] of bodies) {
-          const { position, scale } = body.group;
-          const radius = scale.x * body.atmosphereRadius;
-          const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(radius, scale.x * body.ringRadius)));
-          body.group.visible = visible;
-          body.setDeckBatched(false);
-          if (visible) {
-            resourceLastUsed.set(body,resourceFrame);
-            const depth = -projection.toView(camera, position, body.centerInView).z;
-            const screenRadius = projection.radiusPixels(radius, depth);
-            // Evaluate every visible solid surface independently of mesh LOD,
-            // atmosphere size and the presence of a larger parent planet.
-            const key = bodyTextures.get(id);
-            const entry = key === undefined ? undefined : textures.get(key);
-            if (key !== undefined && entry && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
-              // The off-axis tangent silhouette grows near the camera.
-              // Use its actual projected half-extent, not r / centre depth.
-              const distance = body.centerInView.length();
-              const solidPixels = surfaceFootprint(scale.x, body.centerInView.x, body.centerInView.y, depth,
-                Math.abs(camera.projectionMatrix.elements[0]) * deckViewport.x * .5, projection.focalPixels,
-                Math.hypot(deckViewport.x, deckViewport.y), perspective);
-              const demand = demands.get(key);
-              const focused = id === focusedBody;
-              if (!demand) demands.set(key, { key, terrain: entry.appearance.terrain, radius: solidPixels,
-                distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
-                maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth), resident: entry.width });
-              else {
-                demand.radius = Math.max(demand.radius, solidPixels);
-                demand.distance = Math.min(demand.distance, Math.max(0, distance - scale.x));
-                demand.focused ||= focused;
+      transportBodies.length = 0;
+      graph.execute({
+        prepare() {
+          renderer.getDrawingBufferSize(deckViewport);
+          projection.resize(camera, deckViewport.x, deckViewport.y);
+          if (lightHours !== elapsedHours) {
+            for (let i = 0; i < lights.length; i++) {
+              const light = lights[i];
+              if (light.positionAt) frameLights[i].position = light.positionAt(elapsedHours);
+            }
+            eclipseVersion++;
+            lightHours = elapsedHours;
+          }
+          const { perspective } = projection;
+          let needsSurfaceMap = false;
+          for (const [index, star] of stars.entries()) {
+            const light = blackHoleModel ? undefined : frameLights[index];
+            const bounds = star.update(light, camera, skyCamera, elapsedHours);
+            if (!bounds) continue;
+            // The procedural detail fades out below this approximate screen radius.
+            if ((light?.photosphere?.surfaceContrast ?? 0) > 0 && bounds.z * deckViewport.x >= 40) {
+              needsSurfaceMap = true;
+            }
+            drawSkyStars ||= star.mesh.parent === skyScene;
+          }
+          stellarMapNeeded = needsSurfaceMap && !stellarSurfaceMap.ready.value;
+          horizonCandidates.length = 0;
+          if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
+          coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
+          deckInstances.length = deckBodies.length = 0;
+          if (bodies.size) {
+            for (const [id, body] of bodies) {
+              const { position, scale } = body.group;
+              const radius = scale.x * body.atmosphereRadius;
+              const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(radius, scale.x * body.ringRadius)));
+              body.group.visible = visible;
+              body.setDeckBatched(false);
+              if (visible) {
+                resourceLastUsed.set(body,resourceFrame);
+                const depth = -projection.toView(camera, position, body.centerInView).z;
+                const screenRadius = projection.radiusPixels(radius, depth);
+                // Evaluate every visible solid surface independently of mesh LOD,
+                // atmosphere size and the presence of a larger parent planet.
+                const key = bodyTextures.get(id);
+                const entry = key === undefined ? undefined : textures.get(key);
+                if (key !== undefined && entry && viewFrustum.intersectsSphere(bodyBounds.set(position, scale.x))) {
+                  // The off-axis tangent silhouette grows near the camera.
+                  // Use its actual projected half-extent, not r / centre depth.
+                  const distance = body.centerInView.length();
+                  const solidPixels = surfaceFootprint(scale.x, body.centerInView.x, body.centerInView.y, depth,
+                    Math.abs(camera.projectionMatrix.elements[0]) * deckViewport.x * .5, projection.focalPixels,
+                    Math.hypot(deckViewport.x, deckViewport.y), perspective);
+                  const demand = demands.get(key);
+                  const focused = id === focusedBody;
+                  if (!demand) demands.set(key, { key, terrain: entry.appearance.terrain, radius: solidPixels,
+                    distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
+                    maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth), resident: entry.width });
+                  else {
+                    demand.radius = Math.max(demand.radius, solidPixels);
+                    demand.distance = Math.min(demand.distance, Math.max(0, distance - scale.x));
+                    demand.focused ||= focused;
+                  }
+                }
+                // Shared mesh tiers for every planet and atmosphere. The new
+                // tiers keep nominal sphere silhouette sagitta below .35px
+                // at their upper radius; the original close-up mesh remains.
+                const proxy = allowPlanetProxy && canUsePlanetProxy(screenRadius, radius, depth, camera.near, camera.far);
+                body.setGeometry(proxy ? proxyGeometry : screenRadius < 4 ? tinyGeometry
+                  : screenRadius < 24 ? smallGeometry
+                  : screenRadius < 64 ? mediumGeometry
+                  : screenRadius < 128 ? largeGeometry : geometry, proxy);
+                body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
+                  screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
+                  eclipseVersion, bodies.values());
+                transportBodies.push(body);
+                if (body.horizonPending) {
+                  if (id === focusedBody) horizonCandidates.unshift(body);
+                  else horizonCandidates.push(body);
+                }
+                const deck = body.gasDeckInstance;
+                if (deck) { deckInstances.push(deck); deckBodies.push(body); }
               }
             }
-            // Shared mesh tiers for every planet and atmosphere. The new
-            // tiers keep nominal sphere silhouette sagitta below .35px
-            // at their upper radius; the original close-up mesh remains.
-            const proxy = allowPlanetProxy && canUsePlanetProxy(screenRadius, radius, depth, camera.near, camera.far);
-            body.setGeometry(proxy ? proxyGeometry : screenRadius < 4 ? tinyGeometry
-              : screenRadius < 24 ? smallGeometry
-              : screenRadius < 64 ? mediumGeometry
-              : screenRadius < 128 ? largeGeometry : geometry, proxy);
-            body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
-              screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
-              eclipseVersion, bodies.values());
-            if (body.horizonPending) {
-              if (id === focusedBody) horizonCandidates.unshift(body);
-              else horizonCandidates.push(body);
-            }
-            const deck = body.gasDeckInstance;
-            if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
-        }
-      }
-      if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
-        for (const body of deckBodies) body.setDeckBatched(true);
-      }
-      minors.update(camera, elapsedHours, frameLights, projection, renderer);
-      begin();
-      if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
-      else if (drawSkyStars) renderer.render(skyScene, skyCamera);
-      renderer.render(scene, camera);
-      updateTexturePlan([...demands.values()], maxWidth);
-      // Standalone visual consumers still advance work on each explicit
-      // draw; the production renderer owns its separate background pass.
-      if (!deferBackground) serviceBackground(allowBackground);
+          if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
+            for (const body of deckBodies) body.setDeckBatched(true);
+          }
+          minors.update(camera, elapsedHours, frameLights, projection, renderer);
+        },
+        transport() {
+          // Prepare all body state before issuing any transport draw.
+          // Preserve one complete atlas per visible body.
+          for (const body of transportBodies) body.bakeTransport();
+        },
+        background() {
+          begin();
+          if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
+          else if (drawSkyStars) renderer.render(skyScene, skyCamera);
+        },
+        geometry() { renderer.render(scene, camera); },
+        resourcePlan() {
+          updateTexturePlan([...demands.values()], maxWidth);
+          // Standalone visual consumers retain their existing explicit service.
+          if (!deferBackground) serviceBackground(allowBackground);
+        },
+      });
     },
     drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;
@@ -1322,6 +1348,8 @@ export function createSystemLayer(
       return pending;
     },
     dispose() {
+      graph.reset();
+      transportBodies.length = 0;
       sceneRevision++;
       coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();

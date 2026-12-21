@@ -101,3 +101,11 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 그래프는 논리 리소스 단일 생산자, 읽기 의존성, 순환 검사, 도달 불가능 패스 제거, 명시적 side effect, 논리 수명과 내용 버전을 관리한다. 논리 버전과 물리 텍스처의 소유권은 아직 별도이며 자동 물리 aliasing은 하지 않는다.
 - HDR의 실제 exposure meter / bloom extract / horizontal / vertical / composite 패스가 정적으로 컴파일된 세 가지 그래프(비활성, 재사용, 재계산)를 통해 실행된다. 기존 광학 방정식, 버퍼 포맷, Bloom 재사용 조건 및 노출 적응은 변경하지 않는다. 실패 또는 타깃 해제 후 이전 glare를 재사용하지 않는다.
 - 은하, 항성계, 대기 Transport, 블랙홀, 초기 리소스 생성과 GPU 제출의 전체 그래프 이전은 아직 수행하지 않았다.
+
+
+## Render Graph 이전: 은하와 항성계
+
+- HDR·은하·행성 대기 transport의 주요 물리 렌더 타깃은 renderer별 공통 TargetRegistry에서 콘텐츠 버전, 명시적 쓰기, 해제 이벤트 및 추정 바이트를 추적한다. 비동기 GPU 완료 여부나 실제 VRAM 측정과는 구분한다. 물리 타깃의 자동 aliasing, 전체 리소스 소유권 및 전역 예산 통합은 후속 작업이다.
+- 은하 관측과 블랙홀 구면 배경 생성은 기준 컬럼, 관측 위치, 시점 준비, 확산광 적분, 합성의 정적 그래프를 공유한다. 기존 소광/재투영 캐시와 품질 조건은 유지한다.
+- 항성계는 가시성·시점 준비, 대기 transport, 배경, geometry, 리소스 demand의 정적 그래프를 사용한다. 개별 행성의 Atlas GPU 작업은 가시성 및 uniform 준비와 분리한다. 기존 깊이 버퍼와 Three.js의 투명 패스 정렬은 유지한다.
+- 현재 geometry pass 내부는 기존 Three.js scene render이며, opaque/transparent/일반 객체의 범용 패스 분리, 블랙홀 내부 패스, LUT 생성 작업, 전체 GPU executor 통합은 후속 단계다.

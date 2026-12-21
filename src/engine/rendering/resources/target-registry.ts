@@ -17,7 +17,7 @@ interface Entry {
 export class TargetRegistry {
   private serial=0;
   private readonly entries=new Map<PhysicalTarget,Entry>();
-  version(target:PhysicalTarget){return this.entries.get(target)?.version;}
+  version(target:PhysicalTarget){return this.entries.get(target)?.version || undefined;}
   get bytes(){let bytes=0;for(const entry of this.entries.values())bytes+=entry.bytes;return bytes;}
   get count(){return this.entries.size;}
   snapshot(){return [...this.entries.values()].map(({label,bytes,version})=>({label,bytes,version}));}
@@ -39,8 +39,11 @@ export class TargetRegistry {
   write(target:PhysicalTarget,label:string,bytesPerPixel:number,draw:()=>void,
     sampled:readonly PhysicalTarget[]=[]){
     if(sampled.includes(target))throw new Error('Physical render target feedback: '+label);
-    this.invalidate(target);
-    draw();
+    // Keep disposal subscriptions stable on repeated writes; invalidate the
+    // content before submitting, and drop the entry only on failure.
+    const entry=this.entries.get(target);
+    if(entry)entry.version=0;
+    try{draw();}catch(error){this.invalidate(target);throw error;}
     return this.publish(target,label,bytesPerPixel);
   }
   release(target:PhysicalTarget){this.invalidate(target);target.dispose();}
