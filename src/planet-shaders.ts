@@ -26,6 +26,23 @@ export function atmosphereMediaDefines(layers: readonly AtmosphereLayer[]) {
   };
 }
 
+// Group nearby layer counts into one program. Grow rather than truncate
+// unusual atmospheres; the real count remains a per-body uniform.
+export function atmosphereLayerCapacity(count: number) {
+  if (!Number.isSafeInteger(count) || count < 0) throw new RangeError('Invalid atmosphere layer count');
+  if (!count) return 0;
+  let capacity = 4;
+  while (capacity < count) capacity *= 2;
+  return capacity;
+}
+
+// Three.js uploads the declared GLSL array length, including vector arrays.
+// Fill unused slots explicitly; the shader never integrates these slots.
+export function padAtmosphereLayers<T>(values: readonly T[], empty: () => T): T[] {
+  const capacity = atmosphereLayerCapacity(values.length);
+  return Array.from({ length: capacity }, (_, i) => i < values.length ? values[i] : empty());
+}
+
 // Only the inputs that affect a pass belong in its program cache key.
 // Cloud shadows still index the original ordered layer arrays.
 export function planetPassDefines(layers: readonly AtmosphereLayer[], giant: boolean,
@@ -34,13 +51,15 @@ export function planetPassDefines(layers: readonly AtmosphereLayer[], giant: boo
   const gas = Number(giant), solar = Number(hasAtmosphere);
   const surface: Record<string, number> = {
     PLANET_TRANSPORT_ATLAS: 1, PLANET_GAS_GIANT: 0, USE_SOLAR_TRANSMISSION_TABLE: solar,
-    ATMOSPHERE_LAYERS: media.ATMOSPHERE_CLOUDS ? layers.length : 0,
+    ATMOSPHERE_LAYERS: media.ATMOSPHERE_CLOUDS ? atmosphereLayerCapacity(layers.length) : 0,
+    ...(media.ATMOSPHERE_CLOUDS ? { ATMOSPHERE_RUNTIME_LAYERS: 1 } : {}),
     ATMOSPHERE_CLOUDS: media.ATMOSPHERE_CLOUDS,
   };
   const composite: Record<string, number> = { PLANET_TRANSPORT_ATLAS: 1, PLANET_GAS_GIANT: gas };
   const bake: Record<string, number> = {
     PLANET_GAS_GIANT: gas, USE_SOLAR_TRANSMISSION_TABLE: solar,
-    ATMOSPHERE_LAYERS: layers.length, ...media,
+    ATMOSPHERE_LAYERS: atmosphereLayerCapacity(layers.length),
+    ...(layers.length ? { ATMOSPHERE_RUNTIME_LAYERS: 1 } : {}), ...media,
     ...(diffuseAurora ? { DIFFUSE_AURORA: 1 } : {}),
   };
   return { surface, composite, bake };
@@ -257,6 +276,12 @@ const mediaOptics = /* glsl */ `
   // Atlas width, rows per cloud layer, and total atlas height in texels.
   uniform vec3 weatherGrid;
   #if ATMOSPHERE_LAYERS > 0
+    #ifdef ATMOSPHERE_RUNTIME_LAYERS
+      uniform int atmosphereLayerCount;
+    #else
+      // Keep exact-size direct-tracing shader consumers compatible.
+      #define atmosphereLayerCount ATMOSPHERE_LAYERS
+    #endif
     uniform float weatherRows[ATMOSPHERE_LAYERS];
     uniform vec3 layerColors[ATMOSPHERE_LAYERS];
     uniform vec4 layerParameters[ATMOSPHERE_LAYERS];
@@ -388,7 +413,7 @@ const mediaOptics = /* glsl */ `
       float impactSquared = groundSquared - towardSun * towardSun;
       vec3 bodyGround = viewToBody * ground;
       vec3 bodySun = bodySunDirection[source];
-      for (int layer = 0; layer < ATMOSPHERE_LAYERS; layer++) {
+      for (int layer = 0; layer < atmosphereLayerCount; layer++) {
         vec4 parameters = layerParameters[layer];
         if (parameters.y >= 0.0 || parameters.z <= 0.0) continue;
         float radius = parameters.x + parameters.w * 0.45;
@@ -441,7 +466,7 @@ const transportOptics = /* glsl */ `
         float maxRadius=sqrt(ray.radialSquared+max(front*front,back*back));
         float footprint=auroraMinimumFootprint(magneticBack,magneticSpan,maxRadius);
       #endif
-      for(int layer=0;layer<ATMOSPHERE_LAYERS;layer++){
+      for(int layer=0;layer<atmosphereLayerCount;layer++){
         activeLayers[layer]=false;
         vec4 p=layerParameters[layer];
         if(midRadius<=p.x||midRadius>=p.x+p.w||p.z<=0.0)continue;
@@ -482,7 +507,7 @@ const transportOptics = /* glsl */ `
         vec3 cloudSource[MAX_SOLAR_LIGHTS];
         for(int source=0;source<MAX_SOLAR_LIGHTS;source++)cloudSource[source]=vec3(0.0);
         bool illuminatedCloud=false;
-        for(int layer=0;layer<ATMOSPHERE_LAYERS;layer++){
+        for(int layer=0;layer<atmosphereLayerCount;layer++){
           if(!activeLayers[layer])continue;
           vec4 p=layerParameters[layer];
           if(r<=p.x||r>=p.x+p.w)continue;

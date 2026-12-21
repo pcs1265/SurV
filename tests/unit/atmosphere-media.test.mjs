@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {atmosphereMediaDefines,planetPassDefines,surfaceAtlasShader,atmosphereCompositeShader,atmosphereAtlasBakeShader,surfaceShader,atmosphereShader} from '../../src/planet-shaders.ts';
+import {atmosphereLayerCapacity,padAtmosphereLayers,atmosphereMediaDefines,planetPassDefines,surfaceAtlasShader,atmosphereCompositeShader,atmosphereAtlasBakeShader,surfaceShader,atmosphereShader} from '../../src/planet-shaders.ts';
 import {planetAppearance,planets} from '../../src/planets.ts';
 import {orderedAtmosphereLayers} from '../../src/atmosphere-layers.ts';
 
@@ -100,4 +100,33 @@ test('atlas transport loops use actual bounded sample and shell counts',()=>{
   assert.match(atmosphereAtlasBakeShader,/int sampleCount=min\(samples,12\);\s*for\(int j=0;j<sampleCount;j\+\+\)/);
   assert.match(atmosphereAtlasBakeShader,/int eventCount=min\(count,\d+\)\*2;\s*for\(int event=0;event<eventCount;event\+\+\)/);
   assert.doesNotMatch(atmosphereAtlasBakeShader,/if\(j>=samples\)break|if\(event>=2\*count\)break/);
+});
+
+test('layer capacity groups nearby counts without changing ordered physical layers',()=>{
+  for(const [count,expected] of [[0,0],[1,4],[2,4],[3,4],[4,4],[5,8],[8,8],[9,16],[16,16],[17,32],[33,64]]){
+    assert.equal(atmosphereLayerCapacity(count),expected);
+    const input=Array.from({length:count},(_,i)=>({id:i}));
+    const padded=padAtmosphereLayers(input,()=>({id:-1}));
+    assert.equal(padded.length,expected);
+    assert.deepEqual(padded.slice(0,count),input);
+    for(let i=0;i<count;i++)assert.equal(padded[i],input[i]);
+    assert.ok(padded.slice(count).every(v=>v.id===-1));
+    assert.equal(new Set(padded.slice(count)).size,expected-count);
+  }
+  assert.throws(()=>atmosphereLayerCapacity(-1),RangeError);
+  assert.throws(()=>atmosphereLayerCapacity(1.5),RangeError);
+});
+
+test('production shaders share layer-count variants and loop over the real count',()=>{
+  const one=planetPassDefines([cloud],false,true);
+  const four=planetPassDefines([cloud,cloud,cloud,cloud],false,true);
+  assert.deepEqual(one.surface,four.surface);
+  assert.deepEqual(one.bake,four.bake);
+  assert.equal(one.surface.ATMOSPHERE_RUNTIME_LAYERS,1);
+  assert.notDeepEqual(one.surface,planetPassDefines(Array(5).fill(cloud),false,true).surface);
+  for(const source of [surfaceAtlasShader,atmosphereAtlasBakeShader]){
+    assert.match(source,/uniform int atmosphereLayerCount;/);
+    assert.match(source,/layer\s*<\s*atmosphereLayerCount/);
+    assert.doesNotMatch(source,/layer\s*<\s*ATMOSPHERE_LAYERS/);
+  }
 });

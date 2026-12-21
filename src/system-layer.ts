@@ -14,7 +14,7 @@ import {
 import { atmosphereBoundaries, atmosphereLayerThickness, rgbWavelengths, type AtmosphereLayer, type AtmosphereOptics, type PlanetAppearance, type SceneLight, type ScenePlanet, type SpaceCamera, type SpaceScene, type Vec3 } from './space-scene';
 import { orderedAtmosphereLayers } from './atmosphere-layers';
 import { createAtmosphereUpdates } from './atmosphere-updates';
-import { atmosphereAtlasBakeShader, atmosphereCompositeShader, gasDeckShader, surfaceAtlasShader, vertexShader, planetProxyVertexShader, planetPassDefines } from './planet-shaders';
+import { atmosphereAtlasBakeShader, atmosphereCompositeShader, gasDeckShader, surfaceAtlasShader, vertexShader, planetProxyVertexShader, planetPassDefines, padAtmosphereLayers } from './planet-shaders';
 import { type createGlobeTexture } from './terrain';
 import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, surfaceFootprint, textureEvictions, textureLodBudget, trimTextureBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
 import { validTerrain } from './terrain-cache';
@@ -125,6 +125,7 @@ function opticalUniforms() {
     absorptionCoefficient: { value: new Vector3() },
     emission: { value: new Vector3() },
     diffuseAurora: { value: new Vector3() },
+    atmosphereLayerCount: { value: 0 },
     nitrogenYield: { value: [] as number[] },
     emissionLayer: { value: new Vector2() },
     viewToBody: { value: new Matrix3() },
@@ -415,7 +416,8 @@ function createPlanetMesh(
       weather?.dispose();
       optics.weatherMap.value = null;
       optics.weatherReady.value = false;
-      optics.weatherRows.value = layers.map(() => 0);
+      optics.atmosphereLayerCount.value = layers.length;
+      optics.weatherRows.value = padAtmosphereLayers(layers.map(() => 0), () => 0);
       weather = layers.length || hasDeepAtmosphere(planet.appearance) ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
         if (optics.weatherMap.value && optics.weatherMap.value.image.width === atlas.width
           && optics.weatherMap.value.image.height === atlas.height) {
@@ -426,7 +428,7 @@ function createPlanetMesh(
           optics.flowRow.value = atlas.flowRow;
           optics.weatherMap.value = sceneTexture(atlas.data, atlas.width, atlas.height);
           optics.weatherGrid.value.set(atlas.width, atlas.cloudRows, atlas.height);
-          optics.weatherRows.value = atlas.layerRows;
+          optics.weatherRows.value = padAtmosphereLayers(atlas.layerRows, () => 0);
           optics.deckWeatherRow.value = atlas.deckRow;
           optics.weatherReady.value = true;
         }
@@ -437,20 +439,20 @@ function createPlanetMesh(
       surface.material = gasGiant ? (usingProxy ? proxyGasDeck : gasDeckMaterial)
         : (usingProxy ? proxySurface : surfaceMaterial);
       setOptics(optics, planet.appearance.atmosphere);
-      optics.layerColors.value = layers.map(layer => new Vector3(...layer.color));
-      optics.upperColors.value = layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color)));
-      optics.hydrogenAuroras.value = layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen');
-      optics.nitrogenYield.value = layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0);
+      optics.layerColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...layer.color)), () => new Vector3());
+      optics.upperColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color))), () => new Vector3());
+      optics.hydrogenAuroras.value = padAtmosphereLayers(layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen'), () => false);
+      optics.nitrogenYield.value = padAtmosphereLayers(layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0), () => 0);
       const { tilt, azimuth } = magneticAxis(seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
       const boundaries = atmosphereBoundaries(planet.appearance.atmosphere);
-      optics.layerParameters.value = layers.map(layer => {
+      optics.layerParameters.value = padAtmosphereLayers(layers.map(layer => {
         const base = 1 + layer.altitude;
         const thickness = atmosphereLayerThickness(layer);
         return layer.kind === 'aurora'
           ? new Vector4(base, layer.latitude, layer.intensity, thickness)
           : new Vector4(base, -1, layer.opacity, thickness);
-      });
+      }), () => new Vector4());
       if (boundaries.length) optics.atmosphereRadius.value = Math.max(optics.atmosphereRadius.value, ...boundaries);
       // Density-only boundaries are baked into the source integral, not
       // iterated on screen. Split only at dynamic media / emission boundaries.
