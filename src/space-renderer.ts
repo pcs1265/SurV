@@ -19,6 +19,8 @@ import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { createSystemLayer } from './system-layer';
 import { sameSpaceCamera, snapshotSpaceCamera } from './space-camera-cache';
 
+import { advanceScaleProgress } from './flight-clock';
+
 const scaleFlightDuration = 1800;
 const frameHistoryWindow = 2000;
 const frameHistoryLimit = 240;
@@ -448,11 +450,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     // Galaxy coordinates are in light-years. The local camera stays in system units
     // so its clip planes retain enough precision for surfaces and atmospheres.
     const canFly = !motion.matches && galaxy && local && sceneSystem;
-    // Leave enough frames for the camera handoff when a slow GPU stalls a frame.
-    const delta = Math.min(80, time - (previousTime ?? time - 16));
+    // GPU backpressure may drop presentations, not elapsed flight time.
+    // The readiness gate below deliberately pauses a flight before showing
+    // incomplete optical resources; visibility changes reset previousTime.
+    const delta = previousTime === undefined ? 0 : time - previousTime;
     const nextProgress = progress === undefined || !canFly ? end
-      : enteringGalaxy ? Math.max(end, progress - delta / scaleFlightDuration)
-        : Math.min(end, progress + delta / scaleFlightDuration);
+      : advanceScaleProgress(progress, end, delta, scaleFlightDuration);
     resizeViewport();
     const state = currentFrame;
     state.resolve(time, nextProgress, width, height, galaxy, local, sceneSystem?.position);

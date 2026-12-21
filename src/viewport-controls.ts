@@ -15,6 +15,8 @@ import {
   createCameraTransfer, framingFromCamera, orbitUp, type FlightHistory, type FlightPose,
 } from './camera-flight';
 
+import { advanceFlightElapsed } from './flight-clock';
+
 const defaultOrbitView = { longitude: .43, latitude: .21, roll: 0, zoom: 1 };
 const realtimePlaybackInterval = 1000 / 8;
 const acceleratedPlaybackInterval = 1000 / 30;
@@ -360,8 +362,11 @@ export function mountViewport(
     if (!flight) {
       const transfer = createCameraTransfer(lastPose, end, lastAnchor?.center, locations, history);
       flight = { ...transfer, origin: lastAnchor, elapsed: 0, mapOpacity };
+    } else {
+      // The path is sampled analytically at elapsed time. A dropped frame
+      // does not make the physical simulation or the flight clock run slower.
+      flight.elapsed = advanceFlightElapsed(flight.elapsed, delta, flight.duration);
     }
-    flight.elapsed += clamp(delta, 0, 65);
     const progress = flight.elapsed / flight.duration;
     if (progress >= 1) {
       finishFlight();
