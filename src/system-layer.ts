@@ -42,6 +42,7 @@ import type { ShaderJob } from './startup-scheduler';
 import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
+import { transportInputKey } from './transport-cache-key';
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 
 const atmosphereBakeVertex = /* glsl */ `
@@ -230,6 +231,7 @@ function createPlanetMesh(
     glslVersion: GLSL3, depthTest: false, depthWrite: false,
   });
   let atlas: WebGLRenderTarget | undefined;
+  let atlasKey: string | undefined;
   const atlasForward = new Vector3(), atlasRight = new Vector3(), atlasUp = new Vector3();
   function proxyMaterial(material: ShaderMaterial) {
     const proxy = material.clone();
@@ -313,6 +315,7 @@ function createPlanetMesh(
     atlasMaterial.dispose();
     atlas?.dispose();
     atlas = undefined;
+    atlasKey = undefined;
     optics.atmosphereLightAtlas.value = optics.atmosphereTransmissionAtlas.value = null;
     optics.atmospherePrimaryAtlas.value = optics.atmosphereSecondaryAtlas.value = null;
   }
@@ -391,6 +394,7 @@ function createPlanetMesh(
     },
     setTexture,
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
+      atlasKey = undefined;
       ring?.dispose();
       ring = planet.ring && createPlanetRing(planet.ring, optics);
       optics.ringTransmissionMap.value = ring?.transmission ?? null;
@@ -608,7 +612,11 @@ function createPlanetMesh(
         optics.atmosphereTransmissionAtlas.value = atlas.textures[1];
         optics.atmospherePrimaryAtlas.value = atlas.textures[2];
         optics.atmosphereSecondaryAtlas.value = atlas.textures[3];
-        drawAtlas(atlasMaterial, atlas);
+        const key = transportInputKey(atlasMaterial.uniforms);
+        if (key === undefined || key !== atlasKey) {
+          drawAtlas(atlasMaterial, atlas);
+          atlasKey = key;
+        }
       }
     },
     dispose() {
