@@ -647,6 +647,7 @@ export function createSystemLayer(
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
   opticalTableResolution: OpticalTableResolution = 'full',
   requestFrame: () => void = invalidate,
+  resourceTasks = createGpuTaskScheduler(renderer.getContext() as WebGL2RenderingContext),
 ) {
   const scene = new Scene();
   const graph = createSystemGraph();
@@ -727,7 +728,6 @@ export function createSystemLayer(
   let textureMaximum: number = baseTextureWidth;
   let stellarMapNeeded = false;
   const horizonCandidates: ReturnType<typeof createPlanetMesh>[] = [];
-  const resourceTasks = createGpuTaskScheduler(renderer.getContext() as WebGL2RenderingContext);
   const coarsePointer = window.matchMedia('(pointer: coarse)');
   const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
   coarsePointer.addEventListener('change', onDeviceChange);

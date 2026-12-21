@@ -2,7 +2,7 @@ import type { Moon } from './satellites';
 import { Color, WebGLRenderer } from 'three';
 import { smoothStep } from './camera-motion';
 import { createFrameProfiler } from './frame-quality';
-import { createFrameCompletion } from './frame-completion';
+import { createGpuExecutor } from './engine/rendering/core/gpu-executor';
 import { createGalaxyLayer } from './galaxy-layer';
 import type { GalaxyFrame } from './galaxy-camera';
 import { captureChange, RenderFrame } from './render-frame';
@@ -142,9 +142,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, policy.skyGain, policy.pointGain);
   const startupAssets = createStartupAssets();
   let localSceneRevision = 0;
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidateScene, startupAssets, galaxyLayer.lensedStars, 'full', invalidate);
+  const executor = createGpuExecutor(gl);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidateScene, startupAssets, galaxyLayer.lensedStars, 'full', invalidate, executor.resources);
   const profiler = createFrameProfiler(gl);
-  const completion = createFrameCompletion(gl);
   if (recoveryPending) {
     systemLayer.reduceResourceUse();
   }
@@ -260,7 +260,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       sessionStorage.setItem(recoveryPendingKey, '1');
     } catch { /* Continue with reduced settings for this renderer. */ }
     profiler.reset(contextLost);
-    completion.reset(contextLost);
+    executor.reset(contextLost);
     systemLayer.reduceResourceUse();
     if (!contextLost) hdr.releaseTargets();
     framesUntilCheck = 0;
@@ -275,7 +275,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   function reportRenderError(error: unknown) {
     if (gl.isContextLost()) return;
     failed = true;
-    completion.reset();
+    executor.reset();
     cancelAnimationFrame(frame);
     frame = 0;
     setFlying(false);
@@ -431,13 +431,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     lastDispatchTime = time;
     const highRefreshObservation = (!enteringGalaxy && progress === 1)
       || (dispatchInterval > 0 && dispatchInterval <= 12);
-    if (!completion.canSubmitObservation(time, highRefreshObservation)) {
+    const admission = executor.admit(time, highRefreshObservation);
+    if (!admission) {
       // Keep the newest camera input pending until the GPU can accept a frame.
       invalidate();
       return;
     }
     // Do not force optional work into an already saturated GPU queue.
-    const allowBackground = completion.canScheduleBackgroundWork(time);
+    const { allowBackground } = admission;
     let slowPlayback = false;
     if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
@@ -485,20 +486,25 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       state.configure(quality, localSceneRevision, !constrained && !sceneSystem?.blackHole
         && hdr.samplesFor(canvas.width, canvas.height) > 0);
       hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
-      reusedCapture = drawScene(state);
-      const postStarted = profile ? performance.now() : 0;
-      const sceneDrawCalls = profile ? info.render.calls : 0;
-      timing?.beginPost();
-      if (hdr.present(state.bloom, state.timeMs, invalidate, state.meteringCenter, reusedCapture)) invalidate();
-      // Annotations are display-space graphics, never part of the radiance
-      // capture, exposure histogram or bloom extraction.
-      if (state.drawSystem && state.view) {
-        // Progressive guide sampling needs display-only frames, not a new HDR capture.
-        if (systemLayer.drawAnnotations(state.view, state.hours, state.timeMs)) invalidate();
-      }
-      // Resource-only wakeups may reuse the entire HDR capture. Advance
-      // optional work independently, after visible passes have submitted.
-      if (state.drawSystem && !enteringGalaxy) systemLayer.serviceBackground(allowBackground);
+      let postStarted = 0, sceneDrawCalls = 0;
+      executor.execute({
+        capture() { reusedCapture = drawScene(state); },
+        present() {
+          postStarted = profile ? performance.now() : 0;
+          sceneDrawCalls = profile ? info.render.calls : 0;
+          timing?.beginPost();
+          if (hdr.present(state.bloom, state.timeMs, invalidate, state.meteringCenter, reusedCapture)) invalidate();
+        },
+        annotations() {
+          // Display-space guides are excluded from HDR, metering and bloom.
+          if (state.drawSystem && state.view
+            && systemLayer.drawAnnotations(state.view, state.hours, state.timeMs)) invalidate();
+        },
+        resources() {
+          // Optional work cannot run ahead of the visible image.
+          if (state.drawSystem && !enteringGalaxy) systemLayer.serviceBackground(allowBackground);
+        },
+      });
       if (profile) {
         const postEnded = performance.now();
         const camera = state.view;
@@ -560,7 +566,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       if (error !== gl.NO_ERROR) throw new Error(`WebGL frame failed (${error})`);
     }
-    completion.submit(profile);
+    executor.submit(profile);
     if (progress === end && presented !== destination) {
       const target = destination;
       if (startupFrameComplete) {
@@ -684,7 +690,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (document.hidden) {
       systemLayer.suspendTextureWork();
       localCapture = undefined;
-      completion.reset(contextLost);
+      executor.reset(contextLost);
       performanceFrame = undefined;
       profiler.reset(contextLost);
       cancelAnimationFrame(frame);
@@ -749,7 +755,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (change === 'both') galaxyCapture = undefined;
       if (change !== 'none') localCapture = undefined;
       settings = next;
-      completion.resetMetrics();
+      executor.resetMetrics();
       profiler.reset(contextLost);
       performanceFrame = undefined;
       invalidate();
@@ -770,7 +776,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         p95: intervals[Math.ceil(intervals.length * .95) - 1],
         peak: intervals[intervals.length - 1],
       } : undefined;
-      return { ...performanceFrame, cadence, gpu: profiler.getGpuTiming(), completion: completion.snapshot(), renderer: gpuRenderer };
+      return { ...performanceFrame, cadence, gpu: profiler.getGpuTiming(), completion: executor.snapshot(), renderer: gpuRenderer };
     },
     setDestination(next: SpaceDestination) {
       if (destination === next) return;
@@ -778,7 +784,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (!next || next === 'galaxy') systemLayer.suspendTextureWork();
       pendingPresentation = undefined;
       galaxyCapture = localCapture = undefined;
-      completion.resetMetrics();
+      executor.resetMetrics();
       performanceFrame = undefined;
       if (next && settings.performanceOverlay) profiler.reset(contextLost);
       if (!next) {
@@ -834,7 +840,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       cancelAnimationFrame(frame);
       observer.disconnect();
       listeners.abort();
-      completion.reset(contextLost);
+      executor.reset(contextLost);
       profiler.reset(contextLost);
       systemLayer.dispose();
       startupAssets.dispose();
