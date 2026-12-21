@@ -42,6 +42,7 @@ import type { ShaderJob } from './startup-scheduler';
 import { createOrbitBatch } from './orbit-batch';
 import { createGasDeckBatch, type GasDeckInstance } from './gas-deck-batch';
 import { createPlanetOpticalFrame } from './planet-optical-frame';
+import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 
 const atmosphereBakeVertex = /* glsl */ `
   varying vec3 viewPoint;
@@ -699,6 +700,7 @@ export function createSystemLayer(
   let textureMaximum: number = baseTextureWidth;
   let stellarMapNeeded = false;
   const horizonCandidates: ReturnType<typeof createPlanetMesh>[] = [];
+  const resourceTasks = createGpuTaskScheduler(renderer.getContext() as WebGL2RenderingContext);
   const coarsePointer = window.matchMedia('(pointer: coarse)');
   const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
   coarsePointer.addEventListener('change', onDeviceChange);
@@ -748,8 +750,18 @@ export function createSystemLayer(
     }
     const victims = texturePlan && textureEvictions(texturePlan, residentTextures(), job, detailBudget());
     if (victims) {
+      const globe = globeTexture(message.texture);
+      // Three.js normally uploads on first sampling. Make the upload an
+      // explicit queued operation before publishing the complete texture.
+      try {
+        renderer.initTexture(globe.surface);
+        if (globe.liquid) renderer.initTexture(globe.liquid);
+      } catch (error) {
+        disposeGlobe(globe);
+        throw error;
+      }
       for (const key of victims) restoreBaseTexture(key);
-      replaceTexture(job.key, globeTexture(message.texture), job.width);
+      replaceTexture(job.key, globe, job.width);
     }
     if (victims) invalidate();
     // A discarded result does not modify the visible scene.
@@ -765,6 +777,7 @@ export function createSystemLayer(
 
   function suspendTextureWork() {
     texturePlan = undefined;
+    resourceTasks.cancel();
     horizonCandidates.length = 0;
     stellarMapNeeded = false;
     // Idle workers remain reusable. Active jobs for an abandoned scene
@@ -822,37 +835,28 @@ export function createSystemLayer(
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
   }
 
-  function serviceTextureWork(allowBackground: boolean): boolean {
-    if (!texturePlan) return false;
+  function collectTextureTasks(tasks: GpuResourceTask[], allowBackground: boolean) {
+    if (!texturePlan) return;
     const budget = detailBudget();
-    let changed = false;
-    // A pointer/device-mode change can shrink the budget even if nothing
-    // needs upgrading. Reclaim before scheduling more work.
-    const overLimit = [...textures].filter(([, entry]) => entry.width > textureMaximum);
+    const overLimit = [...textures].filter(([, entry]) => entry.width > textureMaximum).map(([key]) => key);
     const trim = trimTextureBudget(texturePlan, residentTextures(), budget);
-    if (overLimit.length || trim?.length) {
-      if (!allowBackground) { requestFrame(); return false; }
-      for (const key of new Set([...overLimit.map(([key]) => key), ...(trim ?? [])])) {
-        restoreBaseTexture(key);
-        changed = true;
-      }
-      if (changed) invalidate();
-      requestFrame();
-      return true;
+    const victim = overLimit[0] ?? trim?.[0];
+    if (victim !== undefined) {
+      tasks.push({ key: 'texture-trim', priority: 0, run: () => {
+        restoreBaseTexture(victim);
+        invalidate();
+      } });
+      return;
     }
     if (completedUpgrade) {
-      if (!allowBackground) {
-        // Keep the completed CPU data without uploading or evicting GPU
-        // textures while the visible-frame queue is under pressure.
-        requestFrame();
-        return false;
-      }
-      const result = completedUpgrade;
-      completedUpgrade = undefined;
-      finishTextureUpgrade(result);
-      return true;
+      tasks.push({ key: 'texture-upload', priority: 1, run: () => {
+        const result = completedUpgrade;
+        completedUpgrade = undefined;
+        if (result) finishTextureUpgrade(result);
+      } });
+      return;
     }
-    if (workerUnavailable) return false;
+    if (workerUnavailable) return;
     const next = nextTextureUpgrade(texturePlan, residentTextures());
     if (upgrading) {
       const stale = upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth);
@@ -860,30 +864,32 @@ export function createSystemLayer(
         && (textures.get(next.key)?.width ?? baseTextureWidth) < 512;
       if (stale || foregroundWaiting) stopTextureUpgrade();
     }
+    // CPU work is not a GPU task, but do not launch a new expensive
+    // generation while the visible frame queue is under pressure.
     if (!upgrading && next) {
       if (allowBackground) startTextureUpgrade(next);
       else requestFrame();
     }
-    return false;
   }
 
   function serviceBackground(allowBackground: boolean) {
-    // Do not restart a complete HDR capture just to advance a partial
-    // resource. Only the final horizon/stellar face changes shading.
-    if (serviceTextureWork(allowBackground)) return;
+    const tasks: GpuResourceTask[] = [];
+    collectTextureTasks(tasks, allowBackground);
+    // Prefer a visible horizon over an optional stellar surface map.
+    // At most one resource operation is dispatched after visible passes.
     const body = horizonCandidates.find(candidate => candidate.horizonPending);
-    if (body) {
-      if (allowBackground && body.bakeHorizonFace()) invalidate();
-      if (horizonCandidates.some(candidate => candidate.horizonPending) || stellarMapNeeded) requestFrame();
-      return;
-    }
+    if (body) tasks.push({ key: 'horizon-face', priority: 2, run: () => {
+      if (body.bakeHorizonFace()) invalidate();
+    } });
     if (stellarMapNeeded && !stellarSurfaceMap.ready.value) {
-      if (allowBackground) {
+      tasks.push({ key: 'stellar-face', priority: 3, run: () => {
         stellarSurfaceMap.bakeNextFace(constrained);
         if (stellarSurfaceMap.ready.value) invalidate();
-      }
-      if (!stellarSurfaceMap.ready.value) requestFrame();
+      } });
     }
+    resourceTasks.reconcile(tasks);
+    const ran = resourceTasks.dispatch(allowBackground);
+    if (ran || resourceTasks.pending) requestFrame();
   }
 
   function disposeBlackHole() {
@@ -947,6 +953,7 @@ export function createSystemLayer(
     releaseGraphics() {
       sceneRevision++;
       suspendTextureWork();
+      resourceTasks.reset();
       stopTextureUpgrade();
       for (const body of bodies.values()) body.releaseGraphics(true);
       for (const material of warmMaterials) material.dispose();
@@ -1283,6 +1290,7 @@ export function createSystemLayer(
       sceneRevision++;
       coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();
+      resourceTasks.reset();
       stopTextureUpgrade();
       desiredWidths.clear();
       failedWidths.clear();
