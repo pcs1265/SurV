@@ -665,7 +665,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   angularTarget.texture.wrapS = RepeatWrapping;
   let angularObserver: Vec3 | undefined;
   let angularSamples = 0;
-  let angularJob: { position: Vec3; samples: number; row: number } | undefined;
   const skyMaterial = new ShaderMaterial({
     defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { source: { value: volumeTarget.texture }, radianceScale, skyGain, panorama, angularSky,
@@ -805,79 +804,32 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     }
   }
 
-  function angularRequirements(frame: GalaxyFrame, pixelBudget: number) {
+  function sampleAngularSky(frame: GalaxyFrame, pixelBudget: number) {
     const { width, height } = frame;
     const scale = Math.min(.70, Math.sqrt(pixelBudget / (width * height)));
     const focal = height * scale / (2 * Math.tan(frame.verticalFov * Math.PI / 360));
     const maximum = Math.min(renderer.capabilities.maxTextureSize, halfFloat ? 2048 : 1536);
     const size = Math.min(maximum, Math.max(256, 256 * Math.ceil(2 * Math.PI * focal / 256)));
-    return { size, samples: pixelBudget < 220000 ? 64 : 96 };
-  }
-
-  function sameAngularObserver(a: Vec3 | undefined, b: Vec3) {
-    return !!a && a.every((value, i) => value === b[i]);
-  }
-
-  function angularReady(frame: GalaxyFrame, pixelBudget: number) {
-    const { size, samples } = angularRequirements(frame, pixelBudget);
-    return sameAngularObserver(angularObserver, frame.position)
-      && angularTarget.width >= size && angularSamples === samples;
-  }
-
-  // Bake exact destination rays in small, even-row scissor strips. The full
-  // viewport keeps ray coordinates and 2x2 derivative quads identical to
-  // a single panorama pass. Do not publish an incomplete texture.
-  function prepareAngularSky(frame: GalaxyFrame, pixelBudget: number, allowWork = true): 'ready' | 'pending' | 'completed' {
-    if (angularReady(frame, pixelBudget)) return 'ready';
-    if (!allowWork) return 'pending';
-    const { size, samples } = angularRequirements(frame, pixelBudget);
-    if (!angularJob || !sameAngularObserver(angularJob.position, frame.position)
-      || angularJob.samples !== samples || angularTarget.width < size) {
-      angularObserver = undefined;
-      angularSamples = 0;
+    const samples = pixelBudget < 220000 ? 64 : 96;
+    if (!angularObserver || frame.position.some((value, i) => value !== angularObserver![i])
+      || angularTarget.width < size || angularSamples !== samples) {
+      const previous = renderer.getRenderTarget();
+      const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
       angularTarget.setSize(size, size / 2);
-      angularJob = { position: [...frame.position] as Vec3, samples, row: 0 };
+      volumeSamples.value = samples;
+      panorama.value = true;
+      volumePath.value = 0;
+      volumeReuseSource.value = null;
+      try {
+        renderer.setRenderTarget(angularTarget);
+        renderer.render(volumeScene, camera);
+      } finally {
+        panorama.value = false;
+        renderer.setRenderTarget(previous, face, level);
+      }
+      angularObserver = frame.position;
+      angularSamples = samples;
     }
-    const job = angularJob;
-    const rows = Math.min(angularTarget.height - job.row,
-      Math.max(2, 2 * Math.floor(32768 / angularTarget.width / 2)));
-    const previous = renderer.getRenderTarget();
-    const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
-    // The panorama shader only uses origin, not the star observer cache.
-    // Restore uniforms so a moving view can still render in this frame.
-    const [x, y, z] = origin.value.toArray();
-    const previousSamples = volumeSamples.value;
-    const previousPanorama = panorama.value;
-    const previousPath = volumePath.value;
-    const previousSource = volumeReuseSource.value;
-    origin.value.set(...job.position.map(Math.fround) as [number, number, number]);
-    volumeSamples.value = job.samples;
-    panorama.value = true;
-    volumePath.value = 0;
-    volumeReuseSource.value = null;
-    angularTarget.scissor.set(0, job.row, angularTarget.width, rows);
-    angularTarget.scissorTest = true;
-    try {
-      renderer.setRenderTarget(angularTarget);
-      renderer.render(volumeScene, camera);
-    } finally {
-      angularTarget.scissorTest = false;
-      origin.value.set(x, y, z);
-      volumeSamples.value = previousSamples;
-      panorama.value = previousPanorama;
-      volumePath.value = previousPath;
-      volumeReuseSource.value = previousSource;
-      renderer.setRenderTarget(previous, face, level);
-    }
-    job.row += rows;
-    if (job.row < angularTarget.height) return 'pending';
-    angularObserver = job.position;
-    angularSamples = job.samples;
-    angularJob = undefined;
-    return 'completed';
-  }
-
-  function sampleAngularSky() {
     skyMaterial.uniforms.source.value = angularTarget.texture;
     supportUpscale.value = true;
     historyFresh = false;
@@ -904,7 +856,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   return {
     lensedStars,
     prepareResources: bakeReferenceTransmission,
-    prepareAngularSky,
     shaderJobs() {
       const jobs = [{ name: '은하 성간 물질', compile: () => renderer.compileAsync(volumeScene, camera) }];
       jobs.push(
@@ -934,10 +885,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         bakeObserverTransmission();
       }
       const [x, y] = frame.center ?? [.5, .5];
-      const useAngular = fixedObserver && angularReady(frame, pixelBudget);
-      angularSky.value = useAngular;
+      angularSky.value = fixedObserver;
       const last = cachedView;
-      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget && last.fixedObserver === useAngular
+      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget && last.fixedObserver === fixedObserver
         && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
         && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
         && frame.position.every((value, i) => value === last.frame.position[i])
@@ -984,9 +934,9 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         projectionToView.value.copy(camera.projectionMatrixInverse);
         viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
         cullStars(frame);
-        if (useAngular) sampleAngularSky();
+        if (fixedObserver) sampleAngularSky(frame, pixelBudget);
         else renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
-        cachedView = { frame, density, overview, pixelBudget, fixedObserver: useAngular };
+        cachedView = { frame, density, overview, pixelBudget, fixedObserver };
       }
       renderer.render(scene, camera);
     },
@@ -1035,7 +985,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       angularTarget.dispose();
       angularObserver = undefined;
       angularSamples = 0;
-      angularJob = undefined;
 
       skyMaterial.dispose();
       visibleGeometry.dispose();

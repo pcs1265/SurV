@@ -756,11 +756,11 @@ export function createSystemLayer(
   }
 
   function suspendTextureWork() {
-    // Returning to the galaxy or changing views does not destroy a warm
-    // worker. A running job can finish its bounded IndexedDB cache write;
-    // no GPU resource is installed without a current demand plan.
     texturePlan = undefined;
-    if (completedUpgrade) {
+    // Idle workers remain reusable. Active jobs for an abandoned scene
+    // must stop competing with the destination's CPU resource preparation.
+    if (upgrading && !completedUpgrade) stopTextureUpgrade();
+    else if (completedUpgrade) {
       completedUpgrade = undefined;
       upgrading = undefined;
     }
@@ -832,16 +832,11 @@ export function createSystemLayer(
     }
     if (workerUnavailable) return;
     const next = nextTextureUpgrade(texturePlan, residentTextures());
-    if (upgrading && next) {
+    if (upgrading) {
       const stale = upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth);
-      const foregroundWaiting = next.key !== upgrading.key && upgrading.width > 512 && next.width <= 512
+      const foregroundWaiting = next && next.key !== upgrading.key && upgrading.width > 512 && next.width <= 512
         && (textures.get(next.key)?.width ?? baseTextureWidth) < 512;
-      // Do not keep a newly visible unresolved body behind a long refinement.
-      // Cheap staged jobs and same-surface refinements can finish and
-      // populate the cache. Interrupt only a large job blocking a
-      // different, newly visible surface.
-      if (upgrading.width > 512 && next.key !== upgrading.key
-        && (stale || foregroundWaiting)) stopTextureUpgrade();
+      if (stale || foregroundWaiting) stopTextureUpgrade();
     }
     if (!upgrading && next) startTextureUpgrade(next);
   }
@@ -947,8 +942,13 @@ export function createSystemLayer(
     async prepareInitialHorizon(id: string, run: (work: () => void) => Promise<void>) {
       if (!constrained && lights.length) await bodies.get(id)?.prepareHorizon(run);
     },
-    async setScene(world: SpaceScene, initialPlanetId?: string) {
+    async setScene(world: SpaceScene, initialPlanetId?: string,
+      runOpticalWork: (work: () => void) => Promise<void> = async work => {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        work();
+      }) {
       const revision = ++sceneRevision;
+      suspendTextureWork();
       // Batch only a few unique cold base maps at a time. This overlaps
       // cache reads without queuing an entire superseded system in the worker.
       const cold = [...new Map(world.planets.map(({ appearance }) =>
@@ -1009,15 +1009,15 @@ export function createSystemLayer(
       }
       startupAssets.trimSurfaces(inUse);
       const activeBodies = [...bodies.values()];
-      // Pipeline uploads/bakes with independent column loads instead of
-      // idling until the slowest column is ready. Each body still uses its
-      // own complete physical tables, and the final readiness gate remains.
-      await Promise.all(activeBodies.map(async body => {
-        await body.columnReady;
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      // Column requests have already started in body.update. Preserve
+      // their concurrency, but serialize the GPU side of preparation.
+      await Promise.all(activeBodies.map(body => body.columnReady));
+      for (const body of activeBodies) {
         if (revision !== sceneRevision) return;
-        body.prepareOpticalResources();
-      }));
+        await runOpticalWork(() => {
+          if (revision === sceneRevision) body.prepareOpticalResources();
+        });
+      }
     },
     resize(nextWidth: number, nextHeight: number) {
       width = nextWidth;

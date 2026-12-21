@@ -163,7 +163,6 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let progress: number | undefined;
   let previousTime: number | undefined;
   let lastDispatchTime: number | undefined;
-  let deferredBackgroundFrames = 0;
   let flying = false;
   let contextLost = false;
   let failed = false;
@@ -305,7 +304,15 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       && revision === systemRevision && context === contextRevision;
     const firstPlanet = !startupFrameComplete && initialPlanet && world.planets.some(p => p.id === initialPlanet.id)
       ? initialPlanet.id : undefined;
-    void systemLayer.setScene(world, firstPlanet).then(async () => {
+    const step = createStartupStep(nextStartupPaint, current);
+    const prepareOptics = (work: () => void) => step(async () => {
+      // Finish the previous GPU submission before adding another body's
+      // optical bake. Independent CPU column requests remain concurrent.
+      if (!await waitForStartupGpu(gl, current)) throw new Error('Optical GPU preparation cancelled');
+      work();
+      if (!await waitForStartupGpu(gl, current)) throw new Error('Optical GPU preparation cancelled');
+    });
+    void systemLayer.setScene(world, firstPlanet, prepareOptics).then(async () => {
       if (!current()) return;
       if (firstPlanet) {
         const step = createStartupStep(nextStartupPaint, current);
@@ -426,11 +433,8 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       invalidate();
       return;
     }
-    // Prefer visible work when the queue is busy. A bounded fairness
-    // allowance prevents an incomplete texture or shadow from starving
-    // indefinitely even if navigation never settles.
-    const allowBackground = completion.canScheduleBackgroundWork(time) || ++deferredBackgroundFrames >= 8;
-    if (allowBackground) deferredBackgroundFrames = 0;
+    // Do not force optional work into an already saturated GPU queue.
+    const allowBackground = completion.canScheduleBackgroundWork(time);
     let slowPlayback = false;
     if (!enteringGalaxy && updateSystem && (systemShadersReady || !local)) {
       const update = updateSystem;
@@ -476,15 +480,6 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       policy.setMode(settings.exposureMode);
       state.configure(quality, localSceneRevision, !constrained && !sceneSystem?.blackHole
         && hdr.samplesFor(canvas.width, canvas.height) > 0);
-      if (!enteringGalaxy && progress > 0 && local && sceneSystem && !sceneSystem.blackHole) {
-        // Use the final system origin and FOV even during the scale flight.
-        // Keep displaying the ordinary volume pass until the complete map
-        // is available; a partial panorama never becomes visible.
-        const targetSky = systemGalaxyFrame(local.camera, sceneSystem.position, width, height, false);
-        const preparation = galaxyLayer.prepareAngularSky(targetSky, state.volumeBudget, allowBackground);
-        if (preparation === 'pending') invalidate();
-        else if (preparation === 'completed') state.revision = ++localSceneRevision;
-      }
       hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
       reusedCapture = drawScene(state, allowBackground);
       const postStarted = profile ? performance.now() : 0;
@@ -679,7 +674,6 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   motion.addEventListener('change', invalidate, { signal });
   document.addEventListener('visibilitychange', () => {
     previousTime = lastDispatchTime = undefined;
-    deferredBackgroundFrames = 0;
     if (document.hidden) {
       systemLayer.suspendTextureWork();
       localCapture = undefined;
