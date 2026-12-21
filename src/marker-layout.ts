@@ -94,12 +94,45 @@ export interface MarkerLabelElement extends Omit<LabelCandidate, 'width' | 'heig
   anchorOffset?: number;
 }
 
-// Measure actual text boxes (including translated names) before writing styles.
-// Visibility does not change their layout dimensions on subsequent frames.
+// Marker callouts have intrinsic, position-independent dimensions. A weak
+// cache avoids forcing layout after camera-driven style writes every frame.
+// Re-measure on text/class, viewport, scale or font changes.
+interface MarkerMeasure {
+  text: string | null;
+  className: string;
+  stageWidth: number;
+  stageHeight: number;
+  scale: number;
+  fontRevision: number;
+  width: number;
+  height: number;
+}
+const markerMeasures = new WeakMap<HTMLElement, MarkerMeasure>();
+let fontRevision = 0;
+if (typeof document !== 'undefined') {
+  document.fonts?.addEventListener('loadingdone', () => { fontRevision++; });
+  document.fonts?.addEventListener('loadingerror', () => { fontRevision++; });
+}
+
+export function measureMarker(element: HTMLElement, stageWidth: number, stageHeight: number) {
+  const text = element.textContent, className = element.className;
+  const scale = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  const cached = markerMeasures.get(element);
+  const fontReady = typeof document === 'undefined' || document.fonts?.status !== 'loading';
+  if (fontReady && cached && cached.text === text && cached.className === className
+    && cached.stageWidth === stageWidth && cached.stageHeight === stageHeight
+    && cached.scale === scale && cached.fontRevision === fontRevision) return cached;
+  const measured = { text, className, stageWidth, stageHeight, scale, fontRevision,
+    width: element.offsetWidth, height: element.offsetHeight };
+  if (fontReady && measured.width > 0 && measured.height > 0) markerMeasures.set(element, measured);
+  return measured;
+}
+
 export function layoutMarkerLabels(entries: readonly MarkerLabelElement[], width: number, height: number) {
-  const placed = placeMarkerLabels(entries.map(entry => ({
-    ...entry, width: entry.element.offsetWidth, height: entry.element.offsetHeight,
-  })), width, height);
+  const placed = placeMarkerLabels(entries.map(entry => {
+    const measured = measureMarker(entry.element, width, height);
+    return { ...entry, width: measured.width, height: measured.height };
+  }), width, height);
   for (const entry of entries) {
     const { element, x, y, anchorOffset = 0 } = entry;
     const rect = placed.get(entry.id);
@@ -114,8 +147,11 @@ export function layoutMarkerLabels(entries: readonly MarkerLabelElement[], width
     const dy = y - rect.bottom + 1;
     const distance = Math.hypot(dx, dy);
     const markerGap = Math.min(anchorOffset || 5, distance / 2);
-    element.style.setProperty('--callout-origin', labelOnLeft ? '100%' : '0%');
-    element.style.setProperty('--callout-angle', `${Math.atan2(dy, dx)}rad`);
-    element.style.setProperty('--callout-length', `${distance - markerGap}px`);
+    const setStyle = (name: string, value: string) => {
+      if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
+    };
+    setStyle('--callout-origin', labelOnLeft ? '100%' : '0%');
+    setStyle('--callout-angle', `${Math.atan2(dy, dx)}rad`);
+    setStyle('--callout-length', `${distance - markerGap}px`);
   }
 }

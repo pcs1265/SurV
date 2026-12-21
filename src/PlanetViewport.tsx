@@ -1,6 +1,6 @@
 import type { SimulationClock } from './simulation-clock';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type RefObject } from 'react';
-import { layoutMarkerLabels } from './marker-layout';
+import { layoutMarkerLabels, measureMarker } from './marker-layout';
 import type { StarSystem } from './galaxy';
 import type { CameraStatus } from './ExplorerHud';
 import type { SpaceRenderer } from './space-renderer';
@@ -111,7 +111,7 @@ export function PlanetViewport({ clock, ref, system, view, canvas, active, rende
       const star = element.classList.contains('marker-star');
       const destination = markerElement.classList.contains('marker-destination');
       return [{ id: marker.id, x: marker.x * width, y: marker.y * height, element,
-        anchorOffset: button.offsetWidth / 2,
+        anchorOffset: measureMarker(button, width, height).width / 2,
         priority: destination ? 3 : star ? 2 : 1,
         preferLeft: markerElement.classList.contains('marker-left') }];
     });

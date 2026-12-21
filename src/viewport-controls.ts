@@ -388,7 +388,9 @@ export function mountViewport(
     advanceCamera(delta);
     if (locationHours !== elapsedHours) {
       locations = targets.map(({ id, name, radius, positionAt }) => ({ id, name, radius, position: positionAt(elapsedHours) }));
-      for (const body of orbiters) renderer.setPlanetPosition(body.id, body.positionAt(elapsedHours));
+      // The first entries are the same orbiters in the same order.
+      // Reuse the resolved simulation positions rather than sampling twice.
+      for (let i = 0; i < orbiters.length; i++) renderer.setPlanetPosition(orbiters[i].id, locations[i].position);
       locationHours = elapsedHours;
     }
     const pose = nextView ? flightPose(delta, observationPose(nextView)) : observationPose(currentView);

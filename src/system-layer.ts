@@ -691,6 +691,7 @@ export function createSystemLayer(
   let workerUnavailable = false;
   let constrained = false;
   let upgrading: TextureUpgrade | undefined;
+  let completedUpgrade: PlanetTextureResult | undefined;
   const coarsePointer = window.matchMedia('(pointer: coarse)');
   const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
   coarsePointer.addEventListener('change', onDeviceChange);
@@ -730,7 +731,7 @@ export function createSystemLayer(
     const job = upgrading;
     upgrading = undefined;
     const entry = textures.get(job.key);
-    if (!entry) return;
+    if (!entry || !texturePlan) return;
     if (message.kind === 'error' || !validTerrain(message.texture, entry.appearance, job.width)) {
       // Fall back to a smaller tier on this surface only; do not disable all
       // moons because one generator request failed. Retry after scene change.
@@ -751,11 +752,18 @@ export function createSystemLayer(
     worker?.terminate();
     worker = undefined;
     upgrading = undefined;
+    completedUpgrade = undefined;
   }
 
   function suspendTextureWork() {
-    stopTextureUpgrade();
+    // Returning to the galaxy or changing views does not destroy a warm
+    // worker. A running job can finish its bounded IndexedDB cache write;
+    // no GPU resource is installed without a current demand plan.
     texturePlan = undefined;
+    if (completedUpgrade) {
+      completedUpgrade = undefined;
+      upgrading = undefined;
+    }
   }
 
   function disableWorker(event?: Event) {
@@ -775,7 +783,16 @@ export function createSystemLayer(
       if (!worker) {
         worker = new Worker(new URL('./planet-texture-worker.ts', import.meta.url), { type: 'module' });
         worker.addEventListener('message', (event: MessageEvent<PlanetTextureResult>) => {
-          if (event.currentTarget === worker) finishTextureUpgrade(event.data);
+          if (event.currentTarget !== worker || !upgrading
+            || event.data.key !== upgrading.key || event.data.width !== upgrading.width) return;
+          if (!texturePlan) {
+            upgrading = undefined;
+            return;
+          }
+          // Apply only after the next frame has calculated the CURRENT
+          // camera demands, not asynchronously against the previous view.
+          completedUpgrade = event.data;
+          invalidate();
         });
         worker.addEventListener('error', disableWorker);
         worker.addEventListener('messageerror', disableWorker);
@@ -802,6 +819,11 @@ export function createSystemLayer(
     const trim = trimTextureBudget(texturePlan, residentTextures(), budget);
     for (const key of trim ?? []) { restoreBaseTexture(key); changed = true; }
     if (changed) invalidate();
+    if (completedUpgrade) {
+      const result = completedUpgrade;
+      completedUpgrade = undefined;
+      finishTextureUpgrade(result);
+    }
     if (workerUnavailable) return;
     const next = nextTextureUpgrade(texturePlan, residentTextures());
     if (upgrading && next) {
@@ -809,7 +831,11 @@ export function createSystemLayer(
       const foregroundWaiting = next.key !== upgrading.key && upgrading.width > 512 && next.width <= 512
         && (textures.get(next.key)?.width ?? baseTextureWidth) < 512;
       // Do not keep a newly visible unresolved body behind a long refinement.
-      if (stale || foregroundWaiting) stopTextureUpgrade();
+      // Cheap staged jobs and same-surface refinements can finish and
+      // populate the cache. Interrupt only a large job blocking a
+      // different, newly visible surface.
+      if (upgrading.width > 512 && next.key !== upgrading.key
+        && (stale || foregroundWaiting)) stopTextureUpgrade();
     }
     if (!upgrading && next) startTextureUpgrade(next);
   }
@@ -874,6 +900,7 @@ export function createSystemLayer(
     releaseGraphics() {
       sceneRevision++;
       suspendTextureWork();
+      stopTextureUpgrade();
       for (const body of bodies.values()) body.releaseGraphics(true);
       for (const material of warmMaterials) material.dispose();
       warmMaterials.length = 0;
@@ -904,6 +931,7 @@ export function createSystemLayer(
       constrained = true;
       stellarSurfaceMap.releaseGraphics();
       suspendTextureWork();
+      stopTextureUpgrade();
       startupAssets.detailedSurfaces.clear();
       solarBaker.trimIdle(0);
       scatteringBaker.trimIdle(0);
@@ -1197,6 +1225,7 @@ export function createSystemLayer(
       sceneRevision++;
       coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();
+      stopTextureUpgrade();
       desiredWidths.clear();
       failedWidths.clear();
       for (const body of bodies.values()) body.dispose();
