@@ -139,7 +139,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const galaxyLayer = createGalaxyLayer(renderer, hdr.radianceScale, policy.skyGain, policy.pointGain);
   const startupAssets = createStartupAssets();
   let localSceneRevision = 0;
-  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidateScene, startupAssets, galaxyLayer.lensedStars);
+  const systemLayer = createSystemLayer(renderer, hdr.radianceScale, policy, galaxyLayer.drawPanorama, invalidateScene, startupAssets, galaxyLayer.lensedStars, 'full', invalidate);
   const profiler = createFrameProfiler(gl);
   const completion = createFrameCompletion(gl);
   if (recoveryPending) {
@@ -481,7 +481,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       state.configure(quality, localSceneRevision, !constrained && !sceneSystem?.blackHole
         && hdr.samplesFor(canvas.width, canvas.height) > 0);
       hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
-      reusedCapture = drawScene(state, allowBackground);
+      reusedCapture = drawScene(state);
       const postStarted = profile ? performance.now() : 0;
       const sceneDrawCalls = profile ? info.render.calls : 0;
       timing?.beginPost();
@@ -492,6 +492,9 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         // Progressive guide sampling needs display-only frames, not a new HDR capture.
         if (systemLayer.drawAnnotations(state.view, state.hours, state.timeMs)) invalidate();
       }
+      // Resource-only wakeups may reuse the entire HDR capture. Advance
+      // optional work independently, after visible passes have submitted.
+      if (state.drawSystem && !enteringGalaxy) systemLayer.serviceBackground(allowBackground);
       if (profile) {
         const postEnded = performance.now();
         const camera = state.view;
@@ -588,7 +591,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     if (progress !== end) invalidate();
   }
 
-  function drawScene(state: RenderFrame, allowBackground: boolean): boolean {
+  function drawScene(state: RenderFrame): boolean {
     const { progress, overview, flight, view, revision } = state;
     if (progress === 0 && overview) {
       systemLayer.suspendTextureWork();
@@ -643,7 +646,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         systemLayer.draw(view, state.hours, system.position, () => {
           begin(state.multisample);
           if (!system.blackHole) drawSky();
-        }, state.atmosphereDetail, state.cloudDetail, !state.multisample, state.atmosphereDetail, allowBackground);
+        }, state.atmosphereDetail, state.cloudDetail, !state.multisample, state.atmosphereDetail, false, true);
       } else {
         begin();
         drawSky();

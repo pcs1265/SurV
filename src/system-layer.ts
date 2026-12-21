@@ -174,7 +174,7 @@ function createPlanetMesh(
   geometry: SphereGeometry, radianceScale: { value: number }, planetGain: { value: number }, solarBaker: ReturnType<typeof createSolarTransmissionBaker>,
   renderer: WebGLRenderer, atmosphereUpdates: ReturnType<typeof createAtmosphereUpdates>,
   cloudNoise: ReturnType<typeof createCloudNoiseTable>,
-  horizonBaker: ReturnType<typeof createTerrainHorizonBaker>, invalidate: () => void,
+  horizonBaker: ReturnType<typeof createTerrainHorizonBaker>,
   columnTables: ReturnType<typeof createAtmosphereColumnTables>,
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
   scatteringBaker: ReturnType<typeof createBrunetonBaker>,
@@ -272,8 +272,10 @@ function createPlanetMesh(
   let columnReady: Promise<unknown> = Promise.resolve();
   let viewColumn: ReturnType<typeof columnTables.acquire> | undefined;
   let horizon: ReturnType<typeof horizonBaker.create> | undefined;
+  let horizonRequested = false;
 
   function releaseHorizon() {
+    horizonRequested = false;
     horizon?.dispose();
     horizon = undefined;
     optics.terrainHorizonA.value = optics.terrainHorizonB.value = null;
@@ -361,6 +363,15 @@ function createPlanetMesh(
     releaseGraphics,
     get columnReady() { return columnReady; },
     prepareOpticalResources,
+    get horizonPending() { return horizonRequested && !horizon?.ready; },
+    bakeHorizonFace() {
+      const terrain = optics.surfaceTerrain.value;
+      if (!terrain || !horizonRequested || horizon?.ready) return false;
+      const size = (terrain.images[0] as DataTexture | undefined)?.image.width ?? 0;
+      horizon ??= horizonBaker.create(terrain, size);
+      horizon.bakeNextFace();
+      return horizon.ready;
+    },
     async prepareHorizon(run: (work: () => void) => Promise<void>) {
       const terrain = optics.surfaceTerrain.value;
       const size = (terrain?.images[0] as DataTexture | undefined)?.image.width ?? 0;
@@ -495,7 +506,7 @@ function createPlanetMesh(
     prepareView(
       camera: OrthographicCamera | PerspectiveCamera, lights: readonly SceneLight[], perspective: boolean,
       elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
-      constrained: boolean, allowHorizonBake: () => boolean,
+      constrained: boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
       version: number, bodies: Iterable<{ group: Group }>,
     ) {
@@ -521,18 +532,10 @@ function createPlanetMesh(
       const faceSize = (terrain?.images[0] as DataTexture | undefined)?.image.width ?? 0;
       const useHorizon = !constrained && screenRadius >= 96 && faceSize >= 128
         && renderer.capabilities.maxCubemapSize >= 128 && lights.length > 0;
-      if (useHorizon && terrain) {
-        if (!horizon || !horizon.ready) {
-          if (allowHorizonBake()) {
-            horizon ??= horizonBaker.create(terrain, faceSize);
-            horizon.bakeNextFace();
-          }
-          if (!horizon?.ready) invalidate();
-        }
-        if (horizon?.ready) {
-          optics.terrainHorizonA.value = horizon.a;
-          optics.terrainHorizonB.value = horizon.b;
-        }
+      horizonRequested = useHorizon && Boolean(terrain);
+      if (useHorizon && horizon?.ready) {
+        optics.terrainHorizonA.value = horizon.a;
+        optics.terrainHorizonB.value = horizon.b;
       }
       // Do not fall back to a long per-pixel terrain march when the planet
       // fills the screen; the baked horizon remains an approximate shadow.
@@ -619,6 +622,7 @@ export function createSystemLayer(
   renderer: WebGLRenderer, radianceScale: { value: number }, policy: RadiancePolicy, drawPanorama: (position: Vec3) => void,
   invalidate: () => void, startupAssets: ReturnType<typeof createStartupAssets>, lensedStars: ReturnType<typeof createLensedStarCatalog>,
   opticalTableResolution: OpticalTableResolution = 'full',
+  requestFrame: () => void = invalidate,
 ) {
   const scene = new Scene();
   const atlasGeometry = new BufferGeometry();
@@ -692,6 +696,9 @@ export function createSystemLayer(
   let constrained = false;
   let upgrading: TextureUpgrade | undefined;
   let completedUpgrade: PlanetTextureResult | undefined;
+  let textureMaximum: number = baseTextureWidth;
+  let stellarMapNeeded = false;
+  const horizonCandidates: ReturnType<typeof createPlanetMesh>[] = [];
   const coarsePointer = window.matchMedia('(pointer: coarse)');
   const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
   coarsePointer.addEventListener('change', onDeviceChange);
@@ -744,8 +751,9 @@ export function createSystemLayer(
       for (const key of victims) restoreBaseTexture(key);
       replaceTexture(job.key, globeTexture(message.texture), job.width);
     }
-    // Even a discarded result must wake the idle renderer for the next job.
-    invalidate();
+    if (victims) invalidate();
+    // A discarded result does not modify the visible scene.
+    requestFrame();
   }
 
   function stopTextureUpgrade() {
@@ -757,6 +765,8 @@ export function createSystemLayer(
 
   function suspendTextureWork() {
     texturePlan = undefined;
+    horizonCandidates.length = 0;
+    stellarMapNeeded = false;
     // Idle workers remain reusable. Active jobs for an abandoned scene
     // must stop competing with the destination's CPU resource preparation.
     if (upgrading && !completedUpgrade) stopTextureUpgrade();
@@ -792,7 +802,7 @@ export function createSystemLayer(
           // Apply only after the next frame has calculated the CURRENT
           // camera demands, not asynchronously against the previous view.
           completedUpgrade = event.data;
-          invalidate();
+          requestFrame();
         });
         worker.addEventListener('error', disableWorker);
         worker.addEventListener('messageerror', disableWorker);
@@ -806,31 +816,43 @@ export function createSystemLayer(
     }
   }
 
-  function scheduleTextureWork(demands: readonly TextureDemand[], maxWidth: number, allowBackground: boolean) {
-    const budget = detailBudget();
-    texturePlan = planTextureLod(demands, budget);
+  function updateTexturePlan(demands: readonly TextureDemand[], maxWidth: number) {
+    textureMaximum = maxWidth;
+    texturePlan = planTextureLod(demands, detailBudget());
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
+  }
+
+  function serviceTextureWork(allowBackground: boolean): boolean {
+    if (!texturePlan) return false;
+    const budget = detailBudget();
     let changed = false;
     // A pointer/device-mode change can shrink the budget even if nothing
     // needs upgrading. Reclaim before scheduling more work.
-    for (const [key, entry] of textures) {
-      if (entry.width > maxWidth) { restoreBaseTexture(key); changed = true; }
-    }
+    const overLimit = [...textures].filter(([, entry]) => entry.width > textureMaximum);
     const trim = trimTextureBudget(texturePlan, residentTextures(), budget);
-    for (const key of trim ?? []) { restoreBaseTexture(key); changed = true; }
-    if (changed) invalidate();
+    if (overLimit.length || trim?.length) {
+      if (!allowBackground) { requestFrame(); return false; }
+      for (const key of new Set([...overLimit.map(([key]) => key), ...(trim ?? [])])) {
+        restoreBaseTexture(key);
+        changed = true;
+      }
+      if (changed) invalidate();
+      requestFrame();
+      return true;
+    }
     if (completedUpgrade) {
       if (!allowBackground) {
         // Keep the completed CPU data without uploading or evicting GPU
         // textures while the visible-frame queue is under pressure.
-        invalidate();
-        return;
+        requestFrame();
+        return false;
       }
       const result = completedUpgrade;
       completedUpgrade = undefined;
       finishTextureUpgrade(result);
+      return true;
     }
-    if (workerUnavailable) return;
+    if (workerUnavailable) return false;
     const next = nextTextureUpgrade(texturePlan, residentTextures());
     if (upgrading) {
       const stale = upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth);
@@ -838,7 +860,30 @@ export function createSystemLayer(
         && (textures.get(next.key)?.width ?? baseTextureWidth) < 512;
       if (stale || foregroundWaiting) stopTextureUpgrade();
     }
-    if (!upgrading && next) startTextureUpgrade(next);
+    if (!upgrading && next) {
+      if (allowBackground) startTextureUpgrade(next);
+      else requestFrame();
+    }
+    return false;
+  }
+
+  function serviceBackground(allowBackground: boolean) {
+    // Do not restart a complete HDR capture just to advance a partial
+    // resource. Only the final horizon/stellar face changes shading.
+    if (serviceTextureWork(allowBackground)) return;
+    const body = horizonCandidates.find(candidate => candidate.horizonPending);
+    if (body) {
+      if (allowBackground && body.bakeHorizonFace()) invalidate();
+      if (horizonCandidates.some(candidate => candidate.horizonPending) || stellarMapNeeded) requestFrame();
+      return;
+    }
+    if (stellarMapNeeded && !stellarSurfaceMap.ready.value) {
+      if (allowBackground) {
+        stellarSurfaceMap.bakeNextFace(constrained);
+        if (stellarSurfaceMap.ready.value) invalidate();
+      }
+      if (!stellarSurfaceMap.ready.value) requestFrame();
+    }
   }
 
   function disposeBlackHole() {
@@ -891,6 +936,7 @@ export function createSystemLayer(
   return {
     prioritizePlanetTexture,
     suspendTextureWork,
+    serviceBackground,
     get textureLodDiagnostics() {
       const residents = residentTextures();
       return { budgetBytes: detailBudget(), residentBytes: residents.reduce((sum, r) => sum + extraTextureBytes(r.terrain, r.width), 0),
@@ -991,7 +1037,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, invalidate, columnTables, auroraIntegral, scatteringBaker, drawAtlas);
+          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, columnTables, auroraIntegral, scatteringBaker, drawAtlas);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
@@ -1127,7 +1173,7 @@ export function createSystemLayer(
     },
     draw(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: () => void,
-      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality, allowBackground = true,
+      quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality, allowBackground = true, deferBackground = false,
     ) {
       const camera = prepareCamera(view);
       renderer.getDrawingBufferSize(deckViewport);
@@ -1153,16 +1199,14 @@ export function createSystemLayer(
         }
         drawSkyStars ||= star.mesh.parent === skyScene;
       }
-      if (needsSurfaceMap && !stellarSurfaceMap.ready.value
-        && (!allowBackground || stellarSurfaceMap.bakeNextFace(constrained))) invalidate();
+      stellarMapNeeded = needsSurfaceMap && !stellarSurfaceMap.ready.value;
+      horizonCandidates.length = 0;
       if (blackHoleModel) getBlackHoleSky().update(camera, system, constrained);
       const coversBackground = blackHole?.update(blackHoleModel, camera, elapsedHours, quality);
       deckInstances.length = deckBodies.length = 0;
       const demands = new Map<string, TextureDemand>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
       if (bodies.size) {
-        let horizonBakeBudget = allowBackground ? 1 : 0;
-        const allowHorizonBake = () => horizonBakeBudget-- > 0;
         for (const [id, body] of bodies) {
           const { position, scale } = body.group;
           const radius = scale.x * body.atmosphereRadius;
@@ -1203,8 +1247,12 @@ export function createSystemLayer(
               : screenRadius < 64 ? mediumGeometry
               : screenRadius < 128 ? largeGeometry : geometry, proxy);
             body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
-              screenRadius, cloudDetail, constrained, allowHorizonBake, cameraToWorld, deckViewport,
+              screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
               eclipseVersion, bodies.values());
+            if (body.horizonPending) {
+              if (id === focusedBody) horizonCandidates.unshift(body);
+              else horizonCandidates.push(body);
+            }
             const deck = body.gasDeckInstance;
             if (deck) { deckInstances.push(deck); deckBodies.push(body); }
           }
@@ -1218,7 +1266,10 @@ export function createSystemLayer(
       if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
       else if (drawSkyStars) renderer.render(skyScene, skyCamera);
       renderer.render(scene, camera);
-      scheduleTextureWork([...demands.values()], maxWidth, allowBackground);
+      updateTexturePlan([...demands.values()], maxWidth);
+      // Standalone visual consumers still advance work on each explicit
+      // draw; the production renderer owns its separate background pass.
+      if (!deferBackground) serviceBackground(allowBackground);
     },
     drawAnnotations(view: SpaceCamera, hours: number, timeMs: number) {
       if (!orbitBatch.visible) return false;
