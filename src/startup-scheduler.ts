@@ -52,41 +52,31 @@ export async function waitForStartupGpu(gl: WebGL2RenderingContext, isCurrent: (
   }
 }
 
-// Count scheduled passes, not driver programs. Keep a bounded number in
-// flight so asynchronous driver compilation can overlap on every device.
+// Count scheduled passes, not driver programs. Submit every pass without
+// waiting for other passes; the browser/driver schedules compilation.
 export type ShaderJob = { name: string; compile: () => Promise<unknown> };
 
 export async function prepareShaderJobs(jobs: readonly ShaderJob[],
   step: (compile: () => Promise<unknown>) => Promise<unknown>,
-  progress: (completed: number, total: number, name: string) => void,
-  concurrency = 2) {
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError('Invalid shader concurrency');
-  let next = 0;
+  progress: (completed: number, total: number, name: string) => void) {
   let completed = 0;
   let stopped = false;
-  const active = new Map<number, ShaderJob>();
-  async function worker() {
-    while (!stopped && next < jobs.length) {
-      const index = next++;
-      const job = jobs[index];
-      active.set(index, job);
-      if (active.size === 1) progress(completed, jobs.length, job.name);
-      try {
-        // step yields and checks the context revision before submission.
-        // A different worker may fail while this one is waiting for paint.
-        await step(() => stopped ? Promise.resolve() : job.compile());
-      } catch (error) {
-        stopped = true;
-        throw new Error(`셰이더 준비 실패 (${index+1}/${jobs.length}) — ${job.name}\n${String(error)}`, { cause: error });
-      } finally {
-        active.delete(index);
-      }
-      if (stopped) return;
-      completed++;
-      const oldest = active.values().next().value;
-      if (oldest) progress(completed, jobs.length, oldest.name);
+  const active = new Set(jobs.keys());
+  if (jobs.length) progress(0, jobs.length, jobs[0].name);
+  await Promise.all(jobs.map(async (job, index) => {
+    try {
+      // Each step yields and checks the context revision before submission.
+      // Do not submit work still waiting for paint after a failure.
+      await step(() => stopped ? Promise.resolve() : job.compile());
+    } catch (error) {
+      stopped = true;
+      throw new Error(`셰이더 준비 실패 (${index+1}/${jobs.length}) — ${job.name}\n${String(error)}`, { cause: error });
     }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+    if (stopped) return;
+    active.delete(index);
+    completed++;
+    const oldest = active.values().next().value;
+    if (oldest !== undefined) progress(completed, jobs.length, jobs[oldest].name);
+  }));
   progress(completed, jobs.length, '');
 }
