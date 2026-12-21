@@ -19,7 +19,7 @@ export function createCloudTimeline(input: CloudLayer | readonly CloudLayer[], s
   const layers = 'kind' in input ? [input] : input;
   const replay: CloudReplay[] = [];
   const models = new Map<number, { tick: number; field: CloudField }>();
-  const scratch = new Uint8Array(Math.max(1,layers.length) * width * height * 4);
+  let scratch = new Uint8Array(0);
   function at(block: number, whole: number) {
     const target = whole + 1;
     let state = models.get(block);
@@ -31,15 +31,17 @@ export function createCloudTimeline(input: CloudLayer | readonly CloudLayer[], s
     return state.field;
   }
   return {
-    write(data: Uint8Array, offset: number, position: number) {
+    write(data: Uint8Array, offset: number, position: number, outputWidth=width,outputHeight=height) {
       const whole = Math.floor(position), blend = position - whole, block = Math.floor(whole / blockSteps);
       const local = position - block * blockSteps;
       for (const key of models.keys()) if (key !== block && key !== block + 1) models.delete(key);
       const first = at(block, whole);
-      first.write(data, offset, blend);
+      first.write(data, offset, blend,outputWidth,outputHeight);
       if (local < blockSteps - overlapSteps) return;
       const second = at(block + 1, whole);
-      second.write(scratch, 0, blend);
+      const size=Math.max(1,layers.length)*outputWidth*outputHeight*4;
+      if(scratch.length!==size)scratch=new Uint8Array(size);
+      second.write(scratch, 0, blend,outputWidth,outputHeight);
       const t = (local - (blockSteps - overlapSteps)) / overlapSteps, weight = t * t * (3 - 2 * t);
       for (let i = 0; i < scratch.length; i++)
         data[offset + i] = Math.round(data[offset + i] * (1 - weight) + scratch[i] * weight);

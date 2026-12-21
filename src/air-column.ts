@@ -37,7 +37,8 @@ export function createAirColumn(planet: PlanetAppearance, width: number, height:
   const equilibrium = hasDeepAtmosphere(planet) ? column() : undefined;
   let deck = equilibrium?.slice(), nextDeck = equilibrium?.slice();
   const departure = equilibrium?.slice();
-  const atlas = equilibrium && sphereAtlasMap(mesh,width,height);
+  let atlas: ReturnType<typeof sphereAtlasMap> | undefined;
+  let atlasWidth=0,atlasHeight=0;
   const previousAir = column().fill(1);
   const scratch = [column(),column()];
   const vortices = physical && createVortexField(physical,planet.seed,mesh.n);
@@ -94,14 +95,18 @@ export function createAirColumn(planet: PlanetAppearance, width: number, height:
     previousAir.set(air);
     air.set(adjusted);
   }
-  function write(data: Uint8Array, offset: number, blend: number) {
-    if (!atlas || !deck || !nextDeck || !departure || !equilibrium) return;
+  function write(data: Uint8Array, offset: number, blend: number, outputWidth=width,outputHeight=height) {
+    if (!deck || !nextDeck || !departure || !equilibrium) return;
+    if (!atlas || atlasWidth!==outputWidth || atlasHeight!==outputHeight) {
+      atlas=sphereAtlasMap(mesh,outputWidth,outputHeight);
+      atlasWidth=outputWidth;atlasHeight=outputHeight;
+    }
     for (let i=0;i<mesh.count;i++) {
       departure[i]=mix(nextDeck[i],deck[i],blend)/mix(previousAir[i],air[i],blend)-equilibrium[i];
     }
     // Alpha stores a signed departure from the high-resolution equilibrium
     // albedo. It does not add optical depth to the visible cloud column.
-    for (let i=0;i<width*height;i++) {
+    for (let i=0;i<outputWidth*outputHeight;i++) {
       let change=0;
       for (let j=4*i;j<4*i+4;j++) change+=atlas.weights[j]*departure[atlas.indices[j]];
       data[offset+4*i+3]=128+Math.round(127*clamp(change,-1,1));

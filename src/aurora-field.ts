@@ -92,7 +92,8 @@ export function auroraSimulation(seed: number, hydrogen: boolean, width = aurora
       [hardness, nextHardness] = [nextHardness, hardness];
       [diffuse, nextDiffuse] = [nextDiffuse, diffuse];
     },
-    write(data: Uint8Array, offset: number, blend: number) {
+    write(data: Uint8Array, offset: number, blend: number, outputWidth=width) {
+      const width=outputWidth;
       for (let index = 0; index < count; index++) {
         const input = mix(nextEnergy[index], energy[index], blend);
         const bend = oval[index] + 1.8 * mix(nextDisplacement[index], displacement[index], blend);

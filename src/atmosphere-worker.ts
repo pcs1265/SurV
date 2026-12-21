@@ -5,7 +5,7 @@ import type { AtmosphereLayer, PlanetAppearance } from './space-scene';
 export type AtmosphereAtlas = ReturnType<ReturnType<typeof createAtmosphereSimulation>['snapshot']>;
 
 export type AtmosphereRequest =
-  | { id: number; hours: number; auroraActive: boolean; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance; resolution: number } }
+  | { id: number; hours: number; auroraActive: boolean; resolution?: number; input?: { layers: readonly AtmosphereLayer[]; appearance: PlanetAppearance; resolution: number } }
   | { id: number; release: true };
 
 export interface AtmosphereResult {
@@ -28,6 +28,7 @@ self.addEventListener('message', async ({ data }: MessageEvent<AtmosphereRequest
     simulation = createAtmosphereSimulation(data.input.layers, data.input.appearance,data.input.resolution);
     simulations.set(id, simulation);
   }
+  if(data.resolution!==undefined)simulation?.setResolution(data.resolution);
   const result: AtmosphereResult = { id };
   if (simulation?.advance(data.hours, data.auroraActive)) {
     result.atlas = simulation.snapshot();

@@ -23,7 +23,7 @@ function cloudGrid() {
 
 interface LayerSimulation {
   step: (tick: number) => void;
-  write: (data: Uint8Array, offset: number, blend: number) => void;
+  write: (data: Uint8Array, offset: number, blend: number, width?: number) => void;
 }
 
 export function initialCloudState(layer: Extract<AtmosphereLayer, { kind: 'cloud' }>, seed: number, planet: PlanetAppearance) {
@@ -40,65 +40,78 @@ export function atmosphereFrame(hours: number, kind: AtmosphereLayer['kind']) {
 }
 
 export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], planet: PlanetAppearance, resolution = cloudWidth) {
-  const grid = { width: resolution, height: resolution/2 };
   const deep = hasDeepAtmosphere(planet);
   const weather = deep || layers.some(layer => layer.kind === 'cloud');
-  const width = weather ? grid.width : auroraWidth;
-  let height = 0;
   const clouds = layers.filter(layer => layer.kind === 'cloud');
-  const layerRows = layers.map(layer => {
-    const row = height;
-    height += layer.kind === 'cloud' ? grid.height : 2 * auroraCurtainCount;
-    return row;
-  });
   const curtains = layers.flatMap((layer,index) => {
     if (layer.kind !== 'aurora') return [];
-    const create = () => auroraSimulation(planet.seed + (index+1)*31337, layer.spectrum === 'hydrogen', width);
-    return [{ create, model: undefined as LayerSimulation | undefined, row: layerRows[index],
+    const create = () => auroraSimulation(planet.seed + (index+1)*31337, layer.spectrum === 'hydrogen', auroraWidth);
+    return [{ create, model: undefined as LayerSimulation | undefined, index,
       tick: -auroraHistorySteps, history: auroraHistorySteps, textureFrame: NaN }];
   });
-  // Keep cloud blocks contiguous during replay, even if aurora rows are interleaved.
-  const cloudRows = layers.flatMap((layer,i) => layer.kind === 'cloud' ? [layerRows[i]] : []);
-  // Reuse the deepest cloud's free alpha channel, or allocate an empty
-  // carrier block when none of the gases reach saturation.
-  if (deep && !clouds.length) {
-    cloudRows.push(height);
-    height += grid.height;
+  let width=0,height=0,cloudHeight=0,deckRow=-1,stride=0;
+  let layerRows:number[]=[],cloudRows:number[]=[];
+  let data=new Uint8Array(0),packed=new Uint8Array(0);
+  function layout(next:number) {
+    width=weather?next:auroraWidth;
+    cloudHeight=next/2;
+    height=0;
+    layerRows=layers.map(layer=>{
+      const row=height;
+      height+=layer.kind==='cloud'?cloudHeight:2*auroraCurtainCount;
+      return row;
+    });
+    cloudRows=layers.flatMap((layer,i)=>layer.kind==='cloud'?[layerRows[i]]:[]);
+    if(deep&&!clouds.length){cloudRows.push(height);height+=cloudHeight;}
+    deckRow=deep?cloudRows[cloudPressureOrder(clouds)[0]??0]:-1;
+    data=new Uint8Array(width*height*4);
+    stride=width*cloudHeight*4;
+    packed=curtains.length?new Uint8Array(stride*cloudRows.length):data;
   }
-  const deckRow = deep ? cloudRows[cloudPressureOrder(clouds)[0] ?? 0] : -1;
-  const data = new Uint8Array(width * height * 4);
-  const stride = width * grid.height * 4;
-  const packed = curtains.length ? new Uint8Array(stride * cloudRows.length) : data;
+  layout(resolution);
+  let resized=false;
   let timeline: ReturnType<typeof createCloudTimeline> | undefined;
   const field = weather && planet.physical ? createVortexField(planet.physical,planet.seed,circulationResolution(width)) : undefined;
   let cloudFrame = NaN;
   const storms = () => field ? field(cloudFrame/textureFramesPerStep*cloudStepSeconds) : [];
   return {
-    data, width, height, cloudRows: grid.height,
-    layerRows, deckRow, storms,
+    get data(){return data;},get width(){return width;},get height(){return height;},get cloudRows(){return cloudHeight;},
+    get layerRows(){return layerRows;},get deckRow(){return deckRow;},storms,
+    setResolution(next:number){
+      if(next===resolution)return;
+      if(circulationResolution(next)!==circulationResolution(resolution))throw new RangeError('Output changes carrier resolution');
+      resolution=next;layout(next);resized=true;
+    },
     snapshot() {
       const flowRow = field ? height : -1;
-      const rows = height + (field ? grid.height : 0);
+      const rows = height + (field ? cloudHeight : 0);
       const pixels = new Uint8Array(width*rows*4);
       pixels.set(data);
-      if (field) writeParcelMap(pixels,data.length,width,grid.height,storms());
-      return { data:pixels, width, height:rows, cloudRows:grid.height, layerRows, deckRow, flowRow };
+      if (field) writeParcelMap(pixels,data.length,width,cloudHeight,storms());
+      return { data:pixels, width, height:rows, cloudRows:cloudHeight, layerRows, deckRow, flowRow };
     },
     advance(hours: number, auroraActive = true) {
-      let changed = false;
+      let changed = resized;
+      const rebuild=resized;resized=false;
       const frame = atmosphereFrame(hours, 'cloud');
-      if (weather && frame !== cloudFrame) {
-        timeline ??= createCloudTimeline(clouds, planet.seed + 31337, planet, width, grid.height);
-        timeline.write(packed, 0, frame / textureFramesPerStep);
+      if (weather && (rebuild || frame !== cloudFrame)) {
+        timeline ??= createCloudTimeline(clouds, planet.seed + 31337, planet, width, cloudHeight);
+        timeline.write(packed, 0, frame / textureFramesPerStep,width,cloudHeight);
         if (packed !== data) cloudRows.forEach((row,i) =>
           data.set(packed.subarray(i*stride,(i+1)*stride),row*width*4));
         cloudFrame = frame;
         changed = true;
       }
-      if (!auroraActive) return changed;
       for (const simulation of curtains) {
+        if (!auroraActive) {
+          if(rebuild && simulation.model && Number.isFinite(simulation.textureFrame)) {
+            const position=simulation.textureFrame/textureFramesPerStep;
+            simulation.model.write(data,layerRows[simulation.index]*width*4,position-Math.floor(position),width);
+          }
+          continue;
+        }
         const textureFrame = atmosphereFrame(hours, 'aurora');
-        if (textureFrame === simulation.textureFrame) continue;
+        if (!rebuild && textureFrame === simulation.textureFrame) continue;
         const position = textureFrame / textureFramesPerStep;
         const whole = Math.floor(position);
         const target = whole + 1;
@@ -110,7 +123,7 @@ export function createAtmosphereSimulation(layers: readonly AtmosphereLayer[], p
         }
         simulation.model ??= simulation.create();
         while (simulation.tick < target) simulation.model.step(++simulation.tick);
-        simulation.model.write(data, simulation.row * width * 4, position - whole);
+        simulation.model.write(data, layerRows[simulation.index] * width * 4, position - whole,width);
         simulation.textureFrame = textureFrame;
         changed = true;
       }

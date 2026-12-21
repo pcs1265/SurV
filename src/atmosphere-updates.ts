@@ -59,9 +59,8 @@ export function createAtmosphereUpdates(invalidate: () => void, maxTextureSize: 
           const next = desired<=maxWidth ? desired : weatherWidth(0);
           if (resolution !== next) {
             resolution = next;
-            initialized = false;
             previousCloud = NaN;
-            fallback = undefined;
+            fallback?.setResolution(next);
           }
           if (unavailable) {
             fallback ??= createAtmosphereSimulation(input.layers, input.appearance,resolution);
@@ -74,7 +73,7 @@ export function createAtmosphereUpdates(invalidate: () => void, maxTextureSize: 
           previousCloud = cloud;
           previousAurora = aurora;
           pending.set(id, atlas => { if (atlas) receive(atlas); });
-          post({ id, hours, auroraActive, input: initialized ? undefined : { ...input,resolution } });
+          post({ id, hours, auroraActive, resolution, input: initialized ? undefined : { ...input,resolution } });
           initialized = true;
         },
         dispose() {

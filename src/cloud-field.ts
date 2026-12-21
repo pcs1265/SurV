@@ -6,7 +6,7 @@ import { irradiatedTemperature, localTemperature, substances } from './planet-fo
 import { mix, noise, TAU } from './spherical-noise';
 import { clamp, coupledCloudPhase, cloudCellOpacity, cloudCellReflectance, saturationMassFraction, latentHeatJkg, liftedVaporSupply, boundaryVaporAvailable } from './cloud-physics';
 import { sphereGradient, sphereAtlasMap, advectMixColumns } from './cloud-sphere';
-import { createAirColumn, cloudStepSeconds, windInterval } from './air-column';
+import { createAirColumn, cloudStepSeconds, windInterval, circulationResolution } from './air-column';
 
 type Layer = Extract<AtmosphereLayer,{kind:'cloud'}>;
 export { cloudStepSeconds };
@@ -16,7 +16,7 @@ const smooth=(a:number,b:number,x:number)=>{const t=clamp((x-a)/(b-a));return t*
 // separate length scales approximate planetary baroclinic disturbances and
 // rotation-limited eddies. The flow transports and stretches condensate;
 // high-frequency noise is not a source of global cloud coverage.
-export type CloudReplay = { shear?: ReturnType<typeof cloudShear> };
+export type CloudReplay = { shear?: ReturnType<typeof cloudShear>; width?: number; height?: number };
 
 
 export function cloudPressureOrder(layers: readonly Layer[]) {
@@ -53,9 +53,10 @@ export function createCloudColumn(layers: readonly Layer[], seed: number, planet
       circulation.step();
       for (const field of fields) field.step(tick);
     },
-    write(data: Uint8Array, offset: number, blend: number) {
-      const budgets = fields.map((field,i) => field.write(data,offset+i*width*height*4,blend));
-      circulation.write(data,offset+(order[0] ?? 0)*width*height*4,blend);
+    write(data: Uint8Array, offset: number, blend: number, outputWidth = width, outputHeight = height) {
+      if (circulationResolution(outputWidth) !== circulation.mesh.n) throw new RangeError('Output changes carrier resolution');
+      const budgets = fields.map((field,i) => field.write(data,offset+i*outputWidth*outputHeight*4,blend,outputWidth,outputHeight));
+      circulation.write(data,offset+(order[0] ?? 0)*outputWidth*outputHeight*4,blend,outputWidth,outputHeight);
       return budgets;
     },
     budgets: () => fields.map(field => field.massBudget()),
@@ -76,7 +77,6 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
   const { mesh, transport, east, south, potential, air, mixing } = circulation;
   const p=layer.physics,radius=p.radiusKm*1000,meanT=p.temperatureK,qScale=Math.max(1e-12,p.vaporMassFraction);
   const count=mesh.count;
-  const atlas=sphereAtlasMap(mesh,width,height);
   const R=8314.462618/Math.max(1,p.meanMolarMass),sound=Math.sqrt(1.4*R*meanT);
   const contrast=clamp(p.thermalContrastK*.21,1,meanT*.22);
   const pressureMix=p.pressureBar/(p.pressureBar+.3),omega=TAU/(3600*p.rotationHours);
@@ -256,26 +256,31 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
   // Sub-resolution extinction variation is a rendering closure for turbulent
   // condensation, not additional simulated mass. Sample on the sphere so
   // it has no longitude seams or polar stretching. Store it once per window.
-  const textureCount=width*height;
-  const shear=replay.shear ??= cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
-
-  const {fineA,fineB}=shear;
-  const textureArea=new Float64Array(textureCount),textureWeights=new Float64Array(textureCount);
-  const localMass=new Float64Array(count),localWeightedMass=new Float64Array(count);
-  // Some condensate is freshly lifted and has not yet been sheared.
-  // Its local footprint also retains every donor at low atlas resolution.
   const fresh = clamp(fallout*4,.08,.65);
-  for(let row=0;row<height;row++){
-    const r=Math.sin(Math.PI*row/(height-1));
-    for(let col=0;col<width;col++){
-      const i=row*width+col;
-      textureArea[i]=r;
-      for(let k=0;k<4;k++){
-        const j=4*i+k;
-        localMass[atlas.indices[j]]+=atlas.weights[j]*r;
+  function createReconstruction(width: number, height: number) {
+    const textureCount=width*height;
+    const atlas=sphereAtlasMap(mesh,width,height);
+    if (!replay.shear || replay.width!==width || replay.height!==height) {
+      replay.shear=cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
+      replay.width=width;replay.height=height;
+    }
+    const shear=replay.shear;
+    const textureArea=new Float64Array(textureCount),textureWeights=new Float64Array(textureCount);
+    const localMass=new Float64Array(count),localWeightedMass=new Float64Array(count);
+    for(let row=0;row<height;row++){
+      const r=Math.sin(Math.PI*row/(height-1));
+      for(let col=0;col<width;col++){
+        const i=row*width+col;
+        textureArea[i]=r;
+        for(let k=0;k<4;k++){
+          const j=4*i+k;
+          localMass[atlas.indices[j]]+=atlas.weights[j]*r;
+        }
       }
     }
+    return {width,height,textureCount,atlas,shear,textureArea,textureWeights,localMass,localWeightedMass};
   }
+  let reconstruction: ReturnType<typeof createReconstruction> | undefined;
   let lastTick=0;
   return {
     addPotential, stream, eddyScale, updateSupply,
@@ -303,7 +308,11 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
       }
       [vapor,nextVapor]=[nextVapor,vapor];[cloud,nextCloud]=[nextCloud,cloud];[heat,nextHeat]=[nextHeat,heat];
     },
-    write(data:Uint8Array,offset:number,blend:number){
+    write(data:Uint8Array,offset:number,blend:number,outputWidth=width,outputHeight=height){
+      if (!reconstruction || reconstruction.width!==outputWidth || reconstruction.height!==outputHeight)
+        reconstruction=createReconstruction(outputWidth,outputHeight);
+      const {textureCount,atlas,shear,textureArea,textureWeights,localMass,localWeightedMass}=reconstruction;
+      const {fineA,fineB}=shear;
       let before=0,after=0;
       for(let i=0;i<count;i++){
         const amount=Math.max(0,mix(nextCloud[i],cloud[i],blend));
