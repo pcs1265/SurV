@@ -17,7 +17,8 @@ import { createHdrPipeline } from './hdr-pipeline';
 import { createRadiancePolicy } from './radiance-policy';
 import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { createSystemLayer } from './system-layer';
-import { sameSpaceCamera, snapshotSpaceCamera } from './space-camera-cache';
+import { sameSpaceCamera } from './space-camera-cache';
+import { extractCameraSnapshot } from './engine/rendering/core/camera-snapshot';
 
 import { advanceScaleProgress } from './flight-clock';
 
@@ -821,7 +822,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setCamera(camera: SpaceCamera, hours: number) {
       resizeViewport();
-      const snapshot = local && sameSpaceCamera(local.camera, camera) ? local.camera : snapshotSpaceCamera(camera);
+      const snapshot = local && sameSpaceCamera(local.camera, camera) ? local.camera : extractCameraSnapshot(camera);
       systemLayer.prepareCamera(snapshot);
       if (local?.camera === snapshot && local.hours === hours) return;
       localSceneRevision++;
