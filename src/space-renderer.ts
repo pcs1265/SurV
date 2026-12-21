@@ -19,6 +19,7 @@ import type { SpaceCamera, SpaceScene, Vec3 } from './space-scene';
 import { createSystemLayer } from './system-layer';
 import { sameSpaceCamera } from './space-camera-cache';
 import { extractCameraSnapshot } from './engine/rendering/core/camera-snapshot';
+import { SceneInput, extractGalaxySnapshot } from './engine/rendering/core/scene-snapshot';
 
 import { advanceScaleProgress } from './flight-clock';
 
@@ -176,7 +177,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   let constrained = recoveryPending;
   let startupReady = false;
   let disposed = false;
-  let pendingWorld: SpaceScene | undefined;
+  let sceneInput: SceneInput | undefined;
   let contextRevision = 0;
   let systemRevision = 0;
   let sharedShadersReady = false;
@@ -298,13 +299,14 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   void assetsReady.catch(() => {});
 
   function prepareSystem() {
-    const world = pendingWorld;
-    if (!world || !startupReady || contextLost || disposed) return;
+    const input = sceneInput;
+    if (!input || !startupReady || contextLost || disposed) return;
+    const world = input.world;
     systemShadersReady = false;
     const revision = ++systemRevision;
     const context = contextRevision;
     const current = () => !disposed && !contextLost && !gl.isContextLost()
-      && revision === systemRevision && context === contextRevision;
+      && revision === systemRevision && context === contextRevision && sceneInput === input;
     const firstPlanet = !startupFrameComplete && initialPlanet && world.planets.some(p => p.id === initialPlanet.id)
       ? initialPlanet.id : undefined;
     const step = createStartupStep(nextStartupPaint, current);
@@ -325,6 +327,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
         }));
       }
       if (!current()) return;
+      input.applyPositions((id, position) => systemLayer.setPlanetPosition(id, position));
       systemShadersReady = true;
       invalidate();
     }).catch(error => {
@@ -799,22 +802,25 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
     },
     setGalaxy(next: GalaxyFrame) {
       if (galaxy && sameGalaxyFrame(galaxy, next)) return;
-      galaxy = next;
+      galaxy = extractGalaxySnapshot(next);
       invalidate();
     },
     setSystem(system: StarSystem, world: SpaceScene) {
+      const input = new SceneInput(world);
       localCapture = undefined;
       localSceneRevision++;
       sceneSystem = system;
       stellarRadius = Math.max(0, ...(world.lights ?? []).map(light => light.radius));
       local = undefined;
-      pendingWorld = world;
+      sceneInput = input;
       systemShadersReady = false;
       prepareSystem();
       invalidate();
     },
     setPlanetPosition(id: string, position: Vec3) {
-      if (systemLayer.setPlanetPosition(id, position)) localSceneRevision++;
+      if (!sceneInput?.setPosition(id, position)) return;
+      if (systemShadersReady) systemLayer.setPlanetPosition(id, position);
+      localSceneRevision++;
     },
     prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
     showOrbits: systemLayer.showOrbits,

@@ -109,3 +109,10 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 은하 관측과 블랙홀 구면 배경 생성은 기준 컬럼, 관측 위치, 시점 준비, 확산광 적분, 합성의 정적 그래프를 공유한다. 기존 소광/재투영 캐시와 품질 조건은 유지한다.
 - 항성계는 가시성·시점 준비, 대기 transport, 배경, geometry, 리소스 demand의 정적 그래프를 사용한다. 개별 행성의 Atlas GPU 작업은 가시성 및 uniform 준비와 분리한다. 기존 깊이 버퍼와 Three.js의 투명 패스 정렬은 유지한다.
 - 현재 geometry pass 내부는 기존 Three.js scene render이며, opaque/transparent/일반 객체의 범용 패스 분리, 블랙홀 내부 패스, LUT 생성 작업, 전체 GPU executor 통합은 후속 단계다.
+
+
+## Frame graph 및 장면 입력 경계
+
+- GpuExecutor는 프레임 admission, top-level capture/postprocess/annotation/resource-service 그래프와 선택적 GPU 작업 큐를 소유한다. 각 도메인 그래프는 기존 실행기를 통해 중첩 실행한다. 시작 시 필수 LUT 준비와 셰이더 사전 컴파일은 기존 직렬화 경로를 유지한다.
+- SceneInput은 천체 장면의 정적 데이터와 카탈로그 위치를 소유하며 동적 위치 입력을 별도로 유지한다. 비동기 장면 준비 완료 또는 WebGL 복구 시 최신 위치를 적용한다. 해석적 궤도 함수의 closure는 공유하며 정해진 시간에 순수하게 동작해야 한다. TypedArray는 복사하여 소유하되 JS 특성상 freeze하지 않는다.
+- 은하 카메라 입력 역시 소유된 스냅샷을 사용한다. 범용 메시/재질 컴포넌트, 모든 광원과 소천체의 per-frame 추출, GPU 백엔드 전환 및 깊이 분할은 아직 후속 과제이다.
