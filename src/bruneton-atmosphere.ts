@@ -97,21 +97,39 @@ const coordinates=/* glsl */ `
   }
   // grid = solar zenith count, scattering angle count, view zenith count
   // (two independent ground/top halves), radial count.
-  vec3 lookup4D(sampler2D tex,vec4 grid,bool encoded,int component,int planes,
-      float r,float mu,float ms,float nu,bool ground){
+  // Normalize the physical coordinates once, even when sampling multiple
+  // planes or atlases with different grid sizes.
+  vec4 scatteringCoordinates(float r,float mu,float ms,float nu,bool ground){
+    return vec4(solarU(r,ms),viewU(r,mu,ground),radialU(r),clamp(nu*.5+.5,0.0,1.0));
+  }
+  struct ScatteringFootprint {
+    vec2 base;
+    vec2 angle;
+    vec2 radial;
+    vec2 weight;
+  };
+  ScatteringFootprint scatteringFootprint(vec4 grid,vec4 u,bool ground){
     float halfView=grid.z*.5;
-    float y=viewU(r,mu,ground)*(halfView-1.0)+(ground?0.0:halfView)+.5;
-    float x=solarU(r,ms)*(grid.x-1.0)+.5;
-    float z=radialU(r)*(grid.w-1.0),a=clamp(nu*.5+.5,0.0,1.0)*(grid.y-1.0);
+    float y=u.y*(halfView-1.0)+(ground?0.0:halfView)+.5;
+    float x=u.x*(grid.x-1.0)+.5;
+    float z=u.z*(grid.w-1.0),a=u.w*(grid.y-1.0);
     float z0=floor(z),z1=min(z0+1.0,grid.w-1.0),a0=floor(a),a1=min(a0+1.0,grid.y-1.0);
+    return ScatteringFootprint(vec2(x,y),vec2(a0,a1),vec2(z0,z1),vec2(fract(a),fract(z)));
+  }
+  vec3 lookup4DPlane(sampler2D tex,vec4 grid,bool encoded,int component,int planes,ScatteringFootprint f){
     float planeWidth=grid.x*grid.y;
     vec2 dim=vec2(planeWidth*float(planes),grid.z*grid.w);
-    x+=float(component)*planeWidth;
-    vec3 p00=decodeRadiance(textureLod(tex,vec2(x+a0*grid.x,y+z0*grid.z)/dim,0.0).rgb,encoded);
-    vec3 p01=decodeRadiance(textureLod(tex,vec2(x+a1*grid.x,y+z0*grid.z)/dim,0.0).rgb,encoded);
-    vec3 p10=decodeRadiance(textureLod(tex,vec2(x+a0*grid.x,y+z1*grid.z)/dim,0.0).rgb,encoded);
-    vec3 p11=decodeRadiance(textureLod(tex,vec2(x+a1*grid.x,y+z1*grid.z)/dim,0.0).rgb,encoded);
-    return mix(mix(p00,p01,fract(a)),mix(p10,p11,fract(a)),fract(z));
+    float x=f.base.x+float(component)*planeWidth,y=f.base.y;
+    vec3 p00=decodeRadiance(textureLod(tex,vec2(x+f.angle.x*grid.x,y+f.radial.x*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p01=decodeRadiance(textureLod(tex,vec2(x+f.angle.y*grid.x,y+f.radial.x*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p10=decodeRadiance(textureLod(tex,vec2(x+f.angle.x*grid.x,y+f.radial.y*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p11=decodeRadiance(textureLod(tex,vec2(x+f.angle.y*grid.x,y+f.radial.y*grid.z)/dim,0.0).rgb,encoded);
+    return mix(mix(p00,p01,f.weight.x),mix(p10,p11,f.weight.x),f.weight.y);
+  }
+  vec3 lookup4D(sampler2D tex,vec4 grid,bool encoded,int component,int planes,
+      float r,float mu,float ms,float nu,bool ground){
+    return lookup4DPlane(tex,grid,encoded,component,planes,
+      scatteringFootprint(grid,scatteringCoordinates(r,mu,ms,nu,ground),ground));
   }
   void decode4D(vec4 grid,out int component,out float r,out float mu,out float ms,out float nu,out bool ground){
     ivec2 p=ivec2(gl_FragCoord.xy);
@@ -146,10 +164,13 @@ export const brunetonLookup=/* glsl */ `
   struct CumulativeRadiance {vec3 gas;vec3 deck;};
   CumulativeRadiance cumulativeScattering(float r,float mu,float ms,float nu,bool ground,vec3 phaseM,float phaseR){
     int planes=gasGiant?3:2;
-    vec3 gas=lookup4D(scatteringAtlas,scatteringGrid,scatteringEncoded,0,planes,r,mu,ms,nu,ground)*phaseR
-      +lookup4D(scatteringAtlas,scatteringGrid,scatteringEncoded,1,planes,r,mu,ms,nu,ground)*phaseM
-      +lookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,r,mu,ms,nu,ground);
-    vec3 deck=gasGiant?lookup4D(scatteringAtlas,scatteringGrid,scatteringEncoded,2,planes,r,mu,ms,nu,ground):vec3(0.0);
+    vec4 u=scatteringCoordinates(r,mu,ms,nu,ground);
+    ScatteringFootprint single=scatteringFootprint(scatteringGrid,u,ground);
+    ScatteringFootprint multiple=scatteringFootprint(multipleScatteringGrid,u,ground);
+    vec3 gas=lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,0,planes,single)*phaseR
+      +lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,1,planes,single)*phaseM
+      +lookup4DPlane(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,multiple);
+    vec3 deck=gasGiant?lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,2,planes,single):vec3(0.0);
     return CumulativeRadiance(gas,deck);
   }
   vec3 diffuseIrradiance(float r,float ms){
@@ -218,9 +239,10 @@ export function createBrunetonBaker(renderer:WebGLRenderer,resolution:OpticalTab
       vec3 priorRadiance(float r,float mu,float ms,float nu,bool ground,bool single){
         if(single){
           int planes=gasGiant?3:2;
-          vec3 v=lookup4D(singleMap,singleGrid,encoded,0,planes,r,mu,ms,nu,ground)*rayleighPhase(nu)
-             +lookup4D(singleMap,singleGrid,encoded,1,planes,r,mu,ms,nu,ground)*miePhase(nu,aerosolAsymmetry);
-          if(gasGiant)v+=meanAlbedo()*lookup4D(singleMap,singleGrid,encoded,2,planes,r,mu,ms,nu,ground);
+          ScatteringFootprint footprint=scatteringFootprint(singleGrid,scatteringCoordinates(r,mu,ms,nu,ground),ground);
+          vec3 v=lookup4DPlane(singleMap,singleGrid,encoded,0,planes,footprint)*rayleighPhase(nu)
+             +lookup4DPlane(singleMap,singleGrid,encoded,1,planes,footprint)*miePhase(nu,aerosolAsymmetry);
+          if(gasGiant)v+=meanAlbedo()*lookup4DPlane(singleMap,singleGrid,encoded,2,planes,footprint);
           return v;
         }
         return lookup4D(previousMap,multiGrid,encoded,0,1,r,mu,ms,nu,ground);
@@ -309,9 +331,13 @@ export function createBrunetonBaker(renderer:WebGLRenderer,resolution:OpticalTab
         }else{
           int component;float r,mu,ms,nu;bool ground;
           decode4D(bakeGrid,component,r,mu,ms,nu,ground);
-          if(pass==0)value=integrateRay(r,mu,ms,nu,ground,component,false);
-          else if(pass==1)value=scatteringDensity(r,mu,ms,nu);
-          else value=integrateRay(r,mu,ms,nu,ground,0,true);
+          if(pass==1)value=scatteringDensity(r,mu,ms,nu);
+          else {
+            // A single call site avoids duplicating the expensive integrator
+            // when the driver inlines it for both scattering orders.
+            bool higher=pass!=0;
+            value=integrateRay(r,mu,ms,nu,ground,higher?0:component,higher);
+          }
         }
         gl_FragColor=vec4(encodeRadiance(value,encoded),1.0);
       }

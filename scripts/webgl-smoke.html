@@ -285,12 +285,48 @@ try {
       scatteringShellCount:{value:1},atmosphereRadius:{value:1.08}},
       vertexShader:'void main(){gl_Position=vec4(position.xy,0.0,1.0);}',
       fragmentShader:'uniform float atmosphereRadius; const bool gasGiant=false; float minimumLookupRadius(){return 1.0;}\n'+brunetonLookup+
-        '\nvoid main(){float r=1.025;float mu=-.1,ms=.65,nu=.2;vec3 l=gl_FragCoord.x<1.0?lookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,r,mu,ms,nu,false):diffuseIrradiance(r,ms);gl_FragColor=vec4(l*4.0,1.0);}',
+        `
+  vec3 referenceLookup4D(sampler2D tex,vec4 grid,bool encoded,int component,int planes,
+      float r,float mu,float ms,float nu,bool ground){
+    float halfView=grid.z*.5;
+    float y=viewU(r,mu,ground)*(halfView-1.0)+(ground?0.0:halfView)+.5;
+    float x=solarU(r,ms)*(grid.x-1.0)+.5;
+    float z=radialU(r)*(grid.w-1.0),a=clamp(nu*.5+.5,0.0,1.0)*(grid.y-1.0);
+    float z0=floor(z),z1=min(z0+1.0,grid.w-1.0),a0=floor(a),a1=min(a0+1.0,grid.y-1.0);
+    float planeWidth=grid.x*grid.y;
+    vec2 dim=vec2(planeWidth*float(planes),grid.z*grid.w);
+    x+=float(component)*planeWidth;
+    vec3 p00=decodeRadiance(textureLod(tex,vec2(x+a0*grid.x,y+z0*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p01=decodeRadiance(textureLod(tex,vec2(x+a1*grid.x,y+z0*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p10=decodeRadiance(textureLod(tex,vec2(x+a0*grid.x,y+z1*grid.z)/dim,0.0).rgb,encoded);
+    vec3 p11=decodeRadiance(textureLod(tex,vec2(x+a1*grid.x,y+z1*grid.z)/dim,0.0).rgb,encoded);
+    return mix(mix(p00,p01,fract(a)),mix(p10,p11,fract(a)),fract(z));
+  }
+        void main(){
+          float r=1.025,mu=-.1,ms=.65,nu=.2;
+          vec3 l=gl_FragCoord.x<1.0?lookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,r,mu,ms,nu,false):diffuseIrradiance(r,ms);
+          bool same=true;
+          // Compare against the previous shader formula at horizon,
+          // interior and boundary coordinates in both halves of the atlas.
+          for(int i=0;i<9;i++){
+            float t=float(i)/8.0,rr=mix(1.0,atmosphereRadius,t);
+            float mm=mix(-1.0,1.0,t),ss=mix(1.0,-1.0,t),nn=2.0*t-1.0;
+            bool ground=i%2==0;
+            vec3 phaseM=vec3(.2,.4,.6);
+            vec3 expected=referenceLookup4D(scatteringAtlas,scatteringGrid,scatteringEncoded,0,2,rr,mm,ss,nn,ground)*.5
+              +referenceLookup4D(scatteringAtlas,scatteringGrid,scatteringEncoded,1,2,rr,mm,ss,nn,ground)*phaseM
+              +referenceLookup4D(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,rr,mm,ss,nn,ground);
+            vec3 actual=cumulativeScattering(rr,mm,ss,nn,ground,phaseM,.5).gas;
+            same=same&&all(lessThanEqual(abs(actual-expected),max(vec3(1e-6),abs(expected)*1e-5)));
+          }
+          gl_FragColor=vec4(l*4.0,same?1.0:0.0);
+        }`,
       depthTest:false,depthWrite:false,toneMapped:false});
     const atlasScene=new Scene(),atlasMesh=new Mesh(atlasGeometry,atlasMaterial);
     atlasMesh.frustumCulled=false;atlasScene.add(atlasMesh);
     renderer.setRenderTarget(atlasTarget);renderer.render(atlasScene,new OrthographicCamera());
     const p=new Uint8Array(8);renderer.readRenderTargetPixels(atlasTarget,0,0,2,1,p);
+    if(p[3]!==255||p[7]!==255)throw new Error('shared scattering coordinates differ from reference');
     if(Math.max(...p.slice(0,3))===0||Math.max(...p.slice(4,7))===0||gl.getError()!==gl.NO_ERROR)
       throw new Error('missing higher order scattering or diffuse irradiance: '+JSON.stringify([...p]));
     a.release();b.release();
