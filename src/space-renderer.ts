@@ -465,6 +465,15 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       policy.setMode(settings.exposureMode);
       state.configure(quality, localSceneRevision, !constrained && !sceneSystem?.blackHole
         && hdr.samplesFor(canvas.width, canvas.height) > 0);
+      if (!enteringGalaxy && progress > 0 && local && sceneSystem && !sceneSystem.blackHole) {
+        // Use the final system origin and FOV even during the scale flight.
+        // Keep displaying the ordinary volume pass until the complete map
+        // is available; a partial panorama never becomes visible.
+        const targetSky = systemGalaxyFrame(local.camera, sceneSystem.position, width, height, false);
+        const preparation = galaxyLayer.prepareAngularSky(targetSky, state.volumeBudget);
+        if (preparation === 'pending') invalidate();
+        else if (preparation === 'completed') state.revision = ++localSceneRevision;
+      }
       hdr.configure(settings, state.timeMs, cameraMoving, state.galaxyWeight);
       reusedCapture = drawScene(state);
       const postStarted = profile ? performance.now() : 0;
