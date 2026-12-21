@@ -7,6 +7,7 @@ import {
 import type { GalaxyFrame } from './galaxy-camera';
 import { gpuInputsEqual, diffuseViewKey } from './galaxy-cache-key';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
+import { createGalaxyGraph } from './engine/rendering/graph/galaxy-graph';
 import { armMapRadius, armMapSize, spiralDensityMap } from './galaxy-arms';
 import { galacticMedium } from './galaxy-medium';
 import { galaxySupport } from './galaxy-support';
@@ -22,6 +23,7 @@ const pi = '3.141592653589793';
 
 export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { value: number }, skyGain: { value: number }, pointGain: { value: number }) {
   const targets = targetRegistryFor(renderer);
+  const graph = createGalaxyGraph();
   const camera = new PerspectiveCamera(48, 1, .000002, 850000);
   const scene = new Scene();
   const volumeScene = new Scene();
@@ -882,97 +884,117 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     get totalStars() { return starVisibility.count; },
     draw(frame: GalaxyFrame, density: number, overview = false,
       pixelBudget = overview ? 1_100_000 : 220000, startup = false, fixedObserver = false) {
-      bakeReferenceTransmission();
-      placeObserver(...frame.position);
-      if (observerCache.length && !observerTransmissionReady.value) {
-        stableObserverDraws = startup ? 3 : stableObserverDraws + 1;
-        bakeObserverTransmission();
-      }
-      const [x, y] = frame.center ?? [.5, .5];
-      angularSky.value = fixedObserver;
-      const last = cachedView;
-      const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget && last.fixedObserver === fixedObserver
-        && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
-        && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
-        && frame.position.every((value, i) => value === last.frame.position[i])
-        && frame.forward.every((value, i) => Math.abs(value - last.frame.forward[i]) < 1e-9)
-        && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
-      if (!sameView) {
-        // Only performance passes may use history. For small translations
-        // of exterior overview cameras, the shader additionally checks the
-        // entire chord's parallax, physical footprint and length.
-        const sameObserver = !!last && frame.position.every((value, i) => value === last.frame.position[i]);
-        // A lower bound on Euclidean distance to the ellipsoid: multiply
-        // the distance in scaled space by its shortest semiaxis.
-        const clearance = (p: Vec3) => (Math.hypot(p[0] / 76000, p[1] / 14500, p[2] / 76000) - 1) * 14500;
-        const translation = !!last && !sameObserver && overview
-          && Math.abs(frame.forward[1]) > .2 && Math.abs(last.frame.forward[1]) > .2
-          && Math.hypot(...frame.position.map((value, i) => value - last.frame.position[i]))
-            <= .015 * Math.min(clearance(frame.position), clearance(last.frame.position));
-        const reproject = !!last && historyFresh && (sameObserver || translation) && pixelBudget < (overview ? 1_100_000 : 220000)
-          && last.pixelBudget === pixelBudget && last.overview === overview && last.density === density
-          && last.frame.width === frame.width && last.frame.height === frame.height
-          && last.frame.verticalFov === frame.verticalFov
-          && frame.forward.reduce((sum, value, i) => sum + value * last.frame.forward[i], 0) > .99
-          && frame.up.reduce((sum, value, i) => sum + value * last.frame.up[i], 0) > .99;
-        historyTranslated.value = reproject && translation;
-        if (reproject && last) {
-          historyObserver.value.set(...last.frame.position);
-          historyDelta.value.set(frame.position[0] - last.frame.position[0],
-            frame.position[1] - last.frame.position[1], frame.position[2] - last.frame.position[2]);
-          historyProjection.value.copy(camera.projectionMatrix);
-          historyInverseProjection.value.copy(projectionToView.value);
-          historyWorldToView.value.copy(galaxyToView.value);
-        }
-        panorama.value = false;
-        pixelRatio.value = density;
-        // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
-        pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
-        camera.fov = frame.verticalFov;
-        camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
-        camera.position.set(...frame.position);
-        camera.up.set(...frame.up);
-        camera.lookAt(target.set(...frame.forward).add(camera.position));
-        camera.updateMatrixWorld();
-        galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
-        projectionToView.value.copy(camera.projectionMatrixInverse);
-        viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
-        cullStars(frame);
-        if (fixedObserver) {
-          sampleAngularSky(frame, pixelBudget);
-          diffuseKey = undefined;
-        } else {
-          // The volume shader sees Float32 origin and matrices, not the
-          // high/low position used by the star vertex shader.
-          const key = diffuseViewKey(frame.position, projectionToView.value.elements,
-            viewToGalaxy.value.elements, frame.width * density, frame.height * density, overview, pixelBudget);
-          if (!diffuseKey || !gpuInputsEqual(key, diffuseKey)) {
-            renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
-            diffuseKey = key;
+      let changed = false, reproject = false;
+      graph.execute({
+        reference: bakeReferenceTransmission,
+        observer() {
+          placeObserver(...frame.position);
+          if (observerCache.length && !observerTransmissionReady.value) {
+            stableObserverDraws = startup ? 3 : stableObserverDraws + 1;
+            bakeObserverTransmission();
           }
-        }
-        cachedView = { frame, density, overview, pixelBudget, fixedObserver };
-      }
-      renderer.render(scene, camera);
+        },
+        prepareView() {
+          const [x, y] = frame.center ?? [.5, .5];
+          angularSky.value = fixedObserver;
+          const last = cachedView;
+          const sameView = last && last.density === density && last.overview === overview && last.pixelBudget === pixelBudget && last.fixedObserver === fixedObserver
+            && last.frame.width === frame.width && last.frame.height === frame.height && last.frame.verticalFov === frame.verticalFov
+            && (last.frame.center?.[0] ?? .5) === x && (last.frame.center?.[1] ?? .5) === y
+            && frame.position.every((value, i) => value === last.frame.position[i])
+            && frame.forward.every((value, i) => Math.abs(value - last.frame.forward[i]) < 1e-9)
+            && frame.up.every((value, i) => Math.abs(value - last.frame.up[i]) < 1e-9);
+          changed = !sameView;
+          if (changed) {
+            // Only performance passes may use history. For small translations
+            // of exterior overview cameras, the shader additionally checks the
+            // entire chord's parallax, physical footprint and length.
+            const sameObserver = !!last && frame.position.every((value, i) => value === last.frame.position[i]);
+            // A lower bound on Euclidean distance to the ellipsoid: multiply
+            // the distance in scaled space by its shortest semiaxis.
+            const clearance = (p: Vec3) => (Math.hypot(p[0] / 76000, p[1] / 14500, p[2] / 76000) - 1) * 14500;
+            const translation = !!last && !sameObserver && overview
+              && Math.abs(frame.forward[1]) > .2 && Math.abs(last.frame.forward[1]) > .2
+              && Math.hypot(...frame.position.map((value, i) => value - last.frame.position[i]))
+                <= .015 * Math.min(clearance(frame.position), clearance(last.frame.position));
+            reproject = !!last && historyFresh && (sameObserver || translation) && pixelBudget < (overview ? 1_100_000 : 220000)
+              && last.pixelBudget === pixelBudget && last.overview === overview && last.density === density
+              && last.frame.width === frame.width && last.frame.height === frame.height
+              && last.frame.verticalFov === frame.verticalFov
+              && frame.forward.reduce((sum, value, i) => sum + value * last.frame.forward[i], 0) > .99
+              && frame.up.reduce((sum, value, i) => sum + value * last.frame.up[i], 0) > .99;
+            historyTranslated.value = reproject && translation;
+            if (reproject && last) {
+              historyObserver.value.set(...last.frame.position);
+              historyDelta.value.set(frame.position[0] - last.frame.position[0],
+                frame.position[1] - last.frame.position[1], frame.position[2] - last.frame.position[2]);
+              historyProjection.value.copy(camera.projectionMatrix);
+              historyInverseProjection.value.copy(projectionToView.value);
+              historyWorldToView.value.copy(galaxyToView.value);
+            }
+            panorama.value = false;
+            pixelRatio.value = density;
+            // The largest sprite is under six CSS pixels wide. Allow for pixel rounding.
+            pointClipMargin.value.set(8 / frame.width, 8 / frame.height);
+            camera.fov = frame.verticalFov;
+            camera.setViewOffset(frame.width, frame.height, (.5 - x) * frame.width, (.5 - y) * frame.height, frame.width, frame.height);
+            camera.position.set(...frame.position);
+            camera.up.set(...frame.up);
+            camera.lookAt(target.set(...frame.forward).add(camera.position));
+            camera.updateMatrixWorld();
+            galaxyToView.value.setFromMatrix4(camera.matrixWorldInverse);
+            projectionToView.value.copy(camera.projectionMatrixInverse);
+            viewToGalaxy.value.setFromMatrix4(camera.matrixWorld);
+            cullStars(frame);
+          }
+        },
+        integrate() {
+          if (!changed) return;
+            if (fixedObserver) {
+              sampleAngularSky(frame, pixelBudget);
+              diffuseKey = undefined;
+            } else {
+              // The volume shader sees Float32 origin and matrices, not the
+              // high/low position used by the star vertex shader.
+              const key = diffuseViewKey(frame.position, projectionToView.value.elements,
+                viewToGalaxy.value.elements, frame.width * density, frame.height * density, overview, pixelBudget);
+              if (!diffuseKey || !gpuInputsEqual(key, diffuseKey)) {
+                renderVolume(frame.width * density, frame.height * density, overview, pixelBudget, reproject);
+                diffuseKey = key;
+              }
+            }
+          cachedView = { frame, density, overview, pixelBudget, fixedObserver };
+        },
+        composite() { renderer.render(scene, camera); },
+      });
     },
     drawPanorama(position: Vec3) {
-      diffuseKey = undefined;
-      bakeReferenceTransmission();
-      cachedView = undefined;
-      historyFresh = false;
-      historyTranslated.value = false;
-      panorama.value = true;
-      angularSky.value = false;
-      pixelRatio.value = 1;
-      placeObserver(...position);
-      const output = renderer.getRenderTarget();
-      renderVolume(output?.width ?? 2048, output?.height ?? 1024);
-      // Only diffuse radiance belongs in the spherical background texture.
-      dots.visible = false;
-      try { renderer.render(scene, camera); }
-      finally { dots.visible = true; }
+      graph.execute({
+        reference: bakeReferenceTransmission,
+        observer() { placeObserver(...position); },
+        prepareView() {
+          diffuseKey = undefined;
+          cachedView = undefined;
+          historyFresh = false;
+          historyTranslated.value = false;
+          panorama.value = true;
+          angularSky.value = false;
+          pixelRatio.value = 1;
+        },
+        integrate() {
+          const output = renderer.getRenderTarget();
+          renderVolume(output?.width ?? 2048, output?.height ?? 1024);
+        },
+        composite() {
+          // Only diffuse radiance belongs in the spherical background texture.
+          dots.visible = false;
+          try { renderer.render(scene, camera); }
+          finally { dots.visible = true; }
+        },
+      });
     },
     dispose() {
+      graph.reset();
       diffuseKey = undefined;
       cachedView = undefined;
       referenceReady = false;
