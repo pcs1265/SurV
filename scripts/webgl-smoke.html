@@ -43,7 +43,9 @@ try {
   const baseline = capture(110001);
   if (layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('baseline quality mismatch');
   const directVolumeBytes=layer.volumeTargetBytes;
+  const directPrograms=renderer.info.programs.length;
   const checker = capture(110000);
+  if(renderer.info.programs.length!==directPrograms)throw new Error('checkerboard compiled a separate volume program');
   const checkerVolumeBytes=layer.volumeTargetBytes;
   if(checkerVolumeBytes!==directVolumeBytes+Math.ceil(33/2)*25*(directVolumeBytes/(33*25)))throw new Error('checker scratch size');
   if (!layer.volumeCheckerboard || layer.volumeSampleCount !== 64) throw new Error('checkerboard not selected');
@@ -66,7 +68,9 @@ try {
   const translatedBaseline = capture(110001, translated);
   capture(1100000, frame);
   capture(110001, frame);
+  const beforeHistoryPrograms=renderer.info.programs.length;
   const translatedHistory = capture(110001, translated);
+  if(renderer.info.programs.length!==beforeHistoryPrograms)throw new Error('history compiled a separate volume program');
   if (!layer.volumeTranslatedReprojection) throw new Error('small exterior translation not selected');
   if(layer.volumeTargetBytes!==2*directVolumeBytes)throw new Error('history scratch size');
   let translationError = 0, translationPeak = 0;

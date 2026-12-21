@@ -431,7 +431,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   volumeGeometry.setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   const volumeSamples = { value: 96 };
   const reuseVolumeHistory = { value: false };
-  const historySource = { value: null as Texture | null };
+  const volumeReuseSource = { value: null as Texture | null };
   const historyProjection = { value: new Matrix4() };
   const historyInverseProjection = { value: new Matrix4() };
   const historyWorldToView = { value: new Matrix3() };
@@ -441,13 +441,13 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
   const historyTranslated = { value: false };
   // Stage 1 integrates a packed checkerboard (one invocation per retained
   // pixel); stage 2 reconstructs or directly integrates each missing pixel.
-  const checkerSource = { value: null as Texture | null };
+  const volumePath = { value: 0 };
   const checkerSize = { value: new Vector2(1, 1) };
   const volumeMaterial = new ShaderMaterial({
-    defines: { PACKED_SKY: halfFloat ? 0 : 1, VOLUME_PATH: 0 },
+    defines: { PACKED_SKY: halfFloat ? 0 : 1 },
     uniforms: { ...medium, origin, projectionToView, viewToGalaxy, panorama, volumeSamples,
-      reuseVolumeHistory, historySource, historyProjection, historyInverseProjection, historyWorldToView, historySize, historyObserver, historyDelta, historyTranslated,
-      checkerSource, checkerSize },
+      volumePath, volumeReuseSource, historyProjection, historyInverseProjection, historyWorldToView, historySize, historyObserver, historyDelta, historyTranslated,
+      checkerSize },
     depthTest: false,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -463,8 +463,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform mat3 viewToGalaxy;
       uniform bool panorama;
       uniform int volumeSamples;
-      uniform bool reuseVolumeHistory;
-      uniform highp sampler2D historySource;
+      uniform int volumePath;
+      uniform highp sampler2D volumeReuseSource;
       uniform mat4 historyProjection;
       uniform mat4 historyInverseProjection;
       uniform mat3 historyWorldToView;
@@ -472,7 +472,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       uniform vec3 historyObserver;
       uniform vec3 historyDelta;
       uniform bool historyTranslated;
-      uniform highp sampler2D checkerSource;
       uniform vec2 checkerSize;
       varying vec2 screenPoint;
       ${galacticMedium}
@@ -481,9 +480,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         ${samplePackedRadiance}
       #endif
 
-      #if VOLUME_PATH == 1
       vec3 historyTexel(ivec2 cell) {
-        vec4 stored = texelFetch(historySource, cell, 0);
+        vec4 stored = texelFetch(volumeReuseSource, cell, 0);
         #if PACKED_SKY == 1
           return decodePackedRadiance(stored);
         #else
@@ -559,7 +557,6 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         return true;
       }
 
-      #endif
       vec3 volumeRay(vec2 screen) {
         if (panorama) {
           float longitude = ${pi} * screen.x;
@@ -587,9 +584,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         #endif
       }
 
-      #if VOLUME_PATH == 3
       vec4 checkerTexel(ivec2 cell) {
-        return texelFetch(checkerSource, ivec2(cell.x / 2, cell.y), 0);
+        return texelFetch(volumeReuseSource, ivec2(cell.x / 2, cell.y), 0);
       }
 
       // Missing samples are reconstructed only where all four directly
@@ -611,15 +607,11 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         return true;
       }
 
-      #endif
       void main() {
         vec2 screen = screenPoint;
         vec3 radiance;
-        #if VOLUME_PATH >= 2
         ivec2 cell = ivec2(gl_FragCoord.xy);
-        #endif
-        #if VOLUME_PATH == 3
-        {
+        if (volumePath == 3) {
           if ((cell.x + cell.y) % 2 == 0) {
             gl_FragColor = checkerTexel(cell);
             return;
@@ -629,44 +621,31 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
             return;
           }
         }
-        #endif
-        #if VOLUME_PATH == 2
-        {
+        if (volumePath == 2) {
           cell.x = 2 * cell.x + (cell.y % 2);
           if (cell.x >= int(checkerSize.x)) { gl_FragColor = vec4(0.0); return; }
           screen = (vec2(cell) + 0.5) * (2.0 / checkerSize) - 1.0;
         }
-        #endif
         vec3 ray = volumeRay(screen);
         float pixelAngle;
-        #if VOLUME_PATH >= 2
-        {
+        if (volumePath >= 2) {
           // Both passes use the FULL grid footprint, not the staggered
           // packed texture's derivatives. Match the 2x2 derivative quad.
           vec2 delta = 2.0 / checkerSize;
           vec2 signStep = vec2(1 - 2 * (cell.x % 2), 1 - 2 * (cell.y % 2));
           pixelAngle = max(length(volumeRay(screen + vec2(delta.x * signStep.x, 0.0)) - ray),
             length(volumeRay(screen + vec2(0.0, delta.y * signStep.y)) - ray));
+        } else {
+          pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
         }
-        #else
-        pixelAngle = max(length(dFdx(ray)), length(dFdy(ray)));
-        #endif
-        #if VOLUME_PATH == 1
-        if (!tryVolumeHistory(ray, pixelAngle, radiance))
-        #endif
+        if (volumePath != 1 || !tryVolumeHistory(ray, pixelAngle, radiance))
           radiance = galaxyRadiance(origin, ray, pixelAngle, volumeSamples);
         gl_FragColor = encodeVolume(radiance);
       }
     `,
   });
-  // Compile separate paths from one shared integrator. No history or
-  // checkerboard control flow/samplers are active in a direct pass.
-  const volumeMaterials = [volumeMaterial, ...[1, 2, 3].map(path => {
-    const material = volumeMaterial.clone();
-    material.uniforms = volumeMaterial.uniforms;
-    material.defines = { ...volumeMaterial.defines, VOLUME_PATH: path };
-    return material;
-  })];
+  // One program for all four draw-uniform paths. The integrator and
+  // reconstruction equations are shared without repeated driver compilation.
   const volume = new Mesh(volumeGeometry, volumeMaterial);
   volume.frustumCulled = false;
   volumeScene.add(volume);
@@ -795,7 +774,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       spareVolumeTarget.dispose();
       scratchAllocated = false;
     }
-    historySource.value = useHistory ? spareVolumeTarget.texture : null;
+    volumeReuseSource.value = useHistory ? spareVolumeTarget.texture : null;
     reuseVolumeHistory.value = useHistory;
     historyFresh = false;
     usedCheckerboard = false;
@@ -806,20 +785,21 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
         // History and checkerboard never run in the same pass.
         spareVolumeTarget.setSize(Math.ceil(targetWidth / 2), targetHeight);
         scratchAllocated = true;
-        volume.material = volumeMaterials[2];
+        volumePath.value = 2;
+        volumeReuseSource.value = null;
         renderer.setRenderTarget(spareVolumeTarget);
         renderer.render(volumeScene, camera);
-        checkerSource.value = spareVolumeTarget.texture;
+        volumeReuseSource.value = spareVolumeTarget.texture;
       }
-      volume.material = volumeMaterials[checker ? 3 : useHistory ? 1 : 0];
+      volumePath.value = checker ? 3 : useHistory ? 1 : 0;
       renderer.setRenderTarget(volumeTarget);
       renderer.render(volumeScene, camera);
       skyMaterial.uniforms.source.value = volumeTarget.texture;
       historyFresh = !useHistory && !checker;
       usedCheckerboard = checker;
     } finally {
-      volume.material = volumeMaterial;
-      checkerSource.value = null;
+      volumePath.value = 0;
+      volumeReuseSource.value = null;
       renderer.setRenderTarget(previous, face, level);
     }
   }
@@ -838,6 +818,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       angularTarget.setSize(size, size / 2);
       volumeSamples.value = samples;
       panorama.value = true;
+      volumePath.value = 0;
+      volumeReuseSource.value = null;
       try {
         renderer.setRenderTarget(angularTarget);
         renderer.render(volumeScene, camera);
@@ -875,14 +857,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
     lensedStars,
     prepareResources: bakeReferenceTransmission,
     shaderJobs() {
-      const jobs = volumeMaterials.map(material => ({
-        name: '은하 성간 물질',
-        compile: () => {
-          volume.material = material;
-          try { return renderer.compileAsync(volumeScene, camera); }
-          finally { volume.material = volumeMaterial; }
-        },
-      }));
+      const jobs = [{ name: '은하 성간 물질', compile: () => renderer.compileAsync(volumeScene, camera) }];
       jobs.push(
         { name: '은하', compile: () => renderer.compileAsync(scene, camera) },
         { name: '은하 기준 좌표', compile: () => renderer.compileAsync(referenceScene, referenceCamera) },
@@ -1003,7 +978,8 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       bulgeTexture.dispose();
       historyFresh = false;
       reuseVolumeHistory.value = false;
-      historySource.value = null;
+      volumePath.value = 0;
+      volumeReuseSource.value = null;
       volumeTarget.dispose();
       spareVolumeTarget.dispose();
       angularTarget.dispose();
@@ -1017,7 +993,7 @@ export function createGalaxyLayer(renderer: WebGLRenderer, radianceScale: { valu
       catalogMaterial.dispose();
       lensedStars.dispose();
       volumeGeometry.dispose();
-      for (const material of volumeMaterials) material.dispose();
+      volumeMaterial.dispose();
     },
   };
 }
