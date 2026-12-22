@@ -9,7 +9,7 @@ export interface TerrainTileRequest{
   readonly tile:TerrainTileId;
   readonly size:number;
   readonly gutter?:number;
-  readonly mesh?:{radiusMeters:number;segments:number};
+  readonly mesh?:{radiusMeters:number;segments:number;skirt?:boolean};
 }
 export type TerrainTileResult={id:number;tile:ReturnType<typeof createTerrainTile>;mesh?:TerrainPatchMesh}|{id:number;error:string};
 const ready=prepareOptionalWasm();
@@ -17,7 +17,7 @@ self.addEventListener('message',async({data}:MessageEvent<TerrainTileRequest>)=>
   try{
     await ready;
     const tile=createTerrainTile(data.appearance,data.tile,data.size,undefined,data.gutter);
-    const mesh=data.mesh?createTerrainPatchMesh(tile,data.size,data.gutter??0,data.mesh.radiusMeters,data.mesh.segments):undefined;
+    const mesh=data.mesh?createTerrainPatchMesh(tile,data.size,data.gutter??0,data.mesh.radiusMeters,data.mesh.segments,data.mesh.skirt):undefined;
     const result:TerrainTileResult={id:data.id,tile,mesh};
     self.postMessage(result,{transfer:[tile.surface.buffer,...(tile.liquid?[tile.liquid.buffer]:[]),...(mesh?[mesh.positions.buffer,mesh.indices.buffer]:[])]});
   }catch(error){

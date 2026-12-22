@@ -4,6 +4,7 @@ import type {PlanetAppearance,Vec3} from '../../../../space-scene';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageRows,terrainPageSize,terrainPageGutter,terrainPageStorageSize,terrainPageSlots,terrainPageTargetLevel,terrainPageLevel} from '../../../streaming/terrain-pages';
 import {terrainTileKey,type TerrainTileId} from '../../../streaming/terrain-tiles';
+import {terrainPatchCounts} from '../../../streaming/terrain-mesh';
 import {terrainPatchGeometry,type ResidentTerrainPatch} from './terrain-patch-layer';
 import type {TerrainTileRequest,TerrainTileResult} from '../../../streaming/terrain-tile-worker';
 
@@ -14,7 +15,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
   let atlas:DataArrayTexture|undefined,liquidAtlas:DataArrayTexture|undefined,pages:DataTexture|undefined;
   let owner:string|undefined,appearance:PlanetAppearance|undefined,patchRadius=0;
   const patches=new Map<number,ResidentTerrainPatch>();
-  const patchSegments=64;
+  const patchSegments=64,patchCounts=terrainPatchCounts(patchSegments,true);
   function dropPatch(slot:number){patches.get(slot)?.geometry.dispose();patches.delete(slot);}
   let demand:TerrainTileId[]=[],wanted=new Set<string>();
   let worker:Worker|undefined,serial=0,job:TerrainTileRequest|undefined,result:TerrainTileResult|undefined;
@@ -58,13 +59,13 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
         next.onerror=fail;next.onmessageerror=fail;
       }
       job={id:++serial,appearance:appearance!,tile,size:terrainPageSize,gutter:terrainPageGutter,
-        mesh:patchRadius>0&&tile.level===terrainPageLevel?{radiusMeters:patchRadius,segments:patchSegments}:undefined};
+        mesh:patchRadius>0&&tile.level===terrainPageLevel?{radiusMeters:patchRadius,segments:patchSegments,skirt:true}:undefined};
       worker.postMessage(job);
     }catch{unavailable=true;cancel();}
   }
   return {
     get bytes(){return atlas?stride*terrainPageSlots*2+table.bytes.byteLength+(liquidAtlas?liquidStride*terrainPageSlots:0)
-      +patches.size*((patchSegments+1)**2*12+patchSegments**2*24):0;},
+      +patches.size*(patchCounts.vertices*12+patchCounts.indices*4):0;},
     get patches(){return [...patches.values()].filter(p=>wanted.has(terrainTileKey(p.id)));},
     get textures(){return table.count&&atlas&&pages?{atlas,pages,liquidAtlas}:undefined;},
     get owner(){return owner;},
@@ -87,7 +88,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
           if(!wanted.has(key))return;
           if('error' in ready||ready.tile.size!==terrainPageStorageSize||terrainTileKey(ready.tile.id)!==key||ready.tile.surface.length!==stride||
             (appearance?.terrain==='ocean'?ready.tile.liquid?.length!==liquidStride:ready.tile.liquid!==undefined)||
-            (current.mesh&&(!ready.mesh||ready.mesh.positions.length!==(patchSegments+1)**2*3||ready.mesh.indices.length!==patchSegments**2*6))){
+            (current.mesh&&(!ready.mesh||ready.mesh.positions.length!==patchCounts.vertices*3||ready.mesh.indices.length!==patchCounts.indices))){
             failed.add(key);wake();return;
           }
           const slot=table.allocate(current.tile,wanted);if(slot===undefined)return;

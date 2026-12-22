@@ -45,12 +45,15 @@ function direction(id:TerrainTileId,u:number,v:number):Vec3{
   // Inverse of the surface shader's body-to-texture transform.
   return [z,-y,x];
 }
-export function createTerrainPatchMesh(tile:TerrainHeightPayload,coreSize:number,gutter:number,radiusMeters:number,segments=32):TerrainPatchMesh{
+export function terrainPatchCounts(segments:number,skirt=false){
+  return {vertices:(segments+1)**2+(skirt?4*segments:0),indices:segments**2*6+(skirt?4*segments*6:0)};
+}
+export function createTerrainPatchMesh(tile:TerrainHeightPayload,coreSize:number,gutter:number,radiusMeters:number,segments=32,skirt=false):TerrainPatchMesh{
   if(!Number.isFinite(radiusMeters)||radiusMeters<=0||!Number.isInteger(segments)||segments<1||segments>256)
     throw RangeError('Invalid terrain mesh dimensions');
   const heightAt=createTerrainHeightField(tile,coreSize,gutter);
   const center=direction(tile.id,.5,.5),anchorMeters:Vec3=[center[0]*radiusMeters,center[1]*radiusMeters,center[2]*radiusMeters];
-  const width=segments+1,positions=new Float32Array(width*width*3),indices=new Uint32Array(segments*segments*6);
+  const width=segments+1,counts=terrainPatchCounts(segments,skirt),positions=new Float32Array(counts.vertices*3),indices=new Uint32Array(counts.indices);
   for(let y=0;y<width;y++)for(let x=0;x<width;x++){
     const u=x/segments,v=y/segments,n=direction(tile.id,u,v),height=heightAt(u,v)*terrainRelief.heightScale;
     const r=radiusMeters*(1+height),k=(y*width+x)*3;
@@ -61,6 +64,24 @@ export function createTerrainPatchMesh(tile:TerrainHeightPayload,coreSize:number
     const i=y*width+x;
     // Cube face coordinates increase downward; reverse the winding.
     indices.set([i,i+width,i+1,i+1,i+width,i+width+1],k);k+=6;
+  }
+  if(skirt){
+    // Visual closure between a displaced patch and the reference sphere.
+    // Preserve all physical surface vertices/triangles. The skirt is
+    // appended, never consulted by terrainPatchContact. A small inward
+    // margin crosses the close-range reference sphere's tessellation.
+    const boundary:number[]=[];
+    for(let i=0;i<segments;i++)boundary.push(i*width);
+    for(let i=0;i<segments;i++)boundary.push(segments*width+i);
+    for(let i=0;i<segments;i++)boundary.push((segments-i)*width+segments);
+    for(let i=0;i<segments;i++)boundary.push(segments-i);
+    const lowerStart=width*width;
+    for(let i=0;i<boundary.length;i++){
+      const top=boundary[i],x=top%width,y=Math.floor(top/width),n=direction(tile.id,x/segments,y/segments);
+      for(let axis=0;axis<3;axis++)positions[(lowerStart+i)*3+axis]=n[axis]*radiusMeters*.998-anchorMeters[axis];
+      const next=(i+1)%boundary.length,a=top,b=boundary[next],c=lowerStart+i,d=lowerStart+next;
+      indices.set([b,a,c,b,c,d],k);k+=6;
+    }
   }
   return {anchorMeters,positions,indices};
 }

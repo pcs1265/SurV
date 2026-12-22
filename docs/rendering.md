@@ -206,3 +206,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 ## 지표 접촉 질의
 
 - queryTerrainContact(bodyId,position,offsetMeters) 는 현재 활성 변위 패치의 실제 Float32 정점과 index triangle에 대한 body-fixed radial intersection을 반환한다. 현재 body 위치와 회전을 반영하며 결과는 body-fixed point/normal, signed radial altitude, system anchor + rotated metric offset 및 world normal을 포함한다. cube face grid를 이용해 인접 cell만 검사한다. 결과가 undefined인 경우 미준비/비활성 지형이며, 충돌 가능 여부를 추정하지 않는다. 아직 rigid-body sweep, 마찰, 착륙 제어 또는 물리 시간 동기화는 제공하지 않는다. 질의는 마지막 활성화된 render patch 집합을 사용하며 기준 구면을 충돌 메시로 취급하지 않는다.
+
+- 실험적 변위 패치의 가장자리는 원래 surface triangles 뒤에 reference sphere 안쪽까지 이어지는 visual skirt를 추가한다. 동일 정점/높이 및 삼각형을 유지하고, skirt의 vertex/index payload를 GPU 예산에 포함한다. 접촉 질의는 최초 core triangles만 검사한다. 이 방식은 준비된 level 4 패치와 기준 구면 사이 노출된 단면을 가리는 1차 대응이며 실제 coarse/fine 지형 연속성, cube seam stitching 및 지질학적으로 정확한 경계 벽을 보장하지 않는다.

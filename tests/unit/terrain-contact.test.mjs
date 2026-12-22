@@ -36,3 +36,19 @@ test('shared edge and unprepared regions do not return fabricated contacts',()=>
  assert.equal(terrainPatchContact(a,am,segments,far),undefined);
  assert.equal(terrainPatchContact(a,am,segments,[0,0,0]),undefined);
 });
+
+test('visual skirts close the reference-sphere boundary without modifying physical triangles or contact',()=>{
+ const id={face:4,level:4,x:8,y:8},surface=new Uint16Array(size*size*4);
+ for(let i=3;i<surface.length;i+=4)surface[i]=0x3800;
+ const tile={id,size,surface},plain=createTerrainPatchMesh(tile,core,gutter,radius,segments);
+ const skirt=createTerrainPatchMesh(tile,core,gutter,radius,segments,true);
+ assert.deepEqual(skirt.positions.subarray(0,plain.positions.length),plain.positions);
+ assert.deepEqual(skirt.indices.subarray(0,plain.indices.length),plain.indices);
+ assert.equal(skirt.positions.length-plain.positions.length,4*segments*3);
+ assert.equal(skirt.indices.length-plain.indices.length,4*segments*6);
+ for(let i=plain.positions.length/3;i<skirt.positions.length/3;i++)
+   assert.ok(Math.abs(Math.hypot(...point(skirt,i))-radius*.998)<.1);
+ assert.ok(skirt.indices.every(i=>i<skirt.positions.length/3));
+ const q=point(plain,segments);
+ assert.deepEqual(terrainPatchContact(id,skirt,segments,q),terrainPatchContact(id,plain,segments,q));
+});
