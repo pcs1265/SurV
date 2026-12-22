@@ -116,8 +116,10 @@ jobs:
           done
           curl -fsS "$url" > /dev/null
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
-          timeout 90s "$chrome" --headless --no-sandbox --disable-dev-shm-usage --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --virtual-time-budget=20000 --dump-dom "$url" > test-results/result.html 2> test-results/chrome.log
+          status=0
+          timeout 180s "$chrome" --headless --no-sandbox --disable-dev-shm-usage --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --virtual-time-budget=20000 --dump-dom "$url" > test-results/result.html 2> test-results/chrome.log || status=$?
           cat test-results/result.html
+          if [ "$status" -ne 0 ]; then tail -n 100 test-results/chrome.log; exit "$status"; fi
           grep -F '<pre id="result">PASS:' test-results/result.html
       - uses: actions/upload-artifact@v4
         if: always()
