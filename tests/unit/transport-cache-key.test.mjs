@@ -39,3 +39,39 @@ test('solid surface changes do not invalidate a transport bake that cannot sampl
  const weatherUpdated=transportInputKey(uniforms);
  uniforms.centerInView.value.z=-11;assert.notEqual(transportInputKey(uniforms),weatherUpdated);
 });
+
+
+import {planetPassDefines} from '../../src/planet-shaders.ts';
+test('atlas bake ignores composite-only shadow and projection changes but retains optical inputs',()=>{
+ const defs=planetPassDefines([],false,true).bake;
+ const u={perspective:{value:true},centerInView:{value:new Vector3(0,0,-10)},bodyRadius:{value:1},
+   planetProjection:{value:new Matrix3()},planetInverseProjection:{value:new Matrix3()},planetViewportSize:{value:[1,1]},
+   bodySunDirection:{value:[new Vector3(1,0,0)]},eclipseCount:{value:[0,0]},eclipseStar:{value:[1,2]},
+   eclipseDisk:{value:[0,0,0,0]},ringBounds:{value:new Vector3()},ringTransmissionMap:{value:new Texture()},
+   shadowPixelSize:{value:.01},sunDirection:{value:[new Vector3(1,0,0)]},scatteringAtlas:{value:new Texture()}};
+ const key=transportInputKey(u,defs);
+ u.planetProjection.value.elements[0]=2;u.planetInverseProjection.value.elements[0]=.5;u.planetViewportSize.value=[800,600];
+ u.bodySunDirection.value[0].z=1;u.eclipseCount.value=[1,0];u.eclipseStar.value=[2,3];u.eclipseDisk.value=[1,2,3,4];
+ u.ringBounds.value.y=2;u.ringTransmissionMap.value.needsUpdate=true;u.shadowPixelSize.value=.005;
+ assert.equal(transportInputKey(u,defs),key);
+ u.centerInView.value.z=-11;assert.notEqual(transportInputKey(u,defs),key);
+ const next=transportInputKey(u,defs);u.sunDirection.value[0].y=1;assert.notEqual(transportInputKey(u,defs),next);
+ const next2=transportInputKey(u,defs);u.scatteringAtlas.value.needsUpdate=true;assert.notEqual(transportInputKey(u,defs),next2);
+});
+test('clear solid atlas is body-spin independent; dynamic and gas media retain orientation',()=>{
+ const clear=planetPassDefines([],false,true).bake,gas=planetPassDefines([],true,true).bake;
+ const diffuse=planetPassDefines([],false,true,true).bake;
+ const dynamic=planetPassDefines([{kind:'cloud'}],false,true).bake;
+ const u={perspective:{value:false},bodyRadius:{value:1},centerInView:{value:new Vector3(0,0,-10)},
+   viewToBody:{value:new Matrix3()},viewToMagnetic:{value:new Matrix3()},cloudRotation:{value:[1,0]},
+   weatherMap:{value:new Texture()},diffuseAurora:{value:new Vector3()},atmosphereAtlasFrame:{value:new Matrix3()}};
+ const variants=[clear,gas,diffuse,dynamic],keys=variants.map(d=>transportInputKey(u,d));
+ u.viewToBody.value.elements[0]=.5;u.cloudRotation.value=[0,1];u.weatherMap.value.needsUpdate=true;
+ for(let i=0;i<variants.length;i++){
+   const next=transportInputKey(u,variants[i]);
+   if(i===0)assert.equal(next,keys[i]);else assert.notEqual(next,keys[i]);
+ }
+ const before=transportInputKey(u,clear);
+ u.centerInView.value.z=-100;u.bodyRadius.value=2;assert.equal(transportInputKey(u,clear),before);
+ u.atmosphereAtlasFrame.value.elements[0]=.5;assert.notEqual(transportInputKey(u,clear),before);
+});

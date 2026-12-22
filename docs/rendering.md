@@ -221,3 +221,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 지형 LOD planner는 각 tier에서 승급 가능한 후보만 정렬하며, service당 동일 resident snapshot을 재사용한다. trim이 필요하지 않을 때 victim 정렬을 생략한다. 기존 할당 알고리즘과 정확히 동일한 순서/target/byte 결과를 비교하는 회귀 테스트를 추가한다. 성능 측정이나 품질 변경은 없다.
 
 - 대기 transport cache key는 bake shader에 등장하지 않는 solid surface map/액체/thermal/horizon 입력을 제외한다. gas deck terrain, weather, optical LUT, geometry는 종전대로 비교한다. 지형 업그레이드와 horizon 완성만으로 transport를 다시 bake하지 않으며, GLSL에 해당 이름이 새로 등장하면 테스트가 실패해 cache 의존성을 재검토하도록 한다.
+
+- 대기 transport bake에서는 최종 합성용 eclipse/ring/cloudColumn 함수를 컴파일하지 않으며 projection/viewport/occlusion uniform을 bake key에서 제외한다. orthographic atlas는 자체 parallel ray를 생성하므로 centerInView/bodyRadius에 독립적이다. 고체·layer 0·diffuse aurora 없음으로 정확히 분류된 bake만 body rotation/weather 입력을 제외한다. gas/동적 media, 광원 방향/광량, LUT 내용 revision, atlas grid 및 frame은 계속 비교한다. 샘플/적분 방식은 그대로다.

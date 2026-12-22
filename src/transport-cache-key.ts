@@ -13,6 +13,18 @@ const excluded = new Set(['atmosphereLightAtlas','atmosphereTransmissionAtlas',
   'surfaceTerrain','liquidMask','hasLiquid','liquidOptics','thermalPower',
   'terrainHorizonA','terrainHorizonB','terrainHorizonReady']);
 
+// The atlas constructs its own rays. Eclipse and ring modulation are
+// evaluated in sampleAtmosphere, not in the atlas bake. Those functions
+// are also compiled out of atmosphereAtlasBakeShader.
+const compositeOnly = new Set(['planetProjection','planetInverseProjection','planetViewportSize',
+  'bodySunDirection','eclipseCount','eclipseStar','eclipseDisk','ringTransmissionMap','ringBounds','shadowPixelSize']);
+// A solid, layer-free atmosphere with no diffuse auroral footprint has
+// no body-fixed spatial variation. Do not invalidate it on body spin.
+// Keep all dynamic inputs for cloudy/auroral/gas atmospheres.
+const clearOnly = new Set(['viewToBody','viewToMagnetic','bodyToMagnetic','cloudRotation',
+  'weatherReady','weatherMap','weatherGrid','weatherRows','cloudDetail','cloudNoiseMap','cloudNoiseReady',
+  'auroraIntegralMap','auroraIntegralReady','diffuseAurora']);
+
 function snapshot(value: unknown): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
@@ -29,9 +41,14 @@ function snapshot(value: unknown): unknown {
   throw new Error('Unsupported shader input');
 }
 
-export function transportInputKey(uniforms: Record<string,{value:unknown}>) {
+export function transportInputKey(uniforms: Record<string,{value:unknown}>,bakeDefines?:Readonly<Record<string,unknown>>) {
   try {
-    return JSON.stringify(Object.entries(uniforms).filter(([name]) => !excluded.has(name))
+    const clear = bakeDefines?.PLANET_GAS_GIANT === 0 && bakeDefines.ATMOSPHERE_LAYERS === 0
+      && !('DIFFUSE_AURORA' in bakeDefines);
+    const orthographic = bakeDefines !== undefined && uniforms.perspective?.value === false;
+    return JSON.stringify(Object.entries(uniforms).filter(([name]) => !excluded.has(name)
+      && !(bakeDefines && compositeOnly.has(name)) && !(clear && clearOnly.has(name))
+      && !(orthographic && (name==='centerInView'||name==='bodyRadius')))
       .map(([name, uniform]) => [name,snapshot(uniform.value)]));
   } catch { return undefined; }
 }

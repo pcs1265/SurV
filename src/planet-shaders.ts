@@ -184,9 +184,11 @@ const sharedOptics = /* glsl */ `
   const int MAX_SOLAR_LIGHTS = 2;
   uniform int solarCount;
   uniform vec3 sunDirection[MAX_SOLAR_LIGHTS];
-  uniform vec3 bodySunDirection[MAX_SOLAR_LIGHTS];
   uniform vec3 sunlight[MAX_SOLAR_LIGHTS];
-  ${eclipseShader}
+  #ifndef ATMOSPHERE_ATLAS_BAKE
+    uniform vec3 bodySunDirection[MAX_SOLAR_LIGHTS];
+    ${eclipseShader}
+  #endif
   uniform float solarAngularRadius[MAX_SOLAR_LIGHTS];
   uniform float radianceScale;
   uniform float planetGain;
@@ -202,6 +204,7 @@ const sharedOptics = /* glsl */ `
   uniform sampler2D terrain;
   uniform highp sampler2D solarTransmissionTable;
   uniform mat3 viewToBody;
+  #ifndef ATMOSPHERE_ATLAS_BAKE
   uniform highp sampler2DArray ringTransmissionMap;
   uniform vec3 ringBounds;
   uniform float shadowPixelSize;
@@ -258,6 +261,7 @@ const sharedOptics = /* glsl */ `
     }
     return transmission;
   }
+  #endif
   struct AtmosphereSample {
     vec3 light;
     vec3 transmission;
@@ -404,7 +408,7 @@ const mediaOptics = /* glsl */ `
 
     #endif
 
-    #if ATMOSPHERE_CLOUDS == 1
+    #if ATMOSPHERE_CLOUDS == 1 && !defined(ATMOSPHERE_ATLAS_BAKE)
     float cloudColumn(vec3 ground, int source) {
       if (!weatherReady) return 0.0;
       float column = 0.0;
@@ -758,6 +762,7 @@ const atmosphereAtlasSampling = /* glsl */ `
 `;
 
 export const atmosphereAtlasBakeShader = /* glsl */ `
+  #define ATMOSPHERE_ATLAS_BAKE 1
   ${sharedOptics}
   ${mediaOptics}
   ${transportOptics}

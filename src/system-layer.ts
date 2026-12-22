@@ -685,7 +685,7 @@ function createPlanetMesh(
     },
     bakeTransport() {
       if (!atlas || optics.scatteringShellCount.value <= 0) return;
-      const key = transportInputKey(atlasMaterial.uniforms);
+      const key = transportInputKey(atlasMaterial.uniforms, atlasMaterial.defines);
       if (key === undefined || key !== atlasKey || targets.version(atlas) === undefined) {
         drawAtlas(atlasMaterial, atlas);
         atlasKey = key;
