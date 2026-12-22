@@ -148,3 +148,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - SceneMesh.streaming의 enterMeters/exitMeters를 지정하면 해당 객체는 관측자와 보수적 bounding sphere의 거리로 GPU 메시 상주를 결정한다. 두 경계 사이 hysteresis로 반복 생성/해제를 방지하고 nearest-first 순서로 한 capture에서 최대 네 개의 객체를 활성화한다. 기본 객체는 기존처럼 항상 상주한다.
 - 비상주 상태에서도 SceneInput과 지역 레이어에 최신 pose를 유지한다. 퇴거 시 geometry/material 및 광학 variant를 해제하고 재진입 시 복원한다. 기존 천체, 광학 LUT 및 관측 UI는 변경하지 않는다.
 - 현재는 메모리에 있는 descriptor 기반의 지역 리소스 상주 정책이다. 공간 인덱스, 외부 asset I/O, 행성 terrain tile streaming, 실제 GPU byte 예산 및 업로드 fence 통합은 후속 과제이다. 큰 단일 메시의 생성/업로드 비용은 개수 제한만으로 제어할 수 없다.
+
+- 선택적 prefetchMeters 범위에서는 활성화 이전에 geometry/material을 기존 선택적 리소스 작업 큐의 낮은 우선순위로 준비한다. 사전 준비와 활성 상주는 구분되므로 enter 경계 전에는 그리지 않는다. 이탈·자세 갱신·장면 교체로 무효화된 대기 작업은 실행하지 않는다. 현재 사전 준비는 CPU geometry/material 생성이며 GPU 업로드 및 외부 데이터 I/O는 포함하지 않는다.

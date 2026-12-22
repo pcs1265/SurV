@@ -4,6 +4,7 @@ import {metersPerSystemUnit} from '../coordinates/space-reference';
 export interface ResidencyRange {
   readonly enterMeters:number;
   readonly exitMeters:number;
+  readonly prefetchMeters?:number;
 }
 export interface ResidencyCandidate {
   readonly id:string;
@@ -16,7 +17,8 @@ export interface ResidencyCandidate {
 
 export function validateResidencyRange(range:ResidencyRange){
   if(!Number.isFinite(range.enterMeters)||!Number.isFinite(range.exitMeters)||
-    range.enterMeters<=0||range.exitMeters<=range.enterMeters)
+    range.enterMeters<=0||range.exitMeters<=range.enterMeters||
+    (range.prefetchMeters!==undefined&&(!Number.isFinite(range.prefetchMeters)||range.prefetchMeters<range.enterMeters||range.prefetchMeters>range.exitMeters)))
     throw new RangeError('Invalid streaming distance range');
 }
 
@@ -42,4 +44,26 @@ export function planLocalResidency(candidates:Iterable<ResidencyCandidate>,obser
   }
   enter.sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
   return {evict,activate:enter.slice(0,activationLimit).map(c=>c.id),pending:enter.length>activationLimit};
+}
+
+
+// Prefetch never changes activation hysteresis. A staged asset is retained
+// until the exit boundary, and is not considered resident by the visible
+// activation planner. Choose nearest first and keep only one queued request.
+export function planLocalPrefetch(candidates:Iterable<ResidencyCandidate>,observer:Vec3,staged:ReadonlySet<string>){
+  const evict:string[]=[];
+  let next:{id:string;distance:number}|undefined;
+  for(const candidate of candidates){
+    if(candidate.resident)continue;
+    const distance=residencyDistance(candidate,observer);
+    if(staged.has(candidate.id)){
+      if(distance>candidate.range.exitMeters)evict.push(candidate.id);
+      continue;
+    }
+    const prefetch=candidate.range.prefetchMeters;
+    if(prefetch===undefined||distance<=candidate.range.enterMeters||distance>prefetch)continue;
+    if(!next||distance<next.distance||(distance===next.distance&&candidate.id.localeCompare(next.id)<0))
+      next={id:candidate.id,distance};
+  }
+  return {evict,next:next?.id};
 }

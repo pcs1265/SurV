@@ -8,7 +8,8 @@ import {chooseLocalDepthRange} from '../../core/depth-partition';
 import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
 import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
 import type {IUniform} from 'three';
-import {planLocalResidency,type ResidencyCandidate} from '../../../streaming/local-residency';
+import {planLocalResidency,planLocalPrefetch,type ResidencyCandidate} from '../../../streaming/local-residency';
+import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
@@ -112,6 +113,8 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
+  const staged=new Set<string>();
+  let prefetchId:string|undefined;
   function radiusOf(g:MeshGeometry){
     if(g.kind==='box')return Math.hypot(...g.sizeMeters)*.5;
     if(g.kind==='sphere')return g.radiusMeters;
@@ -120,6 +123,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     return radius;
   }
   function activate(id:string){
+    if(instances.has(id)){staged.delete(id);return;}
     const {descriptor:item,pose}=descriptors.get(id)!;
     const geometry=geometryFor(item.geometry);
     geometry.computeBoundingSphere();
@@ -131,11 +135,11 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     const instance=instances.get(id);if(!instance)return;
     const {mesh,segment}=instance;
     mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
-    instances.delete(id);
+    instances.delete(id);staged.delete(id);
   }
   function* candidates():Iterable<ResidencyCandidate>{
     for(const id of streamed){const {descriptor,pose,radiusMeters}=descriptors.get(id)!;
-      yield {id,position:pose.position,offsetMeters:pose.offsetMeters,radiusMeters,range:descriptor.streaming!,resident:instances.has(id)};
+      yield {id,position:pose.position,offsetMeters:pose.offsetMeters,radiusMeters,range:descriptor.streaming!,resident:instances.has(id)&&!staged.has(id)};
     }
   }
   const worldToView=new Matrix3(),rotation=new Matrix3(),rotation4=new Matrix4(),q=new Quaternion();
@@ -145,7 +149,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
     for(const id of instances.keys())evict(id);
-    descriptors.clear();streamed.clear();visible.length=0;nearest=Infinity;farthest=-Infinity;
+    descriptors.clear();streamed.clear();staged.clear();prefetchId=undefined;visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
   return {
     set(meshes:readonly SceneMesh[]=[]){
@@ -165,11 +169,20 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     setPose(id:string,pose:MeshPose){
       const descriptor=descriptors.get(id);if(!descriptor)return;
       descriptor.pose=ownMeshPose(pose);
+      if(prefetchId===id)prefetchId=undefined;
       const item=instances.get(id);if(item)item.pose=descriptor.pose;
     },
     get hasMeshes(){return descriptors.size>0;},
+    streamingTask():GpuResourceTask|undefined{
+      const id=prefetchId;if(id===undefined)return;
+      const owner=descriptors.get(id);
+      return {key:'local-prefetch:'+id,priority:4,run(){
+        if(prefetchId!==id||descriptors.get(id)!==owner||instances.has(id))return;
+        activate(id);staged.add(id);prefetchId=undefined;
+      }};
+    },
     prepare(camera:Camera,lights:readonly SceneLight[],casters:readonly SphereCaster[]=[]){
-      visible.length=0;nearest=Infinity;farthest=-Infinity;
+      visible.length=0;nearest=Infinity;farthest=-Infinity;prefetchId=undefined;
       if(!descriptors.size)return false;
       const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
       let pending=false;
@@ -178,11 +191,15 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         for(const id of plan.evict)evict(id);
         for(const id of plan.activate)activate(id);
         pending=plan.pending;
+        const prefetch=planLocalPrefetch(candidates(),observer,staged);
+        for(const id of prefetch.evict)evict(id);
+        if(!pending)prefetchId=prefetch.next;
       }
       if(!instances.size)return pending;
       worldToView.setFromMatrix4(camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(camera.projectionMatrix);
-      for(const {mesh,pose} of instances.values()){
+      for(const [id,{mesh,pose}] of instances){
+        if(staged.has(id)){mesh.visible=false;continue;}
         const u=mesh.material.uniforms,offset=pose.offsetMeters!;
         const center=u.centerInView.value as Vector3;
         const localToView=u.localToView.value as Matrix3;

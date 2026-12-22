@@ -914,6 +914,8 @@ export function createSystemLayer(
   function serviceBackground(allowBackground: boolean) {
     const tasks: GpuResourceTask[] = [];
     collectTextureTasks(tasks, allowBackground);
+    const localPrefetch=localMeshes.streamingTask();
+    if(localPrefetch)tasks.push(localPrefetch);
     // Prefer a visible horizon over an optional stellar surface map.
     // At most one resource operation is dispatched after visible passes.
     const body = horizonCandidates.find(candidate => candidate.horizonPending);
