@@ -3,8 +3,10 @@
 // and final-display gain. Include texture identity and content revision.
 const excluded = new Set(['atmosphereLightAtlas','atmosphereTransmissionAtlas',
   'atmospherePrimaryAtlas','atmosphereSecondaryAtlas','radianceScale','planetGain',
-  // Sparse page data affects solid surface RGB only, not atmospheric transport.
-  'terrainPagesReady','terrainPageAtlas','terrainPageTable','terrainBaseFaceSize']);
+  // Sparse pages change solid surface shading, not the reference-sphere
+  // atmospheric transport. Revisit this when actual displaced depth is used.
+  'terrainPagesReady','terrainPageAtlas','terrainPageTable','terrainBaseFaceSize',
+  'terrainPageLiquidAtlas','terrainPagesHaveLiquid']);
 
 function snapshot(value: unknown): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;

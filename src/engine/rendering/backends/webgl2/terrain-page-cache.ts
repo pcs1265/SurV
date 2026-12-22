@@ -1,4 +1,5 @@
 import {DataArrayTexture,DataTexture,HalfFloatType,LinearFilter,NearestFilter,type WebGLRenderer} from 'three';
+import {liquidMaterialChannels} from '../../../../liquid-reflection';
 import type {PlanetAppearance,Vec3} from '../../../../space-scene';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageRows,terrainPageSize,terrainPageGutter,terrainPageStorageSize,terrainPageSlots,terrainPageTargetLevel} from '../../../streaming/terrain-pages';
@@ -8,7 +9,8 @@ import type {TerrainTileRequest,TerrainTileResult} from '../../../streaming/terr
 export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,changed:()=>void){
   const table=new TerrainPageTable();
   const stride=terrainPageStorageSize*terrainPageStorageSize*4;
-  let atlas:DataArrayTexture|undefined,pages:DataTexture|undefined;
+  const liquidStride=terrainPageStorageSize*terrainPageStorageSize*liquidMaterialChannels;
+  let atlas:DataArrayTexture|undefined,liquidAtlas:DataArrayTexture|undefined,pages:DataTexture|undefined;
   let owner:string|undefined,appearance:PlanetAppearance|undefined;
   let demand:TerrainTileId[]=[],wanted=new Set<string>();
   let worker:Worker|undefined,serial=0,job:TerrainTileRequest|undefined,result:TerrainTileResult|undefined;
@@ -22,13 +24,18 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
   }
   function clear(){
     cancel();owner=appearance=undefined;demand=[];wanted.clear();failed.clear();table.clear();
-    atlas?.dispose();pages?.dispose();atlas=pages=undefined;
+    atlas?.dispose();liquidAtlas?.dispose();pages?.dispose();atlas=liquidAtlas=undefined;pages=undefined;
   }
   function ensure(){
     if(!atlas){
       atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),terrainPageStorageSize,terrainPageStorageSize,terrainPageSlots);
       atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
       atlas.generateMipmaps=false;atlas.needsUpdate=true;
+      if(appearance?.terrain==='ocean'){
+        liquidAtlas=new DataArrayTexture(new Uint8Array(liquidStride*terrainPageSlots),terrainPageStorageSize,terrainPageStorageSize,terrainPageSlots);
+        liquidAtlas.internalFormat='RGBA8';liquidAtlas.minFilter=liquidAtlas.magFilter=LinearFilter;
+        liquidAtlas.generateMipmaps=false;liquidAtlas.needsUpdate=true;
+      }
       pages=new DataTexture(table.bytes,terrainPageGrid,terrainPageRows);
       pages.minFilter=pages.magFilter=NearestFilter;pages.generateMipmaps=false;pages.needsUpdate=true;
     }
@@ -50,8 +57,8 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
     }catch{unavailable=true;cancel();}
   }
   return {
-    get bytes(){return atlas?stride*terrainPageSlots*2+table.bytes.byteLength:0;},
-    get textures(){return table.count&&atlas&&pages?{atlas,pages}:undefined;},
+    get bytes(){return atlas?stride*terrainPageSlots*2+table.bytes.byteLength+(liquidAtlas?liquidStride*terrainPageSlots:0):0;},
+    get textures(){return table.count&&atlas&&pages?{atlas,pages,liquidAtlas}:undefined;},
     get owner(){return owner;},
     prepare(key:string|undefined,planet:PlanetAppearance|undefined,direction:Vec3|undefined,uvPerPixel=0){
       if(!supported||unavailable||!key||!planet||!direction){if(owner)clear();return;}
@@ -70,7 +77,8 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
           job=result=undefined;
           const key=terrainTileKey(current.tile);
           if(!wanted.has(key))return;
-          if('error' in ready||ready.tile.size!==terrainPageStorageSize||terrainTileKey(ready.tile.id)!==key||ready.tile.surface.length!==stride){
+          if('error' in ready||ready.tile.size!==terrainPageStorageSize||terrainTileKey(ready.tile.id)!==key||ready.tile.surface.length!==stride||
+            (appearance?.terrain==='ocean'?ready.tile.liquid?.length!==liquidStride:ready.tile.liquid!==undefined)){
             failed.add(key);wake();return;
           }
           const slot=table.allocate(current.tile,wanted);if(slot===undefined)return;
@@ -79,6 +87,12 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
             (atlas!.image.data as Uint16Array).set(ready.tile.surface,slot*stride);
             atlas!.addLayerUpdate(slot);atlas!.needsUpdate=true;
             renderer.initTexture(atlas!);
+            // Publish the address only after BOTH matching payloads are uploaded.
+            if(liquidAtlas){
+              (liquidAtlas.image.data as Uint8Array).set(ready.tile.liquid!,slot*liquidStride);
+              liquidAtlas.addLayerUpdate(slot);liquidAtlas.needsUpdate=true;
+              renderer.initTexture(liquidAtlas);
+            }
             table.publish(current.tile,slot);
             pages!.needsUpdate=true;renderer.initTexture(pages!);
           }catch(error){clear();unavailable=true;changed();throw error;}

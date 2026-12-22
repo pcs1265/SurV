@@ -125,14 +125,16 @@ try{
     const atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),size,size,terrainPageSlots);
     atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
     atlas.needsUpdate=true;
+    const liquidAtlas=new DataArrayTexture(new Uint8Array(stride*terrainPageSlots),size,size,terrainPageSlots);
+    liquidAtlas.internalFormat='RGBA8';liquidAtlas.minFilter=liquidAtlas.magFilter=LinearFilter;liquidAtlas.needsUpdate=true;
     const pageTexture=new DataTexture(table.bytes,n,terrainPageRows);
     pageTexture.minFilter=pageTexture.magFilter=NearestFilter;pageTexture.needsUpdate=true;
     const pageScene=new Scene(),pageCamera=new OrthographicCamera();
     const pageMaterial=new ShaderMaterial({toneMapped:false,depthTest:false,depthWrite:false,
-      uniforms:{terrainPagesReady:v(true),terrainBaseFaceSize:v(0),terrainPageAtlas:v(atlas),terrainPageTable:v(pageTexture),
+      uniforms:{terrainPagesReady:v(true),terrainBaseFaceSize:v(0),terrainPageAtlas:v(atlas),terrainPageTable:v(pageTexture),terrainPageLiquidAtlas:v(liquidAtlas),terrainPagesHaveLiquid:v(true),sampleMode:v(0),
         direction:v(new Vector3()),footprint:v(new Vector3())},
       vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
-      fragmentShader:virtualTerrainColorShader+' uniform vec3 direction,footprint; void main(){gl_FragColor=vec4(virtualTerrainColor(direction,footprint,vec3(0.),vec3(0.,0.,1.)),0.);}'});
+      fragmentShader:virtualTerrainColorShader+' uniform vec3 direction,footprint; uniform int sampleMode; void main(){VirtualTerrainSample s=virtualTerrainSample(direction,footprint,vec3(0.),vec4(0.,0.,1.,.125),vec4(.25,.125,.0625,.125),true); if(sampleMode==0)gl_FragColor=vec4(s.surface.rgb,0.); else if(sampleMode==1)gl_FragColor=vec4(vec3(s.surface.a),0.); else gl_FragColor=s.liquid;}'});
     const quad=new Mesh(geometry,pageMaterial);quad.frustumCulled=false;pageScene.add(quad);
     let pageCases=0;
     try{
@@ -140,7 +142,11 @@ try{
       const center=id=>terrainCubeDirection(id.face,2*(id.x+.5)/2**id.level-1,2*(id.y+.5)/2**id.level-1);
       function upload(id,slot,channel){
         const data=atlas.image.data;data.fill(0,slot*stride,(slot+1)*stride);
-        for(let i=slot*stride;i<(slot+1)*stride;i+=4)data[i+channel]=0x3c00;
+        for(let i=slot*stride;i<(slot+1)*stride;i+=4){
+          data[i+channel]=0x3c00;data[i+3]=channel===0?0x3a00:0x3400;
+          liquidAtlas.image.data.set(channel===0?[128,64,32,96]:[64,32,16,48],i);
+        }
+        liquidAtlas.addLayerUpdate(slot);liquidAtlas.needsUpdate=true;renderer.initTexture(liquidAtlas);
         atlas.addLayerUpdate(slot);atlas.needsUpdate=true;renderer.initTexture(atlas);
         table.publish(id,slot);pageTexture.needsUpdate=true;renderer.initTexture(pageTexture);
       }
@@ -172,7 +178,18 @@ try{
       check(terrainCubeDirection(4,2*child.x/n-1,2*(child.y+.5)/n-1),[255,0,0]);
       pageMaterial.uniforms.terrainBaseFaceSize.value=1281;
       check(center(child),[0,0,255]);
-    }finally{pageMaterial.dispose();atlas.dispose();pageTexture.dispose();}
+      pageMaterial.uniforms.terrainBaseFaceSize.value=0;
+      pageMaterial.uniforms.sampleMode.value=1;
+      check(center(child),[191,191,191]);
+      check(center(child),[64,64,64],[.00116,0,0]);
+      check(terrainCubeDirection(0,0,0),[32,32,32]);
+      pageMaterial.uniforms.sampleMode.value=2;
+      check(center(child),[128,64,32,96]);
+      check(center(child),[64,32,16,48],[.00116,0,0]);
+      check(terrainCubeDirection(0,0,0),[64,32,16,32]);
+      pageMaterial.uniforms.terrainPagesHaveLiquid.value=false;
+      check(center(child),[64,32,16,32]);
+    }finally{pageMaterial.dispose();atlas.dispose();liquidAtlas.dispose();pageTexture.dispose();}
     result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases';
   }finally{entry.release();columns.dispose();single.dispose();multiple.dispose();}
 }catch(error){result.textContent='FAIL: '+(error.stack??error);}

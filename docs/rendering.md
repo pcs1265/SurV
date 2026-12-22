@@ -189,3 +189,6 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - GPU 페이지 계층은 level 2/3/4 (face 가상 해상도 320/640/1280)로 확장한다. 16×168 페이지 테이블과 8개 기존 physical slot을 사용한다(추정 payload 420352 bytes). CPU는 중심 ray footprint로 목표 LOD를 고르고 각 요청의 조상 경로를 먼저 준비하며 cube seam 방향을 재투영해 인접 후보를 탐색한다. 셰이더는 coarse-to-fine 혼합으로 미상주/경계/축소 시 부모 또는 기존 cube를 유지하고, 기존 cube보다 낮은 해상도의 페이지를 사용하지 않는다. 현재 색상 전용이며 실제 mip chain, 높이/액체 페이지는 별도 과제다.
 
 - 동일 face의 sparse page는 1 texel gutter를 기존 전체 face 좌표에서 직접 생성한다(80×80 core, 82×82 storage). 같은 LOD 이웃이 resident이면 bilinear filter는 경계를 넘어 연속적인 texel grid를 샘플링한다. 미상주 이웃, cube seam 및 모서리는 부모/cube 혼합을 유지한다. 추정 page payload는 441088 bytes이며 기존 8 slot 제한을 유지한다. gutter를 추가하지 않는 전체 cube 조립은 종전과 동일하다.
+
+- 선택적 지형 페이지는 surface RGBA16F의 기존 relief alpha와 ocean의 RGBA8 premultiplied liquid material을 동일한 주소/LOD/경계 weight로 샘플링한다. 두 payload 검증 및 GPU 업로드가 모두 완료된 뒤 주소를 게시한다. 액체 array는 ocean에만 할당하고 추정 bytes는 기존 캐시 예산 산정에 포함한다. 전체 payload는 dry 441088 bytes, ocean 656256 bytes(드라이버 오버헤드 제외)이다.
+- 페이지 상주 중 표면 법선과 기존 12-step 지형 직접 그림자 추적이 동일한 sparse height sampler를 사용한다. 기존 cube 기반 horizon LUT는 이 opt-in 상황에서는 사용하지 않는다(추가 GPU 비용 가능). 페이지가 없으면 기존 horizon 경로를 유지한다. 실제 구면 geometry/depth 및 대기 boundary는 아직 reference sphere이므로 이 단계는 relief shading과 liquid material 가상화이지 지형 변위나 착륙 구현이 아니다. WebGL test는 기존 색상/LOD에 높이 및 네 액체 채널, 부모 fallback, dry fallback 검사를 추가한다.

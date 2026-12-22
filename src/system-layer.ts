@@ -208,6 +208,8 @@ function createPlanetMesh(
     terrainPagesReady:{value:false},
     terrainBaseFaceSize:{value:0},
     terrainPageAtlas:{value:null as Texture|null},
+    terrainPageLiquidAtlas:{value:null as Texture|null},
+    terrainPagesHaveLiquid:{value:false},
     terrainPageTable:{value:null as Texture|null},
     radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
     auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
@@ -427,6 +429,8 @@ function createPlanetMesh(
     setTerrainPages(pages:ReturnType<typeof createTerrainPageCache>['textures']){
       optics.terrainPagesReady.value=Boolean(pages);
       optics.terrainPageAtlas.value=pages?.atlas??null;
+      optics.terrainPageLiquidAtlas.value=pages?.liquidAtlas??null;
+      optics.terrainPagesHaveLiquid.value=Boolean(pages?.liquidAtlas);
       optics.terrainPageTable.value=pages?.pages??null;
     },
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false) {
@@ -540,7 +544,8 @@ function createPlanetMesh(
       updateDefines(surfaceMaterial, surfaceDefines);
       updateDefines(proxySurface, { ...surfaceDefines, PLANET_PROXY: 1 });
       optics.terrainPagesReady.value=false;
-      optics.terrainPageAtlas.value=optics.terrainPageTable.value=null;
+      optics.terrainPageAtlas.value=optics.terrainPageTable.value=optics.terrainPageLiquidAtlas.value=null;
+      optics.terrainPagesHaveLiquid.value=false;
       updateDefines(atmosphereMaterial, defines.composite);
       updateDefines(proxyAtmosphere, { ...defines.composite, PLANET_PROXY: 1 });
       updateDefines(atlasMaterial, defines.bake);

@@ -812,20 +812,23 @@ export const virtualTerrainColorShader = /* glsl */ `
     uniform bool terrainPagesReady;
     uniform float terrainBaseFaceSize;
     uniform highp sampler2DArray terrainPageAtlas;
+    uniform highp sampler2DArray terrainPageLiquidAtlas;
+    uniform bool terrainPagesHaveLiquid;
     uniform sampler2D terrainPageTable;
     float terrainPageSlot(float face,float grid,vec2 page){
       if(any(lessThan(page,vec2(0.0)))||any(greaterThanEqual(page,vec2(grid))))return -1.0;
       float row=2.0*${terrainPageGrid}.0-2.0*grid;
       return floor(textureLod(terrainPageTable,(vec2(page.x,page.y+face*${terrainPageFaceRows}.0+row)+.5)/vec2(${terrainPageGrid}.0,${terrainPageRows}.0),0.0).r*255.0+.5)-1.0;
     }
-    vec3 virtualTerrainColor(vec3 d,vec3 dx,vec3 dy,vec3 fallback){
-      if(!terrainPagesReady)return fallback;
+    struct VirtualTerrainSample {vec4 surface;vec4 liquid;};
+    VirtualTerrainSample virtualTerrainSample(vec3 d,vec3 dx,vec3 dy,vec4 fallback,vec4 fallbackLiquid,bool sampleLiquid){
+      VirtualTerrainSample result=VirtualTerrainSample(fallback,fallbackLiquid);
+      if(!terrainPagesReady)return result;
       vec3 a=abs(d);float face;vec2 numerator;float major;
       if(a.x>=a.y&&a.x>=a.z){face=d.x>=0.0?0.0:1.0;major=a.x;numerator=vec2(d.x>=0.0?-d.z:d.z,-d.y);}
       else if(a.y>=a.z){face=d.y>=0.0?2.0:3.0;major=a.y;numerator=vec2(d.x,d.y>=0.0?d.z:-d.z);}
       else{face=d.z>=0.0?4.0:5.0;major=a.z;numerator=vec2(d.z>=0.0?d.x:-d.x,-d.y);}
       vec2 faceUv=clamp(numerator/major*.5+.5,vec2(0.0),vec2(.999999));
-      vec3 color=fallback;
       float footprint=max(length(dx),length(dy))/max(major,1e-6);
       // Blend coarse to fine; unavailable children leave their parents
       // intact. Never replace a finer resident cube by a coarser page.
@@ -844,9 +847,15 @@ export const virtualTerrainColorShader = /* glsl */ `
         else if(edge.y<3.0&&terrainPageSlot(face,grid,page+vec2(0.0,uv.y<.5?-1.0:1.0))<0.0)boundaryWeight=smoothstep(.5,3.0,edge.y);
         float weight=boundaryWeight*(1.0-smoothstep(.75,1.5,footprint*resolution));
         vec2 storageUv=(uv*${terrainPageSize}.0+${terrainPageGutter}.0)/${terrainPageStorageSize}.0;
-        color=mix(color,textureLod(terrainPageAtlas,vec3(storageUv,slot),0.0).rgb,weight);
+        vec3 address=vec3(storageUv,slot);
+        result.surface=mix(result.surface,textureLod(terrainPageAtlas,address,0.0),weight);
+        if(sampleLiquid&&terrainPagesHaveLiquid)
+          result.liquid=mix(result.liquid,textureLod(terrainPageLiquidAtlas,address,0.0),weight);
       }
-      return color;
+      return result;
+    }
+    vec3 virtualTerrainColor(vec3 d,vec3 dx,vec3 dy,vec3 fallback){
+      return virtualTerrainSample(d,dx,dy,vec4(fallback,0.0),vec4(0.0),false).surface.rgb;
     }
 `;
 
@@ -889,7 +898,11 @@ const surfaceMain = /* glsl */ `
     vec3 mapDirection = surfaceTextureDirection(direction);
     // The longitude-based tangent frame becomes unstable near the poles.
     // Keep exact tracing there and whenever the horizon map is unavailable.
-    if (terrainHorizonReady && abs(mapDirection.y) < .96) {
+    if (terrainHorizonReady && abs(mapDirection.y) < .96
+      #ifdef VIRTUAL_TERRAIN_COLOR
+        && !terrainPagesReady
+      #endif
+    ) {
       return horizonVisibility(mapDirection, surfaceTextureDirection(light), solarAngularRadius[source]);
     }
     vec3 origin = direction * (1.0 + height * terrainHeightScale);
@@ -903,7 +916,12 @@ const surfaceMain = /* glsl */ `
       if (sampleRadiusSquared > (1.0 + terrainHeightScale) * (1.0 + terrainHeightScale)) break;
       float sampleRadius = sqrt(sampleRadiusSquared);
       float rayHeight = sampleRadius - 1.0;
-      float blocker = textureGrad(surfaceTerrain, surfaceTextureDirection(samplePoint / max(1e-8, sampleRadius)), dx, dy).a * terrainHeightScale;
+      vec3 blockerDirection=surfaceTextureDirection(samplePoint / max(1e-8, sampleRadius));
+      vec4 blockerSample=textureGrad(surfaceTerrain,blockerDirection,dx,dy);
+      #ifdef VIRTUAL_TERRAIN_COLOR
+        blockerSample=virtualTerrainSample(blockerDirection,dx,dy,blockerSample,vec4(0.0),false).surface;
+      #endif
+      float blocker=blockerSample.a*terrainHeightScale;
       float penumbra = ${terrainRelief.shadowBias} + distance * solarAngularRadius[source];
       visibility = min(visibility, smoothstep(-penumbra, penumbra, rayHeight - blocker + ${terrainRelief.shadowBias}));
       if (visibility <= 0.0) break;
@@ -924,8 +942,10 @@ const surfaceMain = /* glsl */ `
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
+    vec4 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy) : vec4(0.0);
     #ifdef VIRTUAL_TERRAIN_COLOR
-      texel.rgb=virtualTerrainColor(textureDirection,dx,dy,texel.rgb);
+      VirtualTerrainSample localSample=virtualTerrainSample(textureDirection,dx,dy,texel,liquidMaterial,hasLiquid);
+      texel=localSample.surface;liquidMaterial=localSample.liquid;
     #endif
     vec3 radialNormal = normalize(point);
     vec3 normal = surfaceNormal(point, texel.a, radialNormal);
@@ -938,7 +958,6 @@ const surfaceMain = /* glsl */ `
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
-    vec4 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy) : vec4(0.0);
     float surfaceF0 = liquidMaterialF0(liquidMaterial, liquidOptics.x);
     float liquid = liquidMaterial.r;
     float waterRoughness = liquidOptics.y;
