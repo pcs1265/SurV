@@ -7,7 +7,7 @@ import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
 import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader} from '/src/planet-shaders.ts';
 import {terrainCubeDirection,terrainTileKey} from '/src/engine/streaming/terrain-tiles.ts';
-import {TerrainPageTable,terrainPageSize,terrainPageGrid,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
+import {TerrainPageTable,terrainPageSize,terrainPageGrid,terrainPageRows,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
 const result=document.getElementById('result');
 const stage=label=>{result.textContent='PENDING: '+label;console.log('LOCAL_MESH_STAGE',label);};
 let renderer,target,layer,geometry,material;
@@ -125,11 +125,11 @@ try{
     const atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),size,size,terrainPageSlots);
     atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
     atlas.needsUpdate=true;
-    const pageTexture=new DataTexture(table.bytes,n,n*6);
+    const pageTexture=new DataTexture(table.bytes,n,terrainPageRows);
     pageTexture.minFilter=pageTexture.magFilter=NearestFilter;pageTexture.needsUpdate=true;
     const pageScene=new Scene(),pageCamera=new OrthographicCamera();
     const pageMaterial=new ShaderMaterial({toneMapped:false,depthTest:false,depthWrite:false,
-      uniforms:{terrainPagesReady:v(true),terrainPageAtlas:v(atlas),terrainPageTable:v(pageTexture),
+      uniforms:{terrainPagesReady:v(true),terrainBaseFaceSize:v(0),terrainPageAtlas:v(atlas),terrainPageTable:v(pageTexture),
         direction:v(new Vector3()),footprint:v(new Vector3())},
       vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
       fragmentShader:virtualTerrainColorShader+' uniform vec3 direction,footprint; void main(){gl_FragColor=vec4(virtualTerrainColor(direction,footprint,vec3(0.),vec3(0.,0.,1.)),0.);}'});
@@ -137,7 +137,7 @@ try{
     let pageCases=0;
     try{
       const first={face:4,level:terrainPageLevel,x:8,y:8},second={...first,face:5};
-      const center=id=>terrainCubeDirection(id.face,2*(id.x+.5)/n-1,2*(id.y+.5)/n-1);
+      const center=id=>terrainCubeDirection(id.face,2*(id.x+.5)/2**id.level-1,2*(id.y+.5)/2**id.level-1);
       function upload(id,slot,channel){
         const data=atlas.image.data;data.fill(0,slot*stride,(slot+1)*stride);
         for(let i=slot*stride;i<(slot+1)*stride;i+=4)data[i+channel]=0x3c00;
@@ -160,6 +160,15 @@ try{
       // Replace layer zero after clearing its old address.
       table.clear();upload(second,table.allocate(second,new Set()),1);
       check(center(first),[0,0,255]);check(center(second),[0,255,0]);
+      const parent={face:4,level:3,x:4,y:4},child={...first,x:9};
+      upload(parent,table.allocate(parent,new Set()),1);
+      check(center(child),[0,255,0]);
+      upload(child,table.allocate(child,new Set()),0);
+      check(center(child),[255,0,0]);
+      check(terrainCubeDirection(4,2*child.x/n-1,2*(child.y+.5)/n-1),[0,255,0]);
+      check(center(child),[0,255,0],[.00116,0,0]);
+      pageMaterial.uniforms.terrainBaseFaceSize.value=1281;
+      check(center(child),[0,0,255]);
     }finally{pageMaterial.dispose();atlas.dispose();pageTexture.dispose();}
     result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases';
   }finally{entry.release();columns.dispose();single.dispose();multiple.dispose();}

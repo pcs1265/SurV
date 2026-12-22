@@ -1,7 +1,7 @@
 import {DataArrayTexture,DataTexture,HalfFloatType,LinearFilter,NearestFilter,type WebGLRenderer} from 'three';
 import type {PlanetAppearance,Vec3} from '../../../../space-scene';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
-import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageSize,terrainPageSlots} from '../../../streaming/terrain-pages';
+import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageRows,terrainPageSize,terrainPageSlots,terrainPageTargetLevel} from '../../../streaming/terrain-pages';
 import {terrainTileKey,type TerrainTileId} from '../../../streaming/terrain-tiles';
 import type {TerrainTileRequest,TerrainTileResult} from '../../../streaming/terrain-tile-worker';
 
@@ -14,7 +14,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
   let worker:Worker|undefined,serial=0,job:TerrainTileRequest|undefined,result:TerrainTileResult|undefined;
   let unavailable=false;
   const failed=new Set<string>();
-  const supported=renderer.capabilities.maxTextureSize>=terrainPageGrid*6
+  const supported=renderer.capabilities.maxTextureSize>=terrainPageRows
     &&renderer.capabilities.maxTextureSize>=terrainPageSize;
   function cancel(){
     if(job){worker?.terminate();worker=undefined;}
@@ -29,7 +29,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
       atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),terrainPageSize,terrainPageSize,terrainPageSlots);
       atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
       atlas.generateMipmaps=false;atlas.needsUpdate=true;
-      pages=new DataTexture(table.bytes,terrainPageGrid,terrainPageGrid*6);
+      pages=new DataTexture(table.bytes,terrainPageGrid,terrainPageRows);
       pages.minFilter=pages.magFilter=NearestFilter;pages.generateMipmaps=false;pages.needsUpdate=true;
     }
   }
@@ -53,10 +53,10 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
     get bytes(){return atlas?stride*terrainPageSlots*2+table.bytes.byteLength:0;},
     get textures(){return table.count&&atlas&&pages?{atlas,pages}:undefined;},
     get owner(){return owner;},
-    prepare(key:string|undefined,planet:PlanetAppearance|undefined,direction:Vec3|undefined){
+    prepare(key:string|undefined,planet:PlanetAppearance|undefined,direction:Vec3|undefined,uvPerPixel=0){
       if(!supported||unavailable||!key||!planet||!direction){if(owner)clear();return;}
       if(owner!==key){clear();owner=key;appearance=planet;}
-      demand=terrainPageDemand(direction);wanted=new Set(demand.map(terrainTileKey));
+      demand=terrainPageDemand(direction,terrainPageTargetLevel(uvPerPixel));wanted=new Set(demand.map(terrainTileKey));
       for(const tile of demand)table.touch(tile);
       for(const key of failed)if(!wanted.has(key))failed.delete(key);
       if(job&&!wanted.has(terrainTileKey(job.tile)))cancel();

@@ -4,7 +4,7 @@
 const excluded = new Set(['atmosphereLightAtlas','atmosphereTransmissionAtlas',
   'atmospherePrimaryAtlas','atmosphereSecondaryAtlas','radianceScale','planetGain',
   // Sparse page data affects solid surface RGB only, not atmospheric transport.
-  'terrainPagesReady','terrainPageAtlas','terrainPageTable']);
+  'terrainPagesReady','terrainPageAtlas','terrainPageTable','terrainBaseFaceSize']);
 
 function snapshot(value: unknown): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;

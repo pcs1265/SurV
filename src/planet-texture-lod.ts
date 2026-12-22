@@ -76,6 +76,7 @@ export interface TextureDemand {
   resident?: number;
   view?:Vec3;
   localDetail?:boolean;
+  localUvPerPixel?:number;
 }
 
 export interface ResidentTexture {

@@ -206,6 +206,7 @@ function createPlanetMesh(
     atmosphereAtlasFrame: { value: new Matrix3() },
     atmosphereAtlasEncoded: { value: !halfFloat },
     terrainPagesReady:{value:false},
+    terrainBaseFaceSize:{value:0},
     terrainPageAtlas:{value:null as Texture|null},
     terrainPageTable:{value:null as Texture|null},
     radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
@@ -364,6 +365,7 @@ function createPlanetMesh(
     if (optics.surfaceTerrain.value !== texture) releaseHorizon();
     optics.terrain.value = texture instanceof DataTexture ? texture : null;
     optics.surfaceTerrain.value = texture instanceof CubeTexture ? texture : null;
+    optics.terrainBaseFaceSize.value=(optics.surfaceTerrain.value?.images[0] as DataTexture|undefined)?.image.width??0;
     optics.liquidMask.value = liquid ?? null;
     optics.hasLiquid.value = Boolean(liquid);
   }
@@ -1365,7 +1367,9 @@ export function createSystemLayer(
                   eclipseVersion, bodies.values());
                 if(priorityDemand&&priorityDemand.terrain!=='gas'){
                   priorityDemand.view=body.textureViewDirection(perspective);
-                  priorityDemand.localDetail=perspective&&body.centerInView.length()>scale.x&&body.centerInView.length()-scale.x<scale.x*.15;
+                  const altitude=body.centerInView.length()-scale.x;
+                  priorityDemand.localDetail=perspective&&altitude>0&&altitude<scale.x*.15;
+                  priorityDemand.localUvPerPixel=Math.max(0,altitude)/(2*scale.x*Math.max(1,projection.focalPixels));
                 }
                 transportBodies.push(body);
                 if (body.horizonPending) {
@@ -1382,7 +1386,7 @@ export function createSystemLayer(
             if(!constrained&&!coarsePointer.matches&&!blackHoleModel)for(const d of demands.values()){
               if(d.localDetail&&d.view&&d.radius>=128&&(!best||d.radius>best.radius))best=d;
             }
-            terrainPages.prepare(best?.key,best?textures.get(best.key)?.appearance:undefined,best?.view);
+            terrainPages.prepare(best?.key,best?textures.get(best.key)?.appearance:undefined,best?.view,best?.localUvPerPixel);
             const pages=terrainPages.textures;
             for(const [id,body] of bodies)body.setTerrainPages(best&&bodyTextures.get(id)===best.key?pages:undefined);
           }

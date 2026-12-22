@@ -185,3 +185,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - SpaceScene.terrainStreaming=true인 장면에서 가까운 고체 행성 한 개의 고해상도 표면색을 최대 8개의 80×80 RGBA16F array layer로 준비한다. face/level/x/y 페이지 주소와 카메라 인접 우선순위, LRU 비수요 페이지 교체, 이전 Worker 응답 무효화, 선택적 GPU 작업 큐를 사용한다. 기존 큐브맵은 항상 유지한다.
 - 페이지 테이블은 16×96 RGBA8이다. 캐시 추정 payload는 415744 bytes로 선택적 전역 예산 계산에 포함한다. 타일 미상주, 경계 및 축소 footprint에서 기존 cube color로 연속적으로 대체한다. 기존 relief, liquid, horizon, atmosphere와 전체 cube LOD는 그대로 유지한다.
 - 현재 관측 UI는 terrainStreaming을 설정하지 않는다. 기본 셰이더는 변경된 분기를 컴파일하지 않는다. 단일 고해상도 level overlay이며 완전한 mip/상위 타일 fallback, 높이와 액체의 virtual texture, 인접 cube face 준비, 전체 cube 작업 제거는 아직 미구현이다. 이 경로의 GPU 픽셀 검증이 추가로 필요하다.
+
+- GPU 페이지 계층은 level 2/3/4 (face 가상 해상도 320/640/1280)로 확장한다. 16×168 페이지 테이블과 8개 기존 physical slot을 사용한다(추정 payload 420352 bytes). CPU는 중심 ray footprint로 목표 LOD를 고르고 각 요청의 조상 경로를 먼저 준비하며 cube seam 방향을 재투영해 인접 후보를 탐색한다. 셰이더는 coarse-to-fine 혼합으로 미상주/경계/축소 시 부모 또는 기존 cube를 유지하고, 기존 cube보다 낮은 해상도의 페이지를 사용하지 않는다. 현재 색상 전용이며 실제 mip chain, 높이/액체 페이지는 별도 과제다.

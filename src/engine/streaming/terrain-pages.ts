@@ -1,7 +1,8 @@
 import type {Vec3} from '../../space-scene';
-import {terrainTileKey,type TerrainTileId} from './terrain-tiles';
+import {terrainCubeDirection,terrainTileKey,type TerrainTileId} from './terrain-tiles';
 
-export const terrainPageLevel=4,terrainPageSize=80,terrainPageGrid=2**terrainPageLevel,terrainPageSlots=8;
+export const terrainPageLevel=4,terrainPageMinLevel=2,terrainPageSize=80,terrainPageGrid=2**terrainPageLevel,terrainPageSlots=8;
+export const terrainPageFaceRows=28,terrainPageRows=6*terrainPageFaceRows;
 // Exact inverse of the existing cube direction mapping.
 export function terrainFaceUv(d:Vec3):{face:number;u:number;v:number}|undefined{
   const [x,y,z]=d,a=Math.abs(x),b=Math.abs(y),c=Math.abs(z);
@@ -12,24 +13,50 @@ export function terrainFaceUv(d:Vec3):{face:number;u:number;v:number}|undefined{
   else{face=z>=0?4:5;u=(z>=0?x:-x)/c;v=-y/c;}
   return {face,u:(u+1)*.5,v:(v+1)*.5};
 }
-export function terrainPageDemand(direction:Vec3):TerrainTileId[]{
-  const uv=terrainFaceUv(direction);if(!uv)return [];
-  const n=terrainPageGrid,x=Math.min(n-1,Math.floor(uv.u*n)),y=Math.min(n-1,Math.floor(uv.v*n));
-  const result:TerrainTileId[]=[];
-  for(const [dx,dy] of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
-    if(x+dx>=0&&x+dx<n&&y+dy>=0&&y+dy<n)result.push({face:uv.face,level:terrainPageLevel,x:x+dx,y:y+dy});
-    if(result.length===terrainPageSlots)break;
+// Estimate desired level from the centre ray's cube UV footprint.
+export function terrainPageTargetLevel(uvPerPixel:number){
+  if(!Number.isFinite(uvPerPixel)||uvPerPixel<0)return terrainPageMinLevel;
+  for(let level=terrainPageLevel;level>terrainPageMinLevel;level--)
+    if(uvPerPixel*terrainPageSize*2**level<=1.5)return level;
+  return terrainPageMinLevel;
+}
+function tileAt(direction:Vec3,level:number):TerrainTileId|undefined{
+  const uv=terrainFaceUv(direction);if(!uv)return;
+  const n=2**level;
+  return {face:uv.face,level,x:Math.min(n-1,Math.floor(uv.u*n)),y:Math.min(n-1,Math.floor(uv.v*n))};
+}
+export function terrainPageDemand(direction:Vec3,targetLevel=terrainPageLevel):TerrainTileId[]{
+  const level=Math.max(terrainPageMinLevel,Math.min(terrainPageLevel,Math.floor(targetLevel)));
+  if(!Number.isFinite(level))return [];
+  const center=tileAt(direction,level);if(!center)return [];
+  const n=2**level,result:TerrainTileId[]=[],keys=new Set<string>();
+  function addPath(tile:TerrainTileId){
+    const missing:TerrainTileId[]=[];
+    for(let l=terrainPageMinLevel;l<=tile.level;l++){
+      const shift=tile.level-l,id={face:tile.face,level:l,x:tile.x>>shift,y:tile.y>>shift};
+      if(!keys.has(terrainTileKey(id)))missing.push(id);
+    }
+    if(result.length+missing.length>terrainPageSlots)return;
+    for(const id of missing){result.push(id);keys.add(terrainTileKey(id));}
+  }
+  addPath(center);
+  for(const [dx,dy] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
+    // Reproject across cube seams rather than dropping face neighbours.
+    const direction=terrainCubeDirection(center.face,2*(center.x+dx+.5)/n-1,2*(center.y+dy+.5)/n-1);
+    const neighbour=tileAt(direction,level);
+    if(neighbour)addPath(neighbour);
   }
   return result;
 }
 export function terrainPageOffset(id:TerrainTileId){
   terrainTileKey(id);
-  if(id.level!==terrainPageLevel)throw RangeError('Unexpected terrain page level');
-  return ((id.face*terrainPageGrid+id.y)*terrainPageGrid+id.x)*4;
+  if(id.level<terrainPageMinLevel||id.level>terrainPageLevel)throw RangeError('Unexpected terrain page level');
+  const row=2*terrainPageGrid-2**(id.level+1);
+  return ((id.face*terrainPageFaceRows+row+id.y)*terrainPageGrid+id.x)*4;
 }
 type Entry={id:TerrainTileId;slot:number;used:number};
 export class TerrainPageTable{
-  readonly bytes=new Uint8Array(terrainPageGrid*terrainPageGrid*6*4);
+  readonly bytes=new Uint8Array(terrainPageGrid*terrainPageRows*4);
   private entries=new Map<string,Entry>();
   private clock=0;
   get count(){return this.entries.size;}
