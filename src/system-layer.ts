@@ -738,6 +738,8 @@ export function createSystemLayer(
   let lightHours = NaN;
   let frameLights: SceneLight[] = [];
   let blackHoleModel: SpaceScene['blackHole'];
+  let hasMinorGeometry = false;
+  const partitionCenter = new Vector3();
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
@@ -1069,6 +1071,7 @@ export function createSystemLayer(
       blackHoleModel = world.blackHole;
       // Retain the precompiled black-hole renderer between destinations.
       minors.set(world.minors);
+      hasMinorGeometry = Boolean(world.minors?.targets.length || world.minors?.groups.length);
       localMeshes.set(world.meshes);
       orbitBatch.setOrbits(world.orbits ?? []);
       bodyTextures.clear();
@@ -1235,6 +1238,7 @@ export function createSystemLayer(
       resourceFrame++;
       const camera = prepareCamera(view);
       let drawSkyStars = false, coversBackground: boolean | undefined;
+      let celestialNear = -Infinity;
       const demands = new Map<string, TextureDemand>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
       transportBodies.length = 0;
@@ -1325,6 +1329,21 @@ export function createSystemLayer(
             for (const body of deckBodies) body.setDeckBatched(true);
           }
           localMeshes.prepare(camera,frameLights);
+          if (localMeshes.hasMeshes && !blackHoleModel && !hasMinorGeometry) {
+            celestialNear = Infinity;
+            // Include invisible and off-screen casters conservatively. Rings
+            // use their entire bounding box, including vertical thickness.
+            for (const body of bodies.values()) {
+              const {position,scale} = body.group;
+              const radius=scale.x*Math.max(body.atmosphereRadius,body.ringRadius?Math.hypot(body.ringRadius,body.ringRadius,.5):0);
+              const depth=-projection.toView(camera,position,partitionCenter).z;
+              if(depth+radius>0)celestialNear=Math.min(celestialNear,depth-radius);
+            }
+            for (const light of frameLights) {
+              const depth=-projection.toView(camera,partitionCenter.set(...light.position),partitionCenter).z;
+              if(depth+light.radius>0)celestialNear=Math.min(celestialNear,depth-light.radius);
+            }
+          }
           minors.update(camera, elapsedHours, frameLights, projection, renderer);
         },
         transport() {
@@ -1337,7 +1356,7 @@ export function createSystemLayer(
           if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
           else if (drawSkyStars) renderer.render(skyScene, skyCamera);
         },
-        geometry() { renderer.render(scene, camera); },
+        geometry() { localMeshes.renderGeometry(renderer,camera,celestialNear); },
         resourcePlan() {
           updateTexturePlan([...demands.values()], maxWidth);
           // Standalone visual consumers retain their existing explicit service.

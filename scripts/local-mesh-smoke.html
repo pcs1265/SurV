@@ -44,7 +44,9 @@ try{
       for(const reverse of [false,true]){
         proxy.renderOrder=reverse?1:0;scene.children.find(o=>o.name==='ship').renderOrder=reverse?0:1;
         renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
-        renderer.render(scene,camera);
+        const partitioned=layer.renderGeometry(renderer,camera,z===-8?10*unit:-Infinity);
+        if(z===-8&&!partitioned)throw Error('Expected separated local partition');
+        if(z===-16&&partitioned)throw Error('Overlapping geometry must share depth');
         renderer.readRenderTargetPixels(target,w>>1,h>>1,1,1,pixel);
         if(expected.some((v,i)=>Math.abs(pixel[i]-v)>2))
           throw Error('shared depth mismatch '+JSON.stringify({translated,z,reverse,perspective:camera.isPerspectiveCamera,expected,actual:[...pixel]}));

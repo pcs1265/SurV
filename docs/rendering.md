@@ -128,3 +128,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 뷰 Z ↔ WebGL window depth 변환 계약 및 CPU view-space 가시성 테스트를 추가했다. 실제 WebGL 셰이더와 픽셀 검증은 별도로 필요하다.
 
 - `local-mesh-smoke.html`은 실제 WebGL의 일반 메시와 분석적 행성 프록시 사이 중심 픽셀 가림을 원근/직교, 큰 좌표 이동, 앞뒤 위치, 렌더 순서 조합으로 확인한다. 전용 CI job은 main push에서도 실행한다. 성능 측정용 테스트가 아니다.
+
+- 지역 메시 깊이 분할은 모든 가시 메시의 axial depth 범위가 천체 및 대기 전체보다 앞에 있고 충분한 정밀도 개선이 있을 때만 활성화한다. 원래 천체 장면의 projection과 HDR 색상을 보존하고 깊이만 초기화해 좁은 near/far 범위로 지역 메시를 그린다. 소천체/블랙홀 장면 또는 범위 중첩은 기존 공통 깊이를 사용한다. 최종 depth는 가까운 분할의 값이므로 후속 광학 패스에서 통합 depth로 사용하면 안 된다. 현재 HDR 및 annotation은 depth를 읽지 않는다.

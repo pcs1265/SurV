@@ -1,9 +1,10 @@
 import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Frustum,Matrix3,Matrix4,Mesh,Quaternion,
-  ShaderMaterial,Sphere,SphereGeometry,Vector3,type Camera,type Scene} from 'three';
+  ShaderMaterial,Sphere,SphereGeometry,Vector3,Scene,PerspectiveCamera,OrthographicCamera,type Camera,type WebGLRenderer} from 'three';
 import type {SceneLight,Vec3} from '../../../../space-scene';
 import {metersPerSystemUnit} from '../../../coordinates/space-reference';
 import {ownMeshPose,validateSceneMesh,type MeshGeometry,type MeshPose,type SceneMesh} from '../../core/local-mesh';
 import {relativeSystemPosition} from '../../core/view-space';
+import {chooseLocalDepthRange} from '../../core/depth-partition';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
@@ -81,11 +82,14 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const instances=new Map<string,Instance>();
   const worldToView=new Matrix3(),rotation=new Matrix3(),rotation4=new Matrix4(),q=new Quaternion();
   const bounds=new Sphere(),frustum=new Frustum(),delta=new Vector3();
+  const nearScene=new Scene(),nearPerspective=new PerspectiveCamera(),nearOrthographic=new OrthographicCamera();
+  let nearest=Infinity,farthest=-Infinity;
+  const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
     for(const {mesh} of instances.values()){
       mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
     }
-    instances.clear();
+    instances.clear();visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
   return {
     set(meshes:readonly SceneMesh[]=[]){
@@ -112,7 +116,9 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       const item=instances.get(id);
       if(item)item.pose=ownMeshPose(pose);
     },
+    get hasMeshes(){return instances.size>0;},
     prepare(camera:Camera,lights:readonly SceneLight[]){
+      visible.length=0;nearest=Infinity;farthest=-Infinity;
       if(!instances.size)return;
       worldToView.setFromMatrix4(camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(camera.projectionMatrix);
@@ -130,6 +136,9 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         bounds.radius=sphere.radius/metersPerSystemUnit;
         mesh.visible=frustum.intersectsSphere(bounds);
         if(!mesh.visible)continue;
+        visible.push(mesh);
+        nearest=Math.min(nearest,-bounds.center.z-bounds.radius);
+        farthest=Math.max(farthest,-bounds.center.z+bounds.radius);
         u.perspectiveView.value=camera.projectionMatrix.elements[15]===0;
         mesh.position.set(...pose.position);
         for(let i=0;i<2;i++){
@@ -144,6 +153,28 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
           flux.set(...light.color).multiplyScalar(light.irradiance/Math.max(distance*distance,1e-8));
         }
       }
+    },
+    renderGeometry(renderer:WebGLRenderer,camera:PerspectiveCamera|OrthographicCamera,celestialNear:number){
+      const range=chooseLocalDepthRange(camera,{near:nearest,far:farthest},celestialNear,camera instanceof PerspectiveCamera);
+      if(!range){renderer.render(scene,camera);return false;}
+      // Move only visible local meshes. The far scene keeps its established
+      // projection and optical composition. No depth readback or color clear.
+      const nearCamera=camera instanceof PerspectiveCamera?nearPerspective:nearOrthographic;
+      if(camera instanceof PerspectiveCamera)nearPerspective.copy(camera);
+      else nearOrthographic.copy(camera);
+      nearCamera.near=range.near;nearCamera.far=range.far;nearCamera.updateProjectionMatrix();
+      const autoClear=renderer.autoClear;
+      try{
+        for(const mesh of visible)nearScene.add(mesh);
+        renderer.render(scene,camera);
+        renderer.autoClear=false;
+        renderer.clearDepth();
+        renderer.render(nearScene,nearCamera);
+      }finally{
+        renderer.autoClear=autoClear;
+        for(const mesh of visible)scene.add(mesh);
+      }
+      return true;
     },
     dispose,
   };
