@@ -10,6 +10,7 @@ import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
 import type {IUniform} from 'three';
 import {planLocalResidency,planLocalPrefetch,type ResidencyCandidate} from '../../../streaming/local-residency';
 import {ResidencySpatialIndex} from '../../../streaming/spatial-index';
+import {meshGeometryBytes,StagingBudget} from '../../resources/mesh-budget';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
@@ -110,7 +111,7 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
   instance.segment={uniforms:medium.uniforms,signature,material};
   return material;
 }
-export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number}){
+export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024){
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
@@ -118,7 +119,9 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const staged=new Set<string>();
   let prefetchId:string|undefined,prefetchObserver:Vec3|undefined;
   let prefetchEpoch=0;
-  const stagedLimit=8;
+  const staging=new StagingBudget(stagingBytes,8);
+  function unstage(id:string){staged.delete(id);staging.release(id);}
+  function canStage(id:string){return staging.allows(meshGeometryBytes(descriptors.get(id)!.descriptor.geometry));}
   function radiusOf(g:MeshGeometry){
     if(g.kind==='box')return Math.hypot(...g.sizeMeters)*.5;
     if(g.kind==='sphere')return g.radiusMeters;
@@ -127,7 +130,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     return radius;
   }
   function activate(id:string){
-    if(instances.has(id)){staged.delete(id);return;}
+    if(instances.has(id)){unstage(id);return;}
     const {descriptor:item,pose}=descriptors.get(id)!;
     const geometry=geometryFor(item.geometry);
     geometry.computeBoundingSphere();
@@ -139,7 +142,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     const instance=instances.get(id);if(!instance)return;
     const {mesh,segment}=instance;
     mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
-    instances.delete(id);staged.delete(id);
+    instances.delete(id);unstage(id);
   }
   function candidate(id:string):ResidencyCandidate{
     const {descriptor,pose,radiusMeters}=descriptors.get(id)!;
@@ -159,7 +162,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
     for(const id of instances.keys())evict(id);
-    descriptors.clear();streamed.clear();staged.clear();spatial.reset([]);prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
+    descriptors.clear();streamed.clear();staged.clear();staging.clear();spatial.reset([]);prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
   return {
     set(meshes:readonly SceneMesh[]=[]){
@@ -186,16 +189,19 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       const item=instances.get(id);if(item)item.pose=descriptor.pose;
     },
     get hasMeshes(){return descriptors.size>0;},
+    get stagedGeometryBytes(){return staging.bytes;},
     streamingTask():GpuResourceTask|undefined{
       const id=prefetchId;if(id===undefined)return;
       const owner=descriptors.get(id),epoch=prefetchEpoch;
       return {key:'local-prefetch:'+id,priority:4,run(){
         if(prefetchEpoch!==epoch||prefetchId!==id||descriptors.get(id)!==owner||instances.has(id))return;
-        activate(id);staged.add(id);prefetchEpoch++;
+        if(!staging.reserve(id,meshGeometryBytes(owner!.descriptor.geometry)))return;
+        try{activate(id);staged.add(id);}catch(error){staging.release(id);throw error;}
+        prefetchEpoch++;
         // Resource-only wakeups can drain the queue while the HDR capture
         // stays valid; never manufacture a scene invalidation to prefetch.
-        prefetchId=prefetchObserver&&staged.size<stagedLimit
-          ?planLocalPrefetch(candidates(prefetchObserver),prefetchObserver,staged).next:undefined;
+        prefetchId=prefetchObserver
+          ?planLocalPrefetch(candidates(prefetchObserver),prefetchObserver,staged,canStage).next:undefined;
       }};
     },
     prepare(camera:Camera,lights:readonly SceneLight[],casters:readonly SphereCaster[]=[]){
@@ -208,9 +214,10 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         for(const id of plan.evict)evict(id);
         for(const id of plan.activate)activate(id);
         pending=plan.pending;
-        const prefetch=planLocalPrefetch(candidates(observer),observer,staged);
+        const prefetch=planLocalPrefetch(candidates(observer),observer,staged,canStage);
         for(const id of prefetch.evict)evict(id);
-        if(!pending&&staged.size<stagedLimit){prefetchObserver=observer;prefetchId=prefetch.next;}
+        if(!pending){prefetchObserver=observer;prefetchId=prefetch.evict.length
+          ?planLocalPrefetch(candidates(observer),observer,staged,canStage).next:prefetch.next;}
       }
       if(!instances.size)return pending;
       worldToView.setFromMatrix4(camera.matrixWorldInverse);

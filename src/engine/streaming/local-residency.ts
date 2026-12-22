@@ -50,7 +50,7 @@ export function planLocalResidency(candidates:Iterable<ResidencyCandidate>,obser
 // Prefetch never changes activation hysteresis. A staged asset is retained
 // until the exit boundary, and is not considered resident by the visible
 // activation planner. Choose nearest first and keep only one queued request.
-export function planLocalPrefetch(candidates:Iterable<ResidencyCandidate>,observer:Vec3,staged:ReadonlySet<string>){
+export function planLocalPrefetch(candidates:Iterable<ResidencyCandidate>,observer:Vec3,staged:ReadonlySet<string>,canStage:(id:string)=>boolean=()=>true){
   const evict:string[]=[];
   let next:{id:string;distance:number}|undefined;
   for(const candidate of candidates){
@@ -61,7 +61,7 @@ export function planLocalPrefetch(candidates:Iterable<ResidencyCandidate>,observ
       continue;
     }
     const prefetch=candidate.range.prefetchMeters;
-    if(prefetch===undefined||distance<=candidate.range.enterMeters||distance>prefetch)continue;
+    if(prefetch===undefined||distance<=candidate.range.enterMeters||distance>prefetch||!canStage(candidate.id))continue;
     if(!next||distance<next.distance||(distance===next.distance&&candidate.id.localeCompare(next.id)<0))
       next={id:candidate.id,distance};
   }

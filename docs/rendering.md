@@ -154,3 +154,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 사전 준비 큐는 HDR capture가 재사용되는 resource-only frame에서도 진행된다. 한 번에 최대 8개 비활성 staged 객체를 유지하며 활성 객체 수나 GPU 총 바이트 상한을 의미하지 않는다. 장면 추출/pose 변경 세대가 바뀌면 이전 큐 작업을 폐기한다.
 
 - 지역 스트리밍 검색은 정적 BVH와 소규모 이동 객체 overlay를 사용한다. anchor 주변의 offset/반경/준비 거리 및 부동소수점 오차를 보수적으로 포함하며, 최종 활성화 여부는 기존 정확한 거리 검사로 결정한다. 상주 및 staged 객체는 검색 영역 밖에서도 해제 여부를 확인한다. 외부 에셋이나 행성 지형 인덱스는 아직 별개다.
+
+- 선택적 staged geometry는 개수 8개와 추정 vertex/index payload 8 MiB를 함께 제한한다. 예산을 초과하는 후보는 건너뛰고 준비 가능한 다음 후보를 선택한다. 활성 상주 전환은 staging charge를 해제하며 필수/활성 객체에는 이 상한을 적용하지 않는다. 이 값은 실제 VRAM, shader, texture, 드라이버 오버헤드 측정치가 아니다.
