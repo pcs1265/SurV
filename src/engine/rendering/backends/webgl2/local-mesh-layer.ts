@@ -95,13 +95,13 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
   // Avoid collisions between object shading and the shared body optics.
   // The original vacuum material and its uniform contract remain unchanged.
   const names:Record<string,string>={centerInView:'meshCenterInView',sunDirection:'meshSunDirection',sunlight:'meshSunlight',emission:'meshEmission'};
-  const rename=(shader:string)=>shader.replace(/\\b(centerInView|sunDirection|sunlight|emission)\\b/g,name=>names[name]);
+  const rename=(shader:string)=>shader.replace(/\b(centerInView|sunDirection|sunlight|emission)\b/g,name=>names[name]);
   const uniforms={...u,...medium.uniforms,meshCenterInView:u.centerInView,meshSunDirection:u.sunDirection,meshSunlight:u.sunlight,meshEmission:u.emission};
   const fragment=rename(base.fragmentShader)
     .replace('uniform float radianceScale,planetGain,roughness,metallic;','uniform float roughness,metallic;')
     .replace('varying vec3 viewPoint,viewNormal;','varying vec3 viewNormal;')
     .replace('vec3 light=max(vec3(0.0),result*planetGain*radianceScale);',
-      'AtmosphereSample medium=traceLocalAtmosphere(viewPoint);\\n        result=medium.light+medium.transmission*result;\\n        vec3 light=max(vec3(0.0),result*planetGain*radianceScale);');
+      'AtmosphereSample medium=traceLocalAtmosphere(viewPoint);\n        result=medium.light+medium.transmission*result;\n        vec3 light=max(vec3(0.0),result*planetGain*radianceScale);');
   const material=new ShaderMaterial({toneMapped:false,depthTest:true,depthWrite:true,transparent:false,
     uniforms,defines:{...medium.defines},vertexShader:rename(base.vertexShader),fragmentShader:localAtmosphereSegmentShader+fragment});
   instance.segment={uniforms:medium.uniforms,signature,material};
