@@ -90,6 +90,42 @@ jobs:
           name: production-build
           path: dist/
           retention-days: 1
+  local-mesh:
+    name: WebGL local mesh depth contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Check actual mesh and analytic sphere pixels
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          npm run dev -- --port 4173 --strictPort > test-results/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          url=http://127.0.0.1:4173/scripts/local-mesh-smoke.html
+          for attempt in {1..60}; do
+            if curl -fsS "$url" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS "$url" > /dev/null
+          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          timeout 90s "$chrome" --headless --no-sandbox --disable-dev-shm-usage --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --virtual-time-budget=20000 --dump-dom "$url" > test-results/result.html 2> test-results/chrome.log
+          cat test-results/result.html
+          grep -F '<pre id="result">PASS:' test-results/result.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-mesh-depth
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
   browser:
     name: Browser / ${{ matrix.name }}
     if: github.event_name != 'push'

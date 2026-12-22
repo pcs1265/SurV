@@ -126,3 +126,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 위치는 항성계 단위 anchor와 미터 offset, 회전은 정규화 quaternion이다. 카메라 위치를 CPU double에서 먼저 빼고 offset을 변환하여 더한다. 같은 투영 행렬·깊이 버퍼·HDR capture를 사용하며 별도 근거리 깊이 분할은 아직 하지 않는다.
 - 표면은 linear RGB base color/metallic/roughness/emission과 GGX 직접광을 사용한다. 기존 두 항성의 역제곱 irradiance와 HDR radianceScale을 공유한다. 유한 항성 원반, 천체/메시 그림자, 간접광, 대기권 내 객체까지의 구간 산란, 투명체는 아직 지원하지 않는다. 강한 중력렌즈 내부의 일반 객체도 지원 범위가 아니다. 따라서 현재 검증 범위는 진공의 불투명 지역 객체 및 기존 천체와의 기본 깊이 가림이다.
 - 뷰 Z ↔ WebGL window depth 변환 계약 및 CPU view-space 가시성 테스트를 추가했다. 실제 WebGL 셰이더와 픽셀 검증은 별도로 필요하다.
+
+- `local-mesh-smoke.html`은 실제 WebGL의 일반 메시와 분석적 행성 프록시 사이 중심 픽셀 가림을 원근/직교, 큰 좌표 이동, 앞뒤 위치, 렌더 순서 조합으로 확인한다. 전용 CI job은 main push에서도 실행한다. 성능 측정용 테스트가 아니다.

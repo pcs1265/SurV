@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
+<script type="module">
+import {Mesh,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-mesh-layer.ts';
+import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
+import {planetProxyVertexShader,planetViewRay} from '/src/planet-shaders.ts';
+const result=document.getElementById('result');
+let renderer,target,layer,geometry,material;
+try{
+  const unit=1/metersPerSystemUnit,w=96,h=96;
+  renderer=new WebGLRenderer({antialias:false});
+  renderer.setSize(w,h);renderer.autoClear=false;
+  renderer.debug.checkShaderErrors=true;
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
+  const gl=renderer.getContext(),scene=new Scene(),pixel=new Uint8Array(4);
+  target=new WebGLRenderTarget(w,h,{depthBuffer:true});
+  layer=createLocalMeshLayer(scene,{value:1},{value:1});
+  geometry=new PlaneGeometry(2,2);
+  material=new ShaderMaterial({
+    toneMapped:false,defines:{PLANET_PROXY:1},
+    uniforms:{centerInView:{value:new Vector3(0,0,-12*unit)},bodyRadius:{value:2*unit},
+      perspective:{value:true},planetViewportSize:{value:new Vector2(w,h)},
+      planetProjection:{value:null},planetInverseProjection:{value:null}},
+    vertexShader:planetProxyVertexShader,
+    fragmentShader:planetViewRay+`
+      void main(){ViewRay ray=viewRay();if(ray.radialSquared>=1.0)discard;
+        writePlanetDepth(sphereFront(ray,1.0));gl_FragColor=vec4(1.0,0.0,0.0,0.0);}`,
+  });
+  const proxy=new Mesh(geometry,material);proxy.frustumCulled=false;proxy.scale.setScalar(2*unit);scene.add(proxy);
+  const cameras=[new PerspectiveCamera(48,1,.5*unit,100*unit),new OrthographicCamera(-5*unit,5*unit,5*unit,-5*unit,.5*unit,100*unit)];
+  let checked=0;
+  for(const camera of cameras)for(const translated of [false,true]){
+    const origin=translated?[1e6,-2e6,3e6]:[0,0,0];
+    camera.position.set(...origin);camera.updateMatrixWorld();
+    proxy.position.copy(camera.position);proxy.position.z-=12*unit;
+    material.uniforms.perspective.value=camera.isPerspectiveCamera===true;
+    material.uniforms.planetProjection.value=camera.projectionMatrix;
+    material.uniforms.planetInverseProjection.value=camera.projectionMatrixInverse;
+    layer.set([{id:'ship',position:origin,offsetMeters:[0,0,-8],
+      geometry:{kind:'box',sizeMeters:[2,2,2]},material:{baseColor:[0,0,0],metallic:0,roughness:.5,emission:[0,1,0]}}]);
+    for(const [z,expected] of [[-8,[0,255,0]],[-16,[255,0,0]]]){
+      layer.setPose('ship',{position:origin,offsetMeters:[.01,0,z]});
+      layer.prepare(camera,[]);
+      for(const reverse of [false,true]){
+        proxy.renderOrder=reverse?1:0;scene.children.find(o=>o.name==='ship').renderOrder=reverse?0:1;
+        renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
+        renderer.render(scene,camera);
+        renderer.readRenderTargetPixels(target,w>>1,h>>1,1,1,pixel);
+        if(expected.some((v,i)=>Math.abs(pixel[i]-v)>2))
+          throw Error('shared depth mismatch '+JSON.stringify({translated,z,reverse,perspective:camera.isPerspectiveCamera,expected,actual:[...pixel]}));
+        const error=gl.getError();if(error!==gl.NO_ERROR)throw Error('WebGL error '+error);
+        checked++;
+      }
+    }
+  }
+  result.textContent='PASS: '+checked+' shared-depth cases (perspective, orthographic, distant anchors, draw order)';
+}catch(error){result.textContent='FAIL: '+(error.stack??error);}
+finally{layer?.dispose();geometry?.dispose();material?.dispose();target?.dispose();renderer?.dispose();}
+</script></body></html>
