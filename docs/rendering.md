@@ -139,3 +139,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - localAtmosphereSegmentShader는 기존 view column, Bruneton 누적 source LUT 및 dynamicShell을 사용한다. 카메라와 객체의 실제 endpoint로 각 shell을 자르고 두 endpoint의 column/누적 산란 차이를 계산한다. RGB 투과율로 객체 radiance를 감쇠하고 구간 방출·산란광을 더한다. 기존 원반/limb atlas와 천체 표면·배경 셰이더는 변경하지 않는다.
 - 단일 가시 고체 행성 대기, 링/소천체/블랙홀 없는 장면, 모든 가시 지역 메시가 world stellar billboard보다 확실히 앞에 있는 경우에만 지역 객체의 유한 구간 재질을 사용한다. 기존 opaque 깊이를 보존하고 천체 장면 이후 해당 메시를 그린다. 분리된 전경 깊이 범위는 기존 partition 경로가 우선한다.
 - 다중 매질, 투명 지역 객체, 대기 내부 배경/지형 전체의 광학 재구성, 대기 중 태양광의 객체 표면 입사 감쇠 및 행성 반사광은 아직 구현하지 않았다. 고체 내부 카메라도 지원하지 않는다. 이 경로는 기존 관측 UI(지역 메시 없음)에 추가 draw를 발생시키지 않는다.
+
+- WebGL local mesh smoke는 실제 지수형 광학 column LUT 및 독립적인 일정 누적 산란 테스트 필드로 외부 진입 전/후, 대기 내부 inward/outward 구간의 RGB 투과와 endpoint 차분을 검증한다. 전체 실제 Bruneton 장면의 수치 동등성 검사는 별도 과제다.
