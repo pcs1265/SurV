@@ -192,3 +192,8 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 
 - 선택적 지형 페이지는 surface RGBA16F의 기존 relief alpha와 ocean의 RGBA8 premultiplied liquid material을 동일한 주소/LOD/경계 weight로 샘플링한다. 두 payload 검증 및 GPU 업로드가 모두 완료된 뒤 주소를 게시한다. 액체 array는 ocean에만 할당하고 추정 bytes는 기존 캐시 예산 산정에 포함한다. 전체 payload는 dry 441088 bytes, ocean 656256 bytes(드라이버 오버헤드 제외)이다.
 - 페이지 상주 중 표면 법선과 기존 12-step 지형 직접 그림자 추적이 동일한 sparse height sampler를 사용한다. 기존 cube 기반 horizon LUT는 이 opt-in 상황에서는 사용하지 않는다(추가 GPU 비용 가능). 페이지가 없으면 기존 horizon 경로를 유지한다. 실제 구면 geometry/depth 및 대기 boundary는 아직 reference sphere이므로 이 단계는 relief shading과 liquid material 가상화이지 지형 변위나 착륙 구현이 아니다. WebGL test는 기존 색상/LOD에 높이 및 네 액체 채널, 부모 fallback, dry fallback 검사를 추가한다.
+
+## Metric 지형 패치 생성 기반
+
+- terrain-mesh.ts는 기존 RGBA16F alpha relief를 GPU와 동일한 gutter/bilinear 좌표에서 읽고 body-fixed metric anchor + Float32 지역 위치 + outward Uint32 triangle indices로 변환한다. 지형 Worker는 선택적 mesh 요청을 통해 texture와 geometry 배열을 함께 transferable로 반환할 수 있다. 기본 page 요청에는 mesh 생성 비용이 없다.
+- 동일 면·동일 LOD의 실제 지질 타일 경계 높이 및 metric mesh 위치 일치, 여섯 면의 winding/반경, 비정상 payload를 검사한다. 다른 LOD 및 cube seam의 crack stitching, world pose 연결, 실제 displacement draw, 대기 ground boundary와 통합 depth, collision/landing은 아직 미구현이다. 기존 행성 reference sphere draw를 교체하지 않는다.
