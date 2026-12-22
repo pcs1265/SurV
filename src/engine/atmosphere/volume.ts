@@ -90,6 +90,8 @@ export interface AtmosphereVolume {
   // Level-major layout: k * mesh.count + horizontal cell.
   gasMassKg: Float64Array;
   particles: ParticlePopulation[];
+  // Optional species-resolved gas fields; gasMassKg is their summed diagnostic.
+  gasComponents?: readonly {massKg: Float64Array; optical: GasOpticalProperties}[];
 }
 export function createAtmosphereVolume(profile: HydrostaticProfile, faceResolution: number): AtmosphereVolume {
   // Existing tangent basis is singular at exact poles on odd-sized faces.
@@ -177,11 +179,18 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
   // Exact baseline profile; mass perturbations are interpolated relative
   // to each cell's initialized gas mass. This is an optical reconstruction,
   // not a conservative remap of the simulation fields.
-  const density=referenceDensity(profile,r)*interpolate(volume.gasMassKg,true);
+  const baseDensity=referenceDensity(profile,r);
   const extinction:[number,number,number]=[0,0,0],scattering:[number,number,number]=[0,0,0];
-  for(let c=0;c<3;c++){
-    scattering[c]=density*gas.scattering[c];
-    extinction[c]=scattering[c]+density*gas.absorption[c];
+  // Resolve gas optics by species after phase transfer, rather than leaving
+  // condensed vapor's absorption in a fixed-composition carrier.
+  const components=volume.gasComponents??[{massKg:volume.gasMassKg,optical:gas}];
+  for(const component of components){
+    const density=baseDensity*interpolate(component.massKg,true);
+    for(let c=0;c<3;c++){
+      const scatter=density*component.optical.scattering[c];
+      scattering[c]+=scatter;
+      extinction[c]+=scatter+density*component.optical.absorption[c];
+    }
   }
   for(const p of volume.particles){
     const scale=3*interpolate(p.massKg,false)/(4*p.materialDensity*p.radiusM);
