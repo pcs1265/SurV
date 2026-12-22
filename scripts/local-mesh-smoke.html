@@ -1,11 +1,15 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import {DataArrayTexture,HalfFloatType,LinearFilter,NearestFilter,DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {CubeTexture,Group,Matrix4,Quaternion,DataArrayTexture,HalfFloatType,LinearFilter,NearestFilter,DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
 import {createAtmosphereColumnTables,createAtmosphereColumnData} from '/src/atmosphere-column.ts';
 import {createEclipseFrame} from '/src/eclipse.ts';
 import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-mesh-layer.ts';
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
-import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader} from '/src/planet-shaders.ts';
+import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader,planetPassDefines} from '/src/planet-shaders.ts';
+import {createTerrainPatchLayer,terrainPatchGeometry} from '/src/engine/rendering/backends/webgl2/terrain-patch-layer.ts';
+import {createTerrainPatchMesh} from '/src/engine/streaming/terrain-mesh.ts';
+import {terrainRelief} from '/src/terrain.ts';
+import {referenceSkyIrradiance} from '/src/radiance-policy.ts';
 import {terrainCubeDirection,terrainTileKey} from '/src/engine/streaming/terrain-tiles.ts';
 import {TerrainPageTable,terrainPageStorageSize,terrainPageGrid,terrainPageRows,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
 const result=document.getElementById('result');
@@ -190,7 +194,67 @@ try{
       pageMaterial.uniforms.terrainPagesHaveLiquid.value=false;
       check(center(child),[64,32,16,32]);
     }finally{pageMaterial.dispose();atlas.dispose();liquidAtlas.dispose();pageTexture.dispose();}
-    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases';
+    stage('displaced terrain geometry depth');
+    const patchScene=new Scene(),patchGroup=new Group();
+    patchScene.add(patchGroup);
+    const faces=Array.from({length:6},()=>new DataTexture(new Uint8Array([255,255,255,255]),1,1));
+    const cube=new CubeTexture(faces);cube.minFilter=cube.magFilter=LinearFilter;cube.needsUpdate=true;
+    const patchOptics={...optics,
+      centerInView:v(new Vector3(0,0,-12*unit)),bodyRadius:v(2*unit),viewToBody:v(new Matrix3()),
+      atmosphereRadius:v(1),solarCount:v(0),scatteringShellCount:v(0),gasGiant:v(false),
+      perspective:v(true),surfaceTerrain:v(cube),liquidMask:v(null),hasLiquid:v(false),liquidOptics:v(new Vector2(.02,.1)),
+      terrainHorizonA:v(null),terrainHorizonB:v(null),terrainHorizonReady:v(false),thermalPower:v(new Vector4()),
+      terrainPagesReady:v(false),terrainBaseFaceSize:v(1),terrainPageAtlas:v(null),terrainPageLiquidAtlas:v(null),terrainPageTable:v(null),terrainPagesHaveLiquid:v(false),
+      atmosphereLightAtlas:v(null),atmosphereTransmissionAtlas:v(null),atmospherePrimaryAtlas:v(null),atmosphereSecondaryAtlas:v(null),
+      atmosphereAtlasSize:v(new Vector3()),atmosphereAtlasFrame:v(new Matrix3()),atmosphereAtlasEncoded:v(false),
+      radianceScale:v(1/referenceSkyIrradiance),planetGain:v(1)};
+    const baseMaterial=new ShaderMaterial({defines:{...planetPassDefines([],false,false).surface,VIRTUAL_TERRAIN_COLOR:1}});
+    const patchLayer=createTerrainPatchLayer(patchGroup,patchOptics,baseMaterial);
+    const markerMaterial=new ShaderMaterial({toneMapped:false,uniforms:{depth:v(0)},
+      vertexShader:'uniform float depth;void main(){gl_Position=vec4(position.xy,depth,1.);}',
+      fragmentShader:'void main(){gl_FragColor=vec4(0.,0.,1.,0.);}'});
+    const marker=new Mesh(geometry,markerMaterial);marker.frustumCulled=false;
+    patchScene.add(marker,proxy);
+    material.uniforms.planetViewportSize.value.set(1,1);
+    let patchCases=0;
+    try{
+      for(const camera of cameras){
+        camera.position.set(1e6,-2e6,3e6);camera.updateMatrixWorld();
+        proxy.position.copy(camera.position);proxy.position.z-=12*unit;
+        material.uniforms.perspective.value=camera.isPerspectiveCamera===true;
+        material.uniforms.planetProjection.value=camera.projectionMatrix;
+        material.uniforms.planetInverseProjection.value=camera.projectionMatrixInverse;
+        patchOptics.perspective.value=camera.isPerspectiveCamera===true;
+        markerMaterial.uniforms.depth.value=new Vector3(0,0,(-10+terrainRelief.heightScale)*unit).applyMatrix4(camera.projectionMatrix).z;
+        function verify(expected){
+          renderer.setRenderTarget(target);renderer.clear();renderer.render(patchScene,camera);
+          renderer.readRenderTargetPixels(target,0,0,1,1,pixel);
+          if(expected.some((n,i)=>Math.abs(pixel[i]-n)>3))throw Error('displaced terrain depth mismatch '+JSON.stringify({expected,actual:[...pixel]}));
+          if(gl.getError()!==gl.NO_ERROR)throw Error('displaced terrain WebGL error');
+          patchCases++;
+        }
+        verify([0,0,255]);
+        for(const face of [0,4]){
+          const id={face,level:4,x:8,y:8},surface=new Uint16Array(12*12*4);
+          for(let i=3;i<surface.length;i+=4)surface[i]=0x3c00;
+          const payload=createTerrainPatchMesh({id,size:12,surface},10,1,2,16);
+          const patch={id,anchorMeters:payload.anchorMeters,geometry:terrainPatchGeometry(payload)};
+          const orientation=new Quaternion().setFromUnitVectors(new Vector3(...payload.anchorMeters).normalize(),new Vector3(0,0,1));
+          patchOptics.viewToBody.value.setFromMatrix4(new Matrix4().makeRotationFromQuaternion(orientation)).transpose();
+          try{
+            patchLayer.set([patch]);
+            for(const reverse of [false,true]){
+              marker.renderOrder=reverse?2:0;proxy.renderOrder=reverse?3:0;patchGroup.children[0].renderOrder=1;
+              verify([255,255,255]);
+            }
+          }finally{patchLayer.clear();patch.geometry.dispose();}
+        }
+      }
+    }finally{
+      patchScene.clear();patchLayer.clear();cube.dispose();for(const face of faces)face.dispose();
+      markerMaterial.dispose();baseMaterial.dispose();
+    }
+    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases; '+patchCases+' displaced terrain cases';
   }finally{entry.release();columns.dispose();single.dispose();multiple.dispose();}
 }catch(error){result.textContent='FAIL: '+(error.stack??error);}
 finally{layer?.dispose();geometry?.dispose();material?.dispose();target?.dispose();renderer?.dispose();}
