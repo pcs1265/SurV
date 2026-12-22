@@ -165,3 +165,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 준비 결과는 기존 가시 객체 활성화 또는 staged geometry 작업 큐에 연결한다. 요청 취소/장면 교체 이후 늦게 도착한 결과는 게시하지 않는다. 로딩 중에는 capture를 반복 강제하지 않고 완료 이벤트로 깨운다. 실패는 해당 수요가 사라졌다 재진입하기 전까지 재시도하지 않는다. 현재 디코딩은 main thread이며 Geometry GPU 업로드는 Three.js 최초 draw에서 발생한다.
 
 - 외부 메시 기본 로더는 lazy module Worker에서 fetch/검증/Three.js의 동일 vertex normal 계산을 수행하고 typed array를 transferable로 전달한다. 취소는 Worker 응답까지 요청 슬롯을 유지하며, 장면 교체/컨텍스트 복구는 Worker를 종료하고 이전 응답을 무효화한다. Worker 생성/실행 오류 시 이후 요청은 기존 fetch 경로를 사용한다. 인라인 메시와 기존 천체 경로는 변경하지 않는다.
+
+- 선택적 지역 메시 staging은 GPU resource task에서 1×1 offscreen 무색상/무깊이 draw를 사용해 Three.js geometry buffer를 준비한다. 이전 렌더 타깃/face/mip 및 autoClear를 복원한다. 실제 광학 재질 variant의 컴파일은 별도이며 사전 준비 없이 필요한 객체는 기존 foreground 경로를 사용한다. context loss/dispose에서 upload target/material도 해제한다.

@@ -114,7 +114,7 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
   instance.segment={uniforms:medium.uniforms,signature,material};
   return material;
 }
-export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset?:typeof fetchMeshAsset){
+export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset?:typeof fetchMeshAsset,uploadGeometry?:(geometry:BufferGeometry)=>void){
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
@@ -206,7 +206,11 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       return {key:'local-prefetch:'+id,priority:4,run(){
         if(prefetchEpoch!==epoch||prefetchId!==id||descriptors.get(id)!==owner||instances.has(id))return;
         if(!staging.reserve(id,meshGeometryBytes(owner!.descriptor.geometry)))return;
-        try{activate(id);staged.add(id);}catch(error){staging.release(id);throw error;}
+        try{
+          activate(id);
+          uploadGeometry?.(instances.get(id)!.mesh.geometry);
+          staged.add(id);
+        }catch(error){evict(id);staging.release(id);throw error;}
         prefetchEpoch++;
         // Resource-only wakeups can drain the queue while the HDR capture
         // stays valid; never manufacture a scene invalidation to prefetch.

@@ -47,6 +47,7 @@ import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manag
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 import { createSystemGraph } from './engine/rendering/graph/system-graph';
 import { createLocalMeshLayer, type LocalAtmosphere } from './engine/rendering/backends/webgl2/local-mesh-layer';
+import { createGeometryUploader } from './engine/rendering/backends/webgl2/geometry-upload';
 import type { SphereCaster } from './engine/rendering/core/light-transport';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
@@ -657,7 +658,8 @@ export function createSystemLayer(
 ) {
   const scene = new Scene();
   const graph = createSystemGraph();
-  const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain,8*1024*1024,invalidate);
+  const geometryUploader = createGeometryUploader(renderer);
+  const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain,8*1024*1024,invalidate,undefined,geometryUploader.upload);
   const targets = targetRegistryFor(renderer);
   const transportBodies: ReturnType<typeof createPlanetMesh>[] = [];
   const atlasGeometry = new BufferGeometry();
@@ -1007,6 +1009,7 @@ export function createSystemLayer(
     },
     releaseGraphics() {
       localMeshes.dispose();
+      geometryUploader.dispose();
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
@@ -1408,6 +1411,7 @@ export function createSystemLayer(
     },
     dispose() {
       localMeshes.dispose();
+      geometryUploader.dispose();
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
