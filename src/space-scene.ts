@@ -87,6 +87,8 @@ export interface SceneLight {
 }
 
 export interface SpaceScene {
+  // Optional opaque local geometry; no dependency on observation UI.
+  meshes?: readonly import('./engine/rendering/core/local-mesh').SceneMesh[];
   minors?: import('./minor-bodies').MinorScene;
   planets: readonly ScenePlanet[];
   lights?: readonly SceneLight[];
