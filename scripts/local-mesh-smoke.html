@@ -1,14 +1,15 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import {CubeTexture,Group,Matrix4,Quaternion,DataArrayTexture,HalfFloatType,LinearFilter,NearestFilter,DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {GLSL3,CubeTexture,Group,Matrix4,Quaternion,DataArrayTexture,HalfFloatType,LinearFilter,NearestFilter,DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
 import {createAtmosphereColumnTables,createAtmosphereColumnData} from '/src/atmosphere-column.ts';
 import {createEclipseFrame} from '/src/eclipse.ts';
 import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-mesh-layer.ts';
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
-import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader,planetPassDefines} from '/src/planet-shaders.ts';
+import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader,planetPassDefines,atmosphereAtlasBakeShader} from '/src/planet-shaders.ts';
 import {createTerrainPatchLayer,terrainPatchGeometry} from '/src/engine/rendering/backends/webgl2/terrain-patch-layer.ts';
 import {createTerrainPatchMesh} from '/src/engine/streaming/terrain-mesh.ts';
 import {terrainRelief} from '/src/terrain.ts';
+import {transportInputKey} from '/src/transport-cache-key.ts';
 import {referenceSkyIrradiance} from '/src/radiance-policy.ts';
 import {terrainCubeDirection,terrainTileKey} from '/src/engine/streaming/terrain-tiles.ts';
 import {TerrainPageTable,terrainPageStorageSize,terrainPageGrid,terrainPageRows,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
@@ -124,6 +125,39 @@ try{
         opticalCases++;
       }
     }
+    stage('atmosphere atlas transport dependency pixels');
+    const bakeTarget=new WebGLRenderTarget(16,6,{count:4,depthBuffer:false});
+    const bakeScene=new Scene(),bakeCamera=new OrthographicCamera();
+    const bakeUniforms={...optics,solarCount:v(0),perspective:v(false),bodyRadius:v(1),
+      centerInView:v(new Vector3(0,0,-10)),viewToBody:v(new Matrix3()),bodySunDirection:v([new Vector3(1,0,0),new Vector3()]),
+      atmosphereAtlasSize:v(new Vector3(16,4,2)),atmosphereAtlasFrame:v(new Matrix3().set(1,0,0,0,1,0,0,0,-1)),
+      atmosphereAtlasEncoded:v(true),shadowPixelSize:v(.01),ringBounds:v(new Vector3())};
+    const bakeMaterial=new ShaderMaterial({uniforms:bakeUniforms,defines:planetPassDefines([],false,true).bake,
+      glslVersion:GLSL3,depthTest:false,depthWrite:false,toneMapped:false,
+      vertexShader:'varying vec3 viewPoint;void main(){viewPoint=vec3(0.);gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader:atmosphereAtlasBakeShader});
+    const bakeQuad=new Mesh(geometry,bakeMaterial);bakeQuad.frustumCulled=false;bakeScene.add(bakeQuad);
+    bakeTarget.scissor.set(3,0,1,1);bakeTarget.scissorTest=true;
+    let bakeCases=0;
+    try{
+      const integral=.1*(1-Math.exp(-2));
+      const expected=[10,20,30].map(k=>255*Math.exp(-k*integral));
+      function checkBake(){
+        renderer.setRenderTarget(bakeTarget);renderer.clear();renderer.render(bakeScene,bakeCamera);
+        renderer.readRenderTargetPixels(bakeTarget,3,0,1,1,pixel,0,1);
+        if(expected.some((x,i)=>Math.abs(pixel[i]-x)>4))throw Error('atlas RGB transport mismatch '+JSON.stringify({expected,actual:[...pixel]}));
+        if(gl.getError()!==gl.NO_ERROR)throw Error('atlas WebGL error');
+        bakeCases++;return [...pixel];
+      }
+      const before=checkBake(),key=transportInputKey(bakeUniforms,bakeMaterial.defines);
+      bakeUniforms.viewToBody.value.set(0,0,1,0,1,0,-1,0,0);
+      bakeUniforms.centerInView.value.z=-100;bakeUniforms.bodyRadius.value=2;
+      bakeUniforms.bodySunDirection.value[0].set(0,1,0);bakeUniforms.shadowPixelSize.value=.1;
+      bakeUniforms.ringBounds.value.set(1.5,2,.01);
+      if(transportInputKey(bakeUniforms,bakeMaterial.defines)!==key)throw Error('unchanged atlas inputs invalidated');
+      const after=checkBake();
+      if(before.some((value,i)=>value!==after[i]))throw Error('atlas invariant input changed pixels');
+    }finally{renderer.setRenderTarget(target);bakeMaterial.dispose();bakeTarget.dispose();}
     stage('sparse terrain page pixels');
     const table=new TerrainPageTable(),n=terrainPageGrid,size=terrainPageStorageSize,stride=size*size*4;
     const atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),size,size,terrainPageSlots);
@@ -259,7 +293,7 @@ try{
       patchScene.clear();patchLayer.clear();cube.dispose();for(const face of faces)face.dispose();
       markerMaterial.dispose();baseMaterial.dispose();
     }
-    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases; '+patchCases+' displaced terrain cases';
+    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases; '+patchCases+' displaced terrain cases; '+bakeCases+' atmosphere atlas cases';
   }finally{entry.release();columns.dispose();single.dispose();multiple.dispose();}
 }catch(error){result.textContent='FAIL: '+(error.stack??error);}
 finally{layer?.dispose();geometry?.dispose();material?.dispose();target?.dispose();renderer?.dispose();}
