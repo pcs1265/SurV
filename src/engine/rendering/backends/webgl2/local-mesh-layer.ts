@@ -8,6 +8,7 @@ import {chooseLocalDepthRange} from '../../core/depth-partition';
 import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
 import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
 import type {IUniform} from 'three';
+import {planLocalResidency,type ResidencyCandidate} from '../../../streaming/local-residency';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
@@ -109,16 +110,42 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
 }
 export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number}){
   const instances=new Map<string,Instance>();
+  const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
+  const streamed=new Set<string>();
+  function radiusOf(g:MeshGeometry){
+    if(g.kind==='box')return Math.hypot(...g.sizeMeters)*.5;
+    if(g.kind==='sphere')return g.radiusMeters;
+    let radius=0;
+    for(let i=0;i<g.positions.length;i+=3)radius=Math.max(radius,Math.hypot(g.positions[i],g.positions[i+1],g.positions[i+2]));
+    return radius;
+  }
+  function activate(id:string){
+    const {descriptor:item,pose}=descriptors.get(id)!;
+    const geometry=geometryFor(item.geometry);
+    geometry.computeBoundingSphere();
+    const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
+    mesh.name=id;mesh.frustumCulled=false;mesh.visible=false;
+    instances.set(id,{mesh,pose});scene.add(mesh);
+  }
+  function evict(id:string){
+    const instance=instances.get(id);if(!instance)return;
+    const {mesh,segment}=instance;
+    mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
+    instances.delete(id);
+  }
+  function* candidates():Iterable<ResidencyCandidate>{
+    for(const id of streamed){const {descriptor,pose,radiusMeters}=descriptors.get(id)!;
+      yield {id,position:pose.position,offsetMeters:pose.offsetMeters,radiusMeters,range:descriptor.streaming!,resident:instances.has(id)};
+    }
+  }
   const worldToView=new Matrix3(),rotation=new Matrix3(),rotation4=new Matrix4(),q=new Quaternion();
   const bounds=new Sphere(),frustum=new Frustum(),delta=new Vector3();
   const nearScene=new Scene(),nearPerspective=new PerspectiveCamera(),nearOrthographic=new OrthographicCamera();
   let nearest=Infinity,farthest=-Infinity;
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
-    for(const {mesh,segment} of instances.values()){
-      mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
-    }
-    instances.clear();visible.length=0;nearest=Infinity;farthest=-Infinity;
+    for(const id of instances.keys())evict(id);
+    descriptors.clear();streamed.clear();visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
   return {
     set(meshes:readonly SceneMesh[]=[]){
@@ -130,28 +157,31 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       }
       dispose();
       for(const item of meshes){
-        const geometry=geometryFor(item.geometry);
-        geometry.computeBoundingSphere();
-        const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
-        mesh.name=item.id;
-        // The shader uses an independently computed view-space transform.
-        // Cull in that exact same space rather than Three's world sphere.
-        mesh.frustumCulled=false;mesh.visible=false;
-        instances.set(item.id,{mesh,pose:ownMeshPose(item)});
-        scene.add(mesh);
+        descriptors.set(item.id,{descriptor:item,pose:ownMeshPose(item),radiusMeters:item.streaming?radiusOf(item.geometry):0});
+        if(item.streaming)streamed.add(item.id);
+        else activate(item.id);
       }
     },
     setPose(id:string,pose:MeshPose){
-      const item=instances.get(id);
-      if(item)item.pose=ownMeshPose(pose);
+      const descriptor=descriptors.get(id);if(!descriptor)return;
+      descriptor.pose=ownMeshPose(pose);
+      const item=instances.get(id);if(item)item.pose=descriptor.pose;
     },
-    get hasMeshes(){return instances.size>0;},
+    get hasMeshes(){return descriptors.size>0;},
     prepare(camera:Camera,lights:readonly SceneLight[],casters:readonly SphereCaster[]=[]){
       visible.length=0;nearest=Infinity;farthest=-Infinity;
-      if(!instances.size)return;
+      if(!descriptors.size)return false;
+      const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
+      let pending=false;
+      if(streamed.size){
+        const plan=planLocalResidency(candidates(),observer);
+        for(const id of plan.evict)evict(id);
+        for(const id of plan.activate)activate(id);
+        pending=plan.pending;
+      }
+      if(!instances.size)return pending;
       worldToView.setFromMatrix4(camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(camera.projectionMatrix);
-      const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
       for(const {mesh,pose} of instances.values()){
         const u=mesh.material.uniforms,offset=pose.offsetMeters!;
         const center=u.centerInView.value as Vector3;
@@ -183,6 +213,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
           flux.set(...light.color).multiplyScalar(visible*light.irradiance/Math.max(distance*distance,1e-8));
         }
       }
+      return pending;
     },
     renderGeometry(renderer:WebGLRenderer,camera:PerspectiveCamera|OrthographicCamera,celestialNear:number,
       medium?:LocalAtmosphere,stellarNear=-Infinity){

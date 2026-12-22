@@ -1,5 +1,6 @@
 import type {Vec3} from '../../../space-scene';
 import type {Rotation4} from '../../coordinates/reference-frame';
+import {validateResidencyRange,type ResidencyRange} from '../../streaming/local-residency';
 
 export type MeshGeometry =
   | {readonly kind:'box';readonly sizeMeters:Vec3}
@@ -23,6 +24,8 @@ export interface SceneMesh extends MeshPose {
   readonly id:string;
   readonly geometry:MeshGeometry;
   readonly material:SurfaceMaterial;
+  // Opt-in proximity residency. Omit for always-resident objects.
+  readonly streaming?:ResidencyRange;
 }
 const zero:Vec3=[0,0,0],identity:Rotation4=[0,0,0,1];
 function finiteVector(v:readonly number[],size:number){
@@ -45,6 +48,7 @@ export function sameMeshPose(a:MeshPose,b:MeshPose){
 export function validateSceneMesh(mesh:SceneMesh){
   if(!mesh.id)throw new RangeError('Mesh requires an id');
   ownMeshPose(mesh);
+  if(mesh.streaming)validateResidencyRange(mesh.streaming);
   const g=mesh.geometry,m=mesh.material;
   if(g.kind==='box'){
     if(!finiteVector(g.sizeMeters,3)||g.sizeMeters.some(v=>v<=0))throw new RangeError('Invalid box dimensions');

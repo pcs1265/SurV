@@ -141,3 +141,10 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 다중 매질, 투명 지역 객체, 대기 내부 배경/지형 전체의 광학 재구성, 대기 중 태양광의 객체 표면 입사 감쇠 및 행성 반사광은 아직 구현하지 않았다. 고체 내부 카메라도 지원하지 않는다. 이 경로는 기존 관측 UI(지역 메시 없음)에 추가 draw를 발생시키지 않는다.
 
 - WebGL local mesh smoke는 실제 지수형 광학 column LUT 및 독립적인 일정 누적 산란 테스트 필드로 외부 진입 전/후, 대기 내부 inward/outward 구간의 RGB 투과와 endpoint 차분을 검증한다. 전체 실제 Bruneton 장면의 수치 동등성 검사는 별도 과제다.
+
+
+## 지역 객체 공간 상주 관리
+
+- SceneMesh.streaming의 enterMeters/exitMeters를 지정하면 해당 객체는 관측자와 보수적 bounding sphere의 거리로 GPU 메시 상주를 결정한다. 두 경계 사이 hysteresis로 반복 생성/해제를 방지하고 nearest-first 순서로 한 capture에서 최대 네 개의 객체를 활성화한다. 기본 객체는 기존처럼 항상 상주한다.
+- 비상주 상태에서도 SceneInput과 지역 레이어에 최신 pose를 유지한다. 퇴거 시 geometry/material 및 광학 variant를 해제하고 재진입 시 복원한다. 기존 천체, 광학 LUT 및 관측 UI는 변경하지 않는다.
+- 현재는 메모리에 있는 descriptor 기반의 지역 리소스 상주 정책이다. 공간 인덱스, 외부 asset I/O, 행성 terrain tile streaming, 실제 GPU byte 예산 및 업로드 fence 통합은 후속 과제이다. 큰 단일 메시의 생성/업로드 비용은 개수 제한만으로 제어할 수 없다.

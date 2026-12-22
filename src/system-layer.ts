@@ -1341,7 +1341,9 @@ export function createSystemLayer(
             // Match the opaque reference-sphere eclipse convention used by planets.
             localCasters.push({position:[position.x,position.y,position.z],radius:scale.x});
           }
-          localMeshes.prepare(camera,frameLights,localCasters);
+          // A bounded activation batch can leave more nearby meshes to
+          // instantiate. Invalidate the capture so the next frame progresses.
+          if(localMeshes.prepare(camera,frameLights,localCasters))invalidate();
           if (localMeshes.hasMeshes && !blackHoleModel && !hasMinorGeometry) {
             celestialNear = Infinity;
             stellarNear = Infinity;
