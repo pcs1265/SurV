@@ -113,9 +113,13 @@ export function planTextureLod(demands: readonly TextureDemand[], budget: number
     targets.set(d.key, baseTextureWidth);
   }
   for (const width of textureLodWidths.slice(1)) {
-    for (const d of [...sorted].sort((a, b) => rank(a, b, width))) {
+    // Only candidates that can receive this tier affect its allocation
+    // order. A skipped lower tier can never become eligible again.
+    const eligible = sorted.filter(d => width <= desired.get(d.key)! && targets.get(d.key) === width / 2);
+    if (!eligible.length) break;
+    eligible.sort((a, b) => rank(a, b, width));
+    for (const d of eligible) {
       const current = targets.get(d.key)!;
-      if (width > desired.get(d.key)! || current !== width / 2) continue;
       const delta = extraTextureBytes(d.terrain, width) - extraTextureBytes(d.terrain, current);
       if (bytes + delta > budget) continue;
       targets.set(d.key, width);
@@ -159,6 +163,7 @@ export function textureEvictions(plan: TexturePlan, residents: readonly Resident
 export function trimTextureBudget(plan: TexturePlan, residents: readonly ResidentTexture[],
   budget: number, protectedKey?: string): string[] | undefined {
   let bytes = residents.reduce((sum, r) => sum + extraTextureBytes(r.terrain, r.width), 0);
+  if (bytes <= budget) return [];
   const victims = residents.filter(r => r.key !== protectedKey && r.width > (plan.targets.get(r.key) ?? baseTextureWidth))
     .sort((a, b) => (plan.targets.get(a.key) ?? baseTextureWidth) - (plan.targets.get(b.key) ?? baseTextureWidth)
       || extraTextureBytes(b.terrain, b.width) - extraTextureBytes(a.terrain, a.width)

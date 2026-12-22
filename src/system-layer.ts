@@ -780,6 +780,7 @@ export function createSystemLayer(
   const textureViews = new Map<string,Vec3>();
   const failedWidths = new Map<string, number>();
   let texturePlan: TexturePlan | undefined;
+  let textureWorkSuspended = false;
   let focusedBody: string | undefined;
   const bodyTextures = new Map<string, string>();
   let worker: Worker | undefined;
@@ -870,8 +871,13 @@ export function createSystemLayer(
   }
 
   function suspendTextureWork() {
-    for(const body of bodies.values()){body.setTerrainPatches([]);body.setTerrainPages(undefined);}
-    terrainPages.clear();
+    if (textureWorkSuspended) return;
+    textureWorkSuspended = true;
+    if (virtualTerrain) {
+      for(const body of bodies.values()){body.setTerrainPatches([]);body.setTerrainPages(undefined);}
+      terrainPages.clear();
+    }
+    if (localMeshes.hasMeshes) localMeshes.cancelAssetRequests();
     texturePlan = undefined;
     textureViews.clear();
     resourceTasks.cancel();
@@ -934,12 +940,11 @@ export function createSystemLayer(
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
   }
 
-  function collectTextureTasks(tasks: GpuResourceTask[], allowBackground: boolean) {
+  function collectTextureTasks(tasks: GpuResourceTask[], allowBackground: boolean, residents: ReturnType<typeof residentTextures>) {
     if (!texturePlan) return;
     const budget = detailBudget();
-    const overLimit = [...textures].filter(([, entry]) => entry.width > textureMaximum).map(([key]) => key);
-    const trim = trimTextureBudget(texturePlan, residentTextures(), budget);
-    const victim = overLimit[0] ?? trim?.[0];
+    const overLimit = residents.find(entry => entry.width > textureMaximum)?.key;
+    const victim = overLimit ?? trimTextureBudget(texturePlan, residents, budget)?.[0];
     if (victim !== undefined) {
       tasks.push({ key: 'texture-trim', priority: 0, run: () => {
         restoreBaseTexture(victim);
@@ -956,7 +961,7 @@ export function createSystemLayer(
       return;
     }
     if (workerUnavailable) return;
-    const next = nextTextureUpgrade(texturePlan, residentTextures());
+    const next = nextTextureUpgrade(texturePlan, residents);
     if (upgrading) {
       const stale = upgrading.width > (texturePlan.targets.get(upgrading.key) ?? baseTextureWidth);
       const foregroundWaiting = next && next.key !== upgrading.key && upgrading.width > 512 && next.width <= 512
@@ -972,8 +977,12 @@ export function createSystemLayer(
   }
 
   function serviceBackground(allowBackground: boolean) {
+    if (textureWorkSuspended) return;
+    // Resource mutations happen only in dispatch, after demand collection.
+    // Reuse one consistent residency snapshot across the planners.
+    const residents = residentTextures();
     const tasks: GpuResourceTask[] = [];
-    collectTextureTasks(tasks, allowBackground);
+    collectTextureTasks(tasks, allowBackground, residents);
     // Avoid running a second geology worker concurrently with a full cube.
     if(upgrading)terrainPages.pause();
     else terrainPages.collect(tasks,allowBackground);
@@ -1002,7 +1011,7 @@ export function createSystemLayer(
       if (body.atlasBytes) entries.push({key:'atlas:'+id,bytes:body.atlasBytes,active,lastUsed,dispose:body.releaseAtlas});
       if (body.horizonBytes) entries.push({key:'horizon:'+id,bytes:body.horizonBytes,active,lastUsed,dispose:body.releaseHorizon});
     }
-    const terrainBytes = residentTextures().reduce((sum,r)=>sum+extraTextureBytes(r.terrain,r.width),0);
+    const terrainBytes = residents.reduce((sum,r)=>sum+extraTextureBytes(r.terrain,r.width),0);
     const victim = selectIdleGpuEvictions(entries,Math.max(0,budget-terrainBytes-terrainPages.bytes))[0];
     if(victim)tasks.push({key:'idle-cache:'+victim.key,priority:0,run:victim.dispose});
     resourceTasks.reconcile(tasks);
@@ -1317,6 +1326,7 @@ export function createSystemLayer(
       view: SpaceCamera, elapsedHours: number, system: Vec3, begin: () => void,
       quality = 1, cloudDetail = true, allowPlanetProxy = false, atmosphereQuality = quality, allowBackground = true, deferBackground = false,
     ) {
+      textureWorkSuspended = false;
       resourceFrame++;
       const camera = prepareCamera(view);
       let drawSkyStars = false, coversBackground: boolean | undefined;
@@ -1405,10 +1415,12 @@ export function createSystemLayer(
                   eclipseVersion, bodies.values());
                 if(priorityDemand&&priorityDemand.terrain!=='gas'){
                   priorityDemand.view=body.textureViewDirection(perspective);
-                  priorityDemand.localBodyId=id;
-                  const altitude=body.centerInView.length()-scale.x;
-                  priorityDemand.localDetail=perspective&&altitude>0&&altitude<scale.x*.15;
-                  priorityDemand.localUvPerPixel=Math.max(0,altitude)/(2*scale.x*Math.max(1,projection.focalPixels));
+                  if (virtualTerrain) {
+                    priorityDemand.localBodyId=id;
+                    const altitude=body.centerInView.length()-scale.x;
+                    priorityDemand.localDetail=perspective&&altitude>0&&altitude<scale.x*.15;
+                    priorityDemand.localUvPerPixel=Math.max(0,altitude)/(2*scale.x*Math.max(1,projection.focalPixels));
+                  }
                 }
                 transportBodies.push(body);
                 if (body.horizonPending) {

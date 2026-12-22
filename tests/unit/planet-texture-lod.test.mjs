@@ -129,3 +129,36 @@ test('near-tied budget allocations retain a resident tier without starving a str
   assert.equal(changed.targets.get('a'),256);
   assert.equal(changed.targets.get('b'),128);
 });
+
+
+// Reference algorithm before candidate pruning. Preserve exact map order,
+// targets, allocation priority and byte accounting over changing demands.
+function unprunedPlan(demands,budget){
+ const rank=(a,b,tier)=>{
+   const score=d=>d.radius*(d.focused?1.5:1)*(tier!==undefined&&(d.resident??64)>=tier?1.15:1);
+   return score(b)-score(a)||a.distance-b.distance||a.key.localeCompare(b.key);
+ };
+ const sorted=[...demands].sort((a,b)=>rank(a,b)),desired=new Map(),targets=new Map();let bytes=0;
+ for(const d of sorted){desired.set(d.key,desiredTextureLod(d.radius,d.previous,d.maximum));targets.set(d.key,64);}
+ for(const width of [128,256,512,1024,2048]){
+   for(const d of [...sorted].sort((a,b)=>rank(a,b,width))){
+     const current=targets.get(d.key);
+     if(width>desired.get(d.key)||current!==width/2)continue;
+     const delta=extraTextureBytes(d.terrain,width)-extraTextureBytes(d.terrain,current);
+     if(bytes+delta>budget)continue;
+     targets.set(d.key,width);bytes+=delta;
+   }
+ }
+ return {desired,targets,order:sorted.map(d=>d.key),bytes};
+}
+test('pruned tier planning exactly matches previous allocation policy under mixed demands',()=>{
+ const widths=[64,128,256,512,1024,2048],terrains=['gas','ocean','rock','ice','desert'];
+ for(let t=0;t<32;t++){
+   const demands=Array.from({length:32},(_,i)=>demand('body'+i,(i*31+t*17)%220,{
+     terrain:terrains[(i+t)%5],distance:(i+t)%7,focused:(i+t)%11===0,
+     previous:widths[(i+t)%6],resident:widths[(i*3+t)%6],maximum:widths[(i*7+t)%6],
+   }));
+   for(const budget of [0,100000,textureLodBudget(false,true),generous])
+     assert.deepEqual(planTextureLod(demands,budget),unprunedPlan(demands,budget));
+ }
+});
