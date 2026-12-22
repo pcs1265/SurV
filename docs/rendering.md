@@ -167,3 +167,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 외부 메시 기본 로더는 lazy module Worker에서 fetch/검증/Three.js의 동일 vertex normal 계산을 수행하고 typed array를 transferable로 전달한다. 취소는 Worker 응답까지 요청 슬롯을 유지하며, 장면 교체/컨텍스트 복구는 Worker를 종료하고 이전 응답을 무효화한다. Worker 생성/실행 오류 시 이후 요청은 기존 fetch 경로를 사용한다. 인라인 메시와 기존 천체 경로는 변경하지 않는다.
 
 - 선택적 지역 메시 staging은 GPU resource task에서 1×1 offscreen 무색상/무깊이 draw를 사용해 Three.js geometry buffer를 준비한다. 이전 렌더 타깃/face/mip 및 autoClear를 복원한다. 실제 광학 재질 variant의 컴파일은 별도이며 사전 준비 없이 필요한 객체는 기존 foreground 경로를 사용한다. context loss/dispose에서 upload target/material도 해제한다.
+
+- 지역 Geometry는 정확한 primitive 치수, immutable triangle descriptor identity, 외부 URL 및 선언된 geometry metadata로 공유한다. 외부 URL은 버전이 고정된 자산을 가리켜야 한다. 실제 GPU staging upload는 공유 리소스당 한 번이며 마지막 참조 해제 시 dispose한다. 인스턴스별 transform/light uniform 및 optical material variant는 공유하지 않는다. staging 예산은 보수적으로 객체별 중복 charge를 유지한다. 동시 HTTP 요청의 URL deduplication과 전역 geometry cache는 아직 별도 과제다.

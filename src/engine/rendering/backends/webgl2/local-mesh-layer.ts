@@ -13,6 +13,7 @@ import {ResidencySpatialIndex} from '../../../streaming/spatial-index';
 import {MeshAssetRequests,fetchMeshAsset,type MeshAsset} from '../../../streaming/mesh-assets';
 import {createMeshWorkerClient} from '../../../streaming/mesh-worker-client';
 import {meshGeometryBytes,StagingBudget} from '../../resources/mesh-budget';
+import {SharedGeometry,geometryKey} from '../../resources/shared-geometry';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
 function geometryFor(g:ResidentMeshGeometry):BufferGeometry{
@@ -91,6 +92,7 @@ export interface LocalAtmosphere {
 interface Instance {
   mesh:Mesh<BufferGeometry,ShaderMaterial>;
   pose:MeshPose;
+  geometryKey:ReturnType<typeof geometryKey>;
   segment?:{uniforms:LocalAtmosphere['uniforms'];signature:string;material:ShaderMaterial};
 }
 
@@ -116,6 +118,7 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
 }
 export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset?:typeof fetchMeshAsset,uploadGeometry?:(geometry:BufferGeometry)=>void){
   const instances=new Map<string,Instance>();
+  const geometries=new SharedGeometry<BufferGeometry>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
   const spatial=new ResidencySpatialIndex();
@@ -125,7 +128,10 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const staging=new StagingBudget(stagingBytes,8);
   const workerClient=loadAsset?undefined:createMeshWorkerClient();
   const assets=new MeshAssetRequests(loadAsset??workerClient!.load,assetChanged);
-  function canActivate(id:string){return instances.has(id)||descriptors.get(id)!.descriptor.geometry.kind!=='asset'||assets.has(id);}
+  function canActivate(id:string){
+    const g=descriptors.get(id)!.descriptor.geometry;
+    return instances.has(id)||g.kind!=='asset'||geometries.has(geometryKey(g))||assets.has(id);
+  }
   function unstage(id:string){staged.delete(id);staging.release(id);}
   function canStage(id:string){return canActivate(id)&&staging.allows(meshGeometryBytes(descriptors.get(id)!.descriptor.geometry));}
   function radiusOf(g:MeshGeometry){
@@ -138,18 +144,26 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   function activate(id:string){
     if(instances.has(id)){unstage(id);return;}
     const {descriptor:item,pose}=descriptors.get(id)!;
-    const source=item.geometry.kind==='asset'?assets.take(id):item.geometry;
-    if(!source)throw new Error('Mesh asset not ready: '+id);
-    const geometry=geometryFor(source);
-    geometry.computeBoundingSphere();
-    const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
-    mesh.name=id;mesh.frustumCulled=false;mesh.visible=false;
-    instances.set(id,{mesh,pose});scene.add(mesh);
+    const key=geometryKey(item.geometry);
+    const geometry=geometries.acquire(key,()=>{
+      const source=item.geometry.kind==='asset'?assets.take(id):item.geometry;
+      if(!source)throw new Error('Mesh asset not ready: '+id);
+      const result=geometryFor(source);
+      result.computeBoundingSphere();return result;
+    });
+    // A duplicate download may already have finished while another
+    // instance acquired the same geometry. Release its queue slot.
+    if(item.geometry.kind==='asset'&&assets.has(id))assets.take(id);
+    try{
+      const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
+      mesh.name=id;mesh.frustumCulled=false;mesh.visible=false;
+      instances.set(id,{mesh,pose,geometryKey:key});scene.add(mesh);
+    }catch(error){geometries.release(key);throw error;}
   }
   function evict(id:string){
     const instance=instances.get(id);if(!instance)return;
     const {mesh,segment}=instance;
-    mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
+    mesh.removeFromParent();geometries.release(instance.geometryKey);mesh.material.dispose();segment?.material.dispose();
     instances.delete(id);unstage(id);
   }
   function candidate(id:string):ResidencyCandidate{
@@ -200,6 +214,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     cancelAssetRequests(){assets.clear();workerClient?.reset();},
     get hasMeshes(){return descriptors.size>0;},
     get stagedGeometryBytes(){return staging.bytes;},
+    get residentGeometryCount(){return geometries.count;},
     streamingTask():GpuResourceTask|undefined{
       const id=prefetchId;if(id===undefined)return;
       const owner=descriptors.get(id),epoch=prefetchEpoch;
@@ -208,7 +223,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         if(!staging.reserve(id,meshGeometryBytes(owner!.descriptor.geometry)))return;
         try{
           activate(id);
-          uploadGeometry?.(instances.get(id)!.mesh.geometry);
+          if(uploadGeometry)geometries.upload(instances.get(id)!.geometryKey,uploadGeometry);
           staged.add(id);
         }catch(error){evict(id);staging.release(id);throw error;}
         prefetchEpoch++;
@@ -229,7 +244,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         for(const c of nearby){
           if(instances.has(c.id))continue;
           const asset=descriptors.get(c.id)!.descriptor.geometry;
-          if(asset.kind!=='asset')continue;
+          if(asset.kind!=='asset'||geometries.has(geometryKey(asset)))continue;
           const distance=residencyDistance(c,observer),required=distance<=c.range.enterMeters;
           if(required||(distance<=(c.range.prefetchMeters??0)&&staging.allows(meshGeometryBytes(asset))))
             demand.push({id:c.id,asset,distance,required});
