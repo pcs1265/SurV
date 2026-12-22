@@ -176,3 +176,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - face/level/x/y 주소와 네 자식의 준비가 완료되기 전 부모를 유지하는 선택기를 제공한다. 별도 terrain-tile-worker 진입점은 생성 결과의 typed array를 transfer한다. 아직 실제 렌더러의 타일 요청/업로드/샘플링 및 경계 필터링, GPU budget, 높이 변위 기하와 착륙 충돌은 연결하지 않았다. Gas deck은 기존 경로를 유지한다.
 
 - 고해상도(512 이상) solid terrain detail worker의 실제 cache-miss 경로는 카메라 방향으로 타일을 정렬하고 최대 80 texel subregion을 기존 물리 sampler에서 생성해 완전한 큐브로 조립한다. 동일 cache key와 GPU texture upload/budget을 유지한다. 완전한 cube만 원자적으로 게시해 mip/filter/horizon 계약을 보존한다. 초기 base, gas deck 및 기존 cache hit 경로는 그대로 유지한다. 생성 순서는 우선순위 기반이지만 현 단계에서 타일 단독 표시나 GPU 타일 residency, 총 생성 texel 수 감소는 제공하지 않는다.
+
+- 유한 지역 광학 shader는 solid medium 전용임을 compile-time define으로 표현하고, 전체 원반 적분 함수 대신 공통 shell 함수만 포함한다. 두 endpoint LUT 조회는 동일한 동적 loop call site에서 수행하되 동일한 A−T·B 연산과 채널/샘플을 유지한다. 기존 천체용 shader는 같은 공통 코드와 원래 trace를 사용한다. SwiftShader 첫 draw timeout 개선 여부는 실제 CI로 확인해야 한다.

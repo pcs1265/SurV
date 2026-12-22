@@ -163,14 +163,22 @@ export const brunetonLookup=/* glsl */ `
   uniform float scatteringRadii[${maxScatteringShells+1}];
   struct CumulativeRadiance {vec3 gas;vec3 deck;};
   CumulativeRadiance cumulativeScattering(float r,float mu,float ms,float nu,bool ground,vec3 phaseM,float phaseR){
-    int planes=gasGiant?3:2;
+    #ifdef LOCAL_SOLID_TRANSPORT
+      const int planes=2;
+    #else
+      int planes=gasGiant?3:2;
+    #endif
     vec4 u=scatteringCoordinates(r,mu,ms,nu,ground);
     ScatteringFootprint single=scatteringFootprint(scatteringGrid,u,ground);
     ScatteringFootprint multiple=scatteringFootprint(multipleScatteringGrid,u,ground);
     vec3 gas=lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,0,planes,single)*phaseR
       +lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,1,planes,single)*phaseM
       +lookup4DPlane(multipleScatteringAtlas,multipleScatteringGrid,scatteringEncoded,0,1,multiple);
-    vec3 deck=gasGiant?lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,2,planes,single):vec3(0.0);
+    #ifdef LOCAL_SOLID_TRANSPORT
+      vec3 deck=vec3(0.0);
+    #else
+      vec3 deck=gasGiant?lookup4DPlane(scatteringAtlas,scatteringGrid,scatteringEncoded,2,planes,single):vec3(0.0);
+    #endif
     return CumulativeRadiance(gas,deck);
   }
   vec3 diffuseIrradiance(float r,float ms){

@@ -432,7 +432,7 @@ const mediaOptics = /* glsl */ `
 
 `;
 
-const transportOptics = /* glsl */ `
+const transportOpticsCommon = /* glsl */ `
   ${atmosphereColumnLookup}
   #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
     ${auroraShader}
@@ -551,6 +551,8 @@ const transportOptics = /* glsl */ `
     #endif
   }
 
+`;
+const transportOptics = /* glsl */ `${transportOpticsCommon}
   // Keep each star separate from airglow and auroras. Sharp occlusion
   // boundaries are evaluated after reconstructing the smooth transport.
   AtmosphereSample traceAtmosphere(ViewRay ray,float back,out vec3 stellar[MAX_SOLAR_LIGHTS]) {
@@ -1045,7 +1047,9 @@ export const atmosphereCompositeShader = `${sharedOptics}${atmosphereAtlasSampli
 // transport and its atlas are unchanged. Reuse the same cumulative
 // columns, Bruneton source integrals and dynamic shell model. Each
 // clipped interval evaluates both endpoints (no telescoping assumption).
-export const localAtmosphereSegmentShader = `${sharedOptics}${mediaOptics}${transportOptics}
+export const localAtmosphereSegmentShader = `
+#define LOCAL_SOLID_TRANSPORT 1
+${sharedOptics}${mediaOptics}${transportOpticsCommon}
   AtmosphereSample traceLocalAtmosphere(vec3 endpoint) {
     AtmosphereSample result=AtmosphereSample(vec3(0.0),vec3(1.0));
     if(scatteringShellCount<=0||bodyRadius<=0.0)return result;
@@ -1101,7 +1105,7 @@ export const localAtmosphereSegmentShader = `${sharedOptics}${mediaOptics}${tran
       float signColumn=farSide?-1.0:1.0;
       vec4 integrated=max(vec4(0.0),signColumn*(last.optical-first.optical))*columnRay.w;
       float glow=max(0.0,signColumn*(last.airglow-first.airglow))*columnRay.w*emissionLayer.y;
-      vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(gasGiant?integrated.a:0.0);
+      vec3 tau=extinction(integrated.rgb*scaleHeights);
       vec3 clearThrough=exp(-tau);
       float cloudDepth;vec3 dynamicLight,cloudLight[MAX_SOLAR_LIGHTS];
       dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight,cloudLight);
@@ -1123,12 +1127,20 @@ export const localAtmosphereSegmentShader = `${sharedOptics}${mediaOptics}${tran
       vec3 midpoint=viewToBody*(closest+.5*(front+end)*towardCamera);
       for(int source=0;source<solarCount;source++){
         if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
-        CumulativeRadiance a0=cumulativeScattering(r0,clamp(-front/r0,-1.0,1.0),
-          (frame.sunBase[source]+front*frame.sunSlope[source])/r0,-frame.sunSlope[source],groundBranch,phasesM[source],phasesR[source]);
-        CumulativeRadiance a1=cumulativeScattering(r1,clamp(-end/r1,-1.0,1.0),
-          (frame.sunBase[source]+end*frame.sunSlope[source])/r1,-frame.sunSlope[source],groundBranch,phasesM[source],phasesR[source]);
-        vec3 scattered=a0.gas-clearThrough*a1.gas;
-        if(gasGiant)scattered+=(a0.deck-clearThrough*a1.deck)*deepAlbedo(normalize(midpoint));
+        // The finite-segment path is selected only for solid planets.
+        // Keep one cumulative lookup call site rather than cloning the
+        // entire multi-plane sampling kernel at both endpoints.
+        vec3 scattered=vec3(0.0);
+        int endpoints=min(2,scatteringShellCount+1);
+        for(int endpointIndex=0;endpointIndex<endpoints;endpointIndex++){
+          bool firstEndpoint=endpointIndex==0;
+          float z=firstEndpoint?front:end;
+          float r=firstEndpoint?r0:r1;
+          CumulativeRadiance cumulative=cumulativeScattering(r,clamp(-z/r,-1.0,1.0),
+            (frame.sunBase[source]+z*frame.sunSlope[source])/r,-frame.sunSlope[source],groundBranch,phasesM[source],phasesR[source]);
+          if(firstEndpoint)scattered=cumulative.gas;
+          else scattered-=clearThrough*cumulative.gas;
+        }
         float lit=eclipseVisibility(midpoint,bodySunDirection[source],source,shadowPixelSize);
         lit*=mix(.10,1.,ringTransmission(midpoint,source));
         local+=lit*(sunlight[source]*max(vec3(0.0),scattered)*clearWeight+cloudLight[source]*weight);
