@@ -830,6 +830,11 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (systemShadersReady) systemLayer.setMeshPose(id,next);
       invalidateScene();
     },
+    // Metric body-fixed point sweep against the active terrain snapshot.
+    sweepTerrainBodyFixed(id:string,from:Vec3,to:Vec3){
+      if(!systemShadersReady||contextLost||failed||disposed||!destination||destination==='galaxy'||destination.id!==sceneSystem?.id||flying)return {status:'unavailable' as const};
+      return systemLayer.sweepTerrainBodyFixed(id,from,to);
+    },
     // Query the currently active displaced terrain, not the reference sphere.
     queryTerrainContact(id:string,position:Vec3,offsetMeters:Vec3=[0,0,0]){
       if(!systemShadersReady||contextLost||failed||disposed||!destination||destination==='galaxy'||destination.id!==sceneSystem?.id||flying)return;

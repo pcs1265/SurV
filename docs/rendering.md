@@ -212,3 +212,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 ## 독립 물리 tick
 
 - engine/physics/fixed-step.ts는 기본 120 Hz 고정 tick, 호출당 최대 8 step, 남은 elapsed backlog와 interpolation alpha를 제공한다. tick callback이 false이면 시간과 tick을 소비하지 않는다. 관측용 analytic simulation clock과 별개이며 아직 제품의 game loop에 연결하지 않는다. point-motion.ts는 metre/second 단위 semi-implicit Euler 및 주입된 point sweep 결과로 정지/미준비 상태를 처리한다. rigid-body, friction, thrust, time warp 및 rotating-frame force는 별도 과제다.
+
+- sweepTerrainBodyFixed(bodyId,from,to) 는 마지막 active terrain patch 집합에서 body-fixed metres의 선분을 검사한다. 각 tile의 convex angular cone으로 segment coverage를 계산하고, 투영된 cell 범위의 실제 core triangle에 대해 inward ray/triangle intersection을 찾는다. skirt는 제외한다. 초기 관통은 fraction 0 contact로 처리한다. 첫 미상주 구간 이전의 hit만 확정하며, 전체 경로가 상주 타일로 덮여 있고 충돌이 없을 때만 clear를 반환한다. 나머지는 unavailable이다. 이 API는 정지된 body-fixed snapshot의 point CCD이며 구형/회전 강체, 행성 시간 변화, 마찰/접촉 manifold 및 landing controller는 아직 미구현이다.

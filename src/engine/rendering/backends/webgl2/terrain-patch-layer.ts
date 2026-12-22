@@ -3,6 +3,7 @@ import type {Vec3} from '../../../../space-scene';
 import {metersPerSystemUnit} from '../../../coordinates/space-reference';
 import type {TerrainPatchMesh} from '../../../streaming/terrain-mesh';
 import {terrainPatchContact,type TerrainContact} from '../../../streaming/terrain-contact';
+import {sweepTerrainPatches,type TerrainSweep} from '../../../streaming/terrain-sweep';
 import type {TerrainTileId} from '../../../streaming/terrain-tiles';
 import {surfaceAtlasShader} from '../../../../planet-shaders';
 
@@ -42,6 +43,12 @@ export function createTerrainPatchLayer(group:Group,optics:Record<string,IUnifor
   function clear(){for(const patch of active.keys())remove(patch);}
   return {
     get count(){return active.size;},
+    sweep(from:Vec3,to:Vec3):TerrainSweep{
+      if(!group.visible)return {status:'unavailable'};
+      return sweepTerrainPatches([...active.keys()].map(patch=>({id:patch.id,segments:patch.segments,mesh:{
+        anchorMeters:patch.anchorMeters,positions:patch.geometry.getAttribute('position').array as Float32Array,
+        indices:patch.geometry.index!.array as Uint32Array}})),from,to);
+    },
     contact(bodyPoint:Vec3):TerrainContact|undefined{
       if(!group.visible)return;
       let best:TerrainContact|undefined;

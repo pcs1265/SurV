@@ -396,6 +396,7 @@ function createPlanetMesh(
     get patchEligible(){return patchEligible;},
     get geometryRadius(){return patchLayer.count?1+terrainRelief.heightScale:1;},
     setTerrainPatches(patches:readonly ResidentTerrainPatch[]){patchLayer.set(patchEligible?patches:[]);},
+    sweepTerrainBodyFixed(from:Vec3,to:Vec3){return patchLayer.sweep(from,to);},
     terrainContact(position:Vec3,offsetMeters:Vec3){
       const center:Vec3=[group.position.x,group.position.y,group.position.z];
       const point=new Vector3(...relativeSystemPosition(position,center,offsetMeters)).multiplyScalar(metersPerSystemUnit)
@@ -1205,6 +1206,9 @@ export function createSystemLayer(
       preparedView = undefined;
     },
     setMeshPose: localMeshes.setPose,
+    sweepTerrainBodyFixed(id:string,from:Vec3,to:Vec3){
+      return bodies.get(id)?.sweepTerrainBodyFixed(from,to)??{status:'unavailable' as const};
+    },
     queryTerrainContact(id:string,position:Vec3,offsetMeters:Vec3=[0,0,0]){
       return bodies.get(id)?.terrainContact(position,offsetMeters);
     },
