@@ -43,3 +43,31 @@ export function selectReadyTerrainTiles(roots:readonly TerrainTileId[],
   for(const root of roots){validateTerrainTile(root);if(ready(root))visit(root);else requests.push(root);}
   return {visible,requests};
 }
+
+
+// Same axes as terrain.ts and WebGL cubemap sampling.
+export function terrainCubeDirection(face:number,u:number,v:number):[number,number,number]{
+  const scale=1/Math.hypot(1,u,v);
+  switch(face){
+    case 0:return [scale,-v*scale,-u*scale];
+    case 1:return [-scale,-v*scale,u*scale];
+    case 2:return [u*scale,scale,v*scale];
+    case 3:return [u*scale,-scale,-v*scale];
+    case 4:return [u*scale,-v*scale,scale];
+    default:return [-u*scale,-v*scale,-scale];
+  }
+}
+export function orderedTerrainTiles(level:number,view?:readonly [number,number,number]){
+  validateTerrainTile({face:0,level,x:0,y:0});
+  // This planner enumerates an entire replacement cube. Local adaptive
+  // traversal uses selectReadyTerrainTiles instead.
+  if(level>5)throw new RangeError('Full cube tile plan exceeds bounded depth');
+  const n=2**level;
+  const ranked:{id:TerrainTileId;score:number}[]=[];
+  for(let face=0;face<6;face++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const [a,b,c]=terrainCubeDirection(face,2*(x+.5)/n-1,2*(y+.5)/n-1);
+    ranked.push({id:{face,level,x,y},score:view?a*view[0]+b*view[1]+c*view[2]:0});
+  }
+  ranked.sort((a,b)=>b.score-a.score);
+  return ranked.map(e=>e.id);
+}

@@ -1,5 +1,6 @@
 import { prepareOptionalWasm } from './surface-wasm';
-import { createGlobeTexture } from './terrain';
+import { createGlobeTexture,createTiledGlobeTexture } from './terrain';
+import type {Vec3} from './space-scene';
 import type { PlanetAppearance, Terrain as TerrainKind } from './space-scene';
 import { terrainTextureBytes } from './planet-texture-lod';
 
@@ -106,7 +107,7 @@ async function write(store: Store, key: string, data: Terrain) {
   });
 }
 
-export async function loadOrCreateTerrain(appearance: PlanetAppearance, width: number): Promise<Terrain> {
+export async function loadOrCreateTerrain(appearance: PlanetAppearance, width: number,view?:Vec3): Promise<Terrain> {
   // Keep tiny base maps separate from detail; detail storage is bounded
   // by both entry count and uncompressed texel bytes.
   const store = width === 64 ? 'base' : 'detail';
@@ -114,7 +115,7 @@ export async function loadOrCreateTerrain(appearance: PlanetAppearance, width: n
   const cached = await read(store, key);
   if (cached && validTerrain(cached, appearance, width)) return cached;
   if (appearance.terrain !== 'gas' && typeof self !== 'undefined' && typeof document === 'undefined') await prepareOptionalWasm();
-  const data = createGlobeTexture(appearance, width);
+  const data = view && width>=512 ? createTiledGlobeTexture(appearance,width,view) : createGlobeTexture(appearance, width);
   await write(store, key, data);
   return data;
 }

@@ -372,6 +372,12 @@ function createPlanetMesh(
     releaseHorizon,
     centerInView: optics.centerInView.value,
     get ringRadius() { return ring?.outer ?? 0; },
+    textureViewDirection(perspective:boolean):Vec3 {
+      const direction=perspective?optics.centerInView.value.clone().negate():new Vector3(0,0,1);
+      direction.applyMatrix3(optics.viewToBody.value).normalize();
+      // Match surfaceTextureDirection in the existing surface shader.
+      return [direction.z,-direction.y,direction.x];
+    },
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
     get localAtmosphere(): LocalAtmosphere | undefined {
       return !optics.gasGiant.value && optics.scatteringShellCount.value>0 && optics.viewColumnMap.value
@@ -725,6 +731,7 @@ export function createSystemLayer(
     width: number;
   }>();
   const desiredWidths = new Map<string, number>();
+  const textureViews = new Map<string,Vec3>();
   const failedWidths = new Map<string, number>();
   let texturePlan: TexturePlan | undefined;
   let focusedBody: string | undefined;
@@ -818,6 +825,7 @@ export function createSystemLayer(
 
   function suspendTextureWork() {
     texturePlan = undefined;
+    textureViews.clear();
     resourceTasks.cancel();
     horizonCandidates.length = 0;
     stellarMapNeeded = false;
@@ -862,7 +870,7 @@ export function createSystemLayer(
         worker.addEventListener('messageerror', disableWorker);
       }
       const { appearance } = textures.get(job.key)!;
-      const request: PlanetTextureRequest = { ...job, appearance };
+      const request: PlanetTextureRequest = { ...job, appearance,view:textureViews.get(job.key) };
       upgrading = job;
       worker.postMessage(request);
     } catch {
@@ -872,6 +880,8 @@ export function createSystemLayer(
 
   function updateTexturePlan(demands: readonly TextureDemand[], maxWidth: number) {
     textureMaximum = maxWidth;
+    textureViews.clear();
+    for(const d of demands)if(d.view)textureViews.set(d.key,d.view);
     texturePlan = planTextureLod(demands, detailBudget());
     for (const [key, width] of texturePlan.desired) desiredWidths.set(key, width);
   }
@@ -1292,6 +1302,7 @@ export function createSystemLayer(
               body.group.visible = visible;
               body.setDeckBatched(false);
               if (visible) {
+                let priorityDemand:TextureDemand|undefined;
                 resourceLastUsed.set(body,resourceFrame);
                 const depth = -projection.toView(camera, position, body.centerInView).z;
                 const screenRadius = projection.radiusPixels(radius, depth);
@@ -1308,10 +1319,13 @@ export function createSystemLayer(
                     Math.hypot(deckViewport.x, deckViewport.y), perspective);
                   const demand = demands.get(key);
                   const focused = id === focusedBody;
-                  if (!demand) demands.set(key, { key, terrain: entry.appearance.terrain, radius: solidPixels,
-                    distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
-                    maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth), resident: entry.width });
-                  else {
+                  if (!demand) {
+                    priorityDemand={ key, terrain: entry.appearance.terrain, radius: solidPixels,
+                      distance: Math.max(0, distance - scale.x), focused, previous: desiredWidths.get(key) ?? baseTextureWidth,
+                      maximum: Math.min(maxWidth, failedWidths.get(key) ?? maxWidth), resident: entry.width };
+                    demands.set(key,priorityDemand);
+                  } else {
+                    if(solidPixels>demand.radius)priorityDemand=demand;
                     demand.radius = Math.max(demand.radius, solidPixels);
                     demand.distance = Math.min(demand.distance, Math.max(0, distance - scale.x));
                     demand.focused ||= focused;
@@ -1328,6 +1342,7 @@ export function createSystemLayer(
                 body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
                   screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
                   eclipseVersion, bodies.values());
+                if(priorityDemand&&priorityDemand.terrain!=='gas')priorityDemand.view=body.textureViewDirection(perspective);
                 transportBodies.push(body);
                 if (body.horizonPending) {
                   if (id === focusedBody) horizonCandidates.unshift(body);

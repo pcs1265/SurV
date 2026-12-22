@@ -1,4 +1,4 @@
-import type { Terrain } from './space-scene';
+import type { Terrain,Vec3 } from './space-scene';
 
 // Generator widths (cube face width is 5/16 of this value).
 export const textureLodWidths = [64, 128, 256, 512, 1024, 2048] as const;
@@ -74,6 +74,7 @@ export interface TextureDemand {
   previous: number;
   maximum: number;
   resident?: number;
+  view?:Vec3;
 }
 
 export interface ResidentTexture {

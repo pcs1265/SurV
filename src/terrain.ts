@@ -6,7 +6,7 @@ import type { PlanetAppearance, Vec3 } from './space-scene';
 import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
 import { crustAt } from './crust';
-import {terrainTileRegion,type TerrainTileId} from './engine/streaming/terrain-tiles';
+import {orderedTerrainTiles,terrainTileRegion,type TerrainTileId} from './engine/streaming/terrain-tiles';
 import { mix, noise, TAU } from './spherical-noise';
 
 export const textureWidth = 2048;
@@ -110,15 +110,37 @@ export function createGlobeTexture(planet: PlanetAppearance, width = textureWidt
 // Render a subregion using the exact same texel centres and physical
 // sampler as a full cube face at the equivalent angular resolution.
 // The output preserves linear half-float relief and the liquid channels.
-export function createTerrainTile(planet:PlanetAppearance,id:TerrainTileId,size=64){
+export function createTerrainTile(planet:PlanetAppearance,id:TerrainTileId,size=64,detailWidthOverride?:number){
   if(planet.terrain==='gas')throw new RangeError('Gas decks do not use solid terrain tiles');
   const region=terrainTileRegion(id,size);
-  const detailWidth=Math.round(region.fullSize*16/5);
+  const detailWidth=detailWidthOverride??Math.round(region.fullSize*16/5);
   const surface=new Uint16Array(size*size*4);
   const liquid=planet.terrain==='ocean'?new Uint8Array(size*size*liquidMaterialChannels):undefined;
   const bytes=paintTerrain(planet,size,size,id.face,detailWidth,liquid,surface,historyFor(planet),undefined,region);
   for(let i=0;i<bytes.length;i++)if(i%4!==3)surface[i]=halfColor[bytes[i]];
   return {id:{...id},size,surface,liquid};
+}
+
+// Assemble a quality-identical cube from bounded temporary tile buffers.
+// A complete cube is still required for seamless hardware mip filtering,
+// existing horizon baking and atomic publication to the renderer.
+export function createTiledGlobeTexture(planet:PlanetAppearance,width=textureWidth,view?:Vec3){
+  if(planet.terrain==='gas')return createGlobeTexture(planet,width);
+  const size=Math.round(width*5/16);
+  let tileSize=size,level=0;
+  while(tileSize>80&&tileSize%2===0){tileSize/=2;level++;}
+  if(tileSize>256||tileSize<2||level>5)return createGlobeTexture(planet,width);
+  const faces=Array.from({length:6},()=>new Uint16Array(size*size*4));
+  const liquidFaces=planet.terrain==='ocean'?Array.from({length:6},()=>new Uint8Array(size*size*liquidMaterialChannels)):undefined;
+  for(const id of orderedTerrainTiles(level,view)){
+    const tile=createTerrainTile(planet,id,tileSize,width);
+    for(let row=0;row<tileSize;row++){
+      const destination=(id.y*tileSize+row)*size+id.x*tileSize;
+      faces[id.face].set(tile.surface.subarray(row*tileSize*4,(row+1)*tileSize*4),destination*4);
+      if(tile.liquid)liquidFaces![id.face].set(tile.liquid.subarray(row*tileSize*liquidMaterialChannels,(row+1)*tileSize*liquidMaterialChannels),destination*liquidMaterialChannels);
+    }
+  }
+  return {faces,size,liquidFaces};
 }
 
 function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 {

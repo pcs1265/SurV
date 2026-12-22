@@ -174,3 +174,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 
 - 기존 solid cubemap의 paintTerrain에 선택적 face subregion을 추가한다. createTerrainTile은 동일 지질 history, 재질, 노이즈 및 반정밀도 relief/liquid 포맷을 사용하며 같은 가상 face 해상도의 텍셀 중심을 그대로 평가한다. 기존 전체 globe 생성 경로는 변경하지 않는다.
 - face/level/x/y 주소와 네 자식의 준비가 완료되기 전 부모를 유지하는 선택기를 제공한다. 별도 terrain-tile-worker 진입점은 생성 결과의 typed array를 transfer한다. 아직 실제 렌더러의 타일 요청/업로드/샘플링 및 경계 필터링, GPU budget, 높이 변위 기하와 착륙 충돌은 연결하지 않았다. Gas deck은 기존 경로를 유지한다.
+
+- 고해상도(512 이상) solid terrain detail worker의 실제 cache-miss 경로는 카메라 방향으로 타일을 정렬하고 최대 80 texel subregion을 기존 물리 sampler에서 생성해 완전한 큐브로 조립한다. 동일 cache key와 GPU texture upload/budget을 유지한다. 완전한 cube만 원자적으로 게시해 mip/filter/horizon 계약을 보존한다. 초기 base, gas deck 및 기존 cache hit 경로는 그대로 유지한다. 생성 순서는 우선순위 기반이지만 현 단계에서 타일 단독 표시나 GPU 타일 residency, 총 생성 texel 수 감소는 제공하지 않는다.

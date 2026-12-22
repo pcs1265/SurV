@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createTerrainTile,createGlobeTexture} from '../../src/terrain.ts';
-import {terrainTileChildren,terrainTileKey,terrainTileRegion,selectReadyTerrainTiles} from '../../src/engine/streaming/terrain-tiles.ts';
+import {createTerrainTile,createGlobeTexture,createTiledGlobeTexture} from '../../src/terrain.ts';
+import {terrainTileChildren,terrainTileKey,terrainTileRegion,selectReadyTerrainTiles,orderedTerrainTiles} from '../../src/engine/streaming/terrain-tiles.ts';
 const root={face:4,level:0,x:0,y:0};
 test('tile payload is byte-identical to the corresponding full face region',()=>{
  for(const terrain of ['rock','ocean']){
@@ -27,4 +27,16 @@ test('tile addressing validates bounds and keeps parent until all children are r
  assert.deepEqual(terrainTileRegion(children[3],64),{fullSize:128,offsetX:64,offsetY:64});
  assert.throws(()=>terrainTileRegion({...root,x:1},64),/Invalid/);
  assert.throws(()=>createTerrainTile({terrain:'gas',seed:0},root,64),/Gas/);
+});
+
+test('camera-facing tiles are prioritized without changing the complete cube coverage',()=>{
+ const tiles=orderedTerrainTiles(2,[1,0,0]);
+ assert.equal(tiles[0].face,0);assert.equal(tiles.at(-1).face,1);
+ assert.equal(new Set(tiles.map(terrainTileKey)).size,96);
+ assert.equal(orderedTerrainTiles(2,[0,0,-1])[0].face,5);
+});
+test('production tiled assembly preserves every texel, including liquid and mip source bytes',()=>{
+ // 320 generator width gives 100 texels per face, split into 50px tiles.
+ const appearance={terrain:'ocean',seed:17};
+ assert.deepEqual(createTiledGlobeTexture(appearance,320,[0,0,1]),createGlobeTexture(appearance,320));
 });
