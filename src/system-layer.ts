@@ -943,7 +943,8 @@ export function createSystemLayer(
     const tasks: GpuResourceTask[] = [];
     collectTextureTasks(tasks, allowBackground);
     // Avoid running a second geology worker concurrently with a full cube.
-    if(!upgrading)terrainPages.collect(tasks,allowBackground);
+    if(upgrading)terrainPages.pause();
+    else terrainPages.collect(tasks,allowBackground);
     const localPrefetch=localMeshes.streamingTask();
     if(localPrefetch)tasks.push(localPrefetch);
     // Prefer a visible horizon over an optional stellar surface map.

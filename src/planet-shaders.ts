@@ -807,12 +807,7 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
   }
 `;
 
-const surfaceMain = /* glsl */ `
-  varying vec3 localPoint;
-  ${thermalShader}
-  uniform samplerCube surfaceTerrain;
-  uniform samplerCube liquidMask;
-  #ifdef VIRTUAL_TERRAIN_COLOR
+export const virtualTerrainColorShader = /* glsl */ `
     uniform bool terrainPagesReady;
     uniform highp sampler2DArray terrainPageAtlas;
     uniform sampler2D terrainPageTable;
@@ -833,6 +828,15 @@ const surfaceMain = /* glsl */ `
       float weight=smoothstep(.5,3.0,edge)*(1.0-smoothstep(.75,1.5,footprint));
       return mix(fallback,textureLod(terrainPageAtlas,vec3(uv,slot),0.0).rgb,weight);
     }
+`;
+
+const surfaceMain = /* glsl */ `
+  varying vec3 localPoint;
+  ${thermalShader}
+  uniform samplerCube surfaceTerrain;
+  uniform samplerCube liquidMask;
+  #ifdef VIRTUAL_TERRAIN_COLOR
+    ${virtualTerrainColorShader}
   #endif
   uniform bool hasLiquid;
   uniform vec2 liquidOptics;

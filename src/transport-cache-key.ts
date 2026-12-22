@@ -2,7 +2,9 @@
 // and ring modulation in the composite. Exclude only its output samplers
 // and final-display gain. Include texture identity and content revision.
 const excluded = new Set(['atmosphereLightAtlas','atmosphereTransmissionAtlas',
-  'atmospherePrimaryAtlas','atmosphereSecondaryAtlas','radianceScale','planetGain']);
+  'atmospherePrimaryAtlas','atmosphereSecondaryAtlas','radianceScale','planetGain',
+  // Sparse page data affects solid surface RGB only, not atmospheric transport.
+  'terrainPagesReady','terrainPageAtlas','terrainPageTable']);
 
 function snapshot(value: unknown): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;

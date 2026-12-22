@@ -1,11 +1,13 @@
 <!doctype html><html><head><meta charset="utf-8"></head><body><pre id="result">PENDING</pre>
 <script type="module">
-import {DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
+import {DataArrayTexture,HalfFloatType,LinearFilter,NearestFilter,DataTexture,Mesh,Matrix3,OrthographicCamera,PerspectiveCamera,PlaneGeometry,Scene,ShaderMaterial,Vector2,Vector3,Vector4,WebGLRenderer,WebGLRenderTarget} from 'three';
 import {createAtmosphereColumnTables,createAtmosphereColumnData} from '/src/atmosphere-column.ts';
 import {createEclipseFrame} from '/src/eclipse.ts';
 import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-mesh-layer.ts';
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
-import {planetProxyVertexShader,planetViewRay} from '/src/planet-shaders.ts';
+import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader} from '/src/planet-shaders.ts';
+import {terrainCubeDirection,terrainTileKey} from '/src/engine/streaming/terrain-tiles.ts';
+import {TerrainPageTable,terrainPageSize,terrainPageGrid,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
 const result=document.getElementById('result');
 const stage=label=>{result.textContent='PENDING: '+label;console.log('LOCAL_MESH_STAGE',label);};
 let renderer,target,layer,geometry,material;
@@ -118,7 +120,48 @@ try{
         opticalCases++;
       }
     }
-    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases';
+    stage('sparse terrain page pixels');
+    const table=new TerrainPageTable(),n=terrainPageGrid,size=terrainPageSize,stride=size*size*4;
+    const atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),size,size,terrainPageSlots);
+    atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
+    atlas.needsUpdate=true;
+    const pageTexture=new DataTexture(table.bytes,n,n*6);
+    pageTexture.minFilter=pageTexture.magFilter=NearestFilter;pageTexture.needsUpdate=true;
+    const pageScene=new Scene(),pageCamera=new OrthographicCamera();
+    const pageMaterial=new ShaderMaterial({toneMapped:false,depthTest:false,depthWrite:false,
+      uniforms:{terrainPagesReady:v(true),terrainPageAtlas:v(atlas),terrainPageTable:v(pageTexture),
+        direction:v(new Vector3()),footprint:v(new Vector3())},
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader:virtualTerrainColorShader+' uniform vec3 direction,footprint; void main(){gl_FragColor=vec4(virtualTerrainColor(direction,footprint,vec3(0.),vec3(0.,0.,1.)),0.);}'});
+    const quad=new Mesh(geometry,pageMaterial);quad.frustumCulled=false;pageScene.add(quad);
+    let pageCases=0;
+    try{
+      const first={face:4,level:terrainPageLevel,x:8,y:8},second={...first,face:5};
+      const center=id=>terrainCubeDirection(id.face,2*(id.x+.5)/n-1,2*(id.y+.5)/n-1);
+      function upload(id,slot,channel){
+        const data=atlas.image.data;data.fill(0,slot*stride,(slot+1)*stride);
+        for(let i=slot*stride;i<(slot+1)*stride;i+=4)data[i+channel]=0x3c00;
+        atlas.addLayerUpdate(slot);atlas.needsUpdate=true;renderer.initTexture(atlas);
+        table.publish(id,slot);pageTexture.needsUpdate=true;renderer.initTexture(pageTexture);
+      }
+      function check(direction,expected,footprint=[0,0,0]){
+        pageMaterial.uniforms.direction.value.set(...direction);
+        pageMaterial.uniforms.footprint.value.set(...footprint);
+        renderer.setRenderTarget(target);renderer.clear();renderer.render(pageScene,pageCamera);
+        renderer.readRenderTargetPixels(target,0,0,1,1,pixel);
+        if(expected.some((value,i)=>Math.abs(pixel[i]-value)>2))throw Error('terrain page mismatch '+JSON.stringify({direction,expected,actual:[...pixel]}));
+        if(gl.getError()!==gl.NO_ERROR)throw Error('terrain page WebGL error');
+        pageCases++;
+      }
+      upload(first,table.allocate(first,new Set()),0);
+      check(center(first),[255,0,0]);check(center(second),[0,0,255]);
+      check(terrainCubeDirection(4,2*first.x/n-1,2*(first.y+.5)/n-1),[0,0,255]);
+      check(center(first),[0,0,255],[.1,0,0]);
+      // Replace layer zero after clearing its old address.
+      table.clear();upload(second,table.allocate(second,new Set()),1);
+      check(center(first),[0,0,255]);check(center(second),[0,255,0]);
+    }finally{pageMaterial.dispose();atlas.dispose();pageTexture.dispose();}
+    result.textContent='PASS: '+checked+' shared-depth cases; '+opticalCases+' finite RGB transport cases; '+pageCases+' terrain page cases';
   }finally{entry.release();columns.dispose();single.dispose();multiple.dispose();}
 }catch(error){result.textContent='FAIL: '+(error.stack??error);}
 finally{layer?.dispose();geometry?.dispose();material?.dispose();target?.dispose();renderer?.dispose();}

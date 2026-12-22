@@ -89,6 +89,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
         if(next){if(allowed)start(next);else wake();}
       }
     },
+    pause:cancel,
     clear,
     dispose(){clear();worker?.terminate();worker=undefined;},
   };
