@@ -7,6 +7,7 @@ import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
 import {planetProxyVertexShader,planetViewRay} from '/src/planet-shaders.ts';
 const result=document.getElementById('result');
+const stage=label=>{result.textContent='PENDING: '+label;console.log('LOCAL_MESH_STAGE',label);};
 let renderer,target,layer,geometry,material;
 try{
   const unit=1/metersPerSystemUnit,w=96,h=96;
@@ -30,6 +31,7 @@ try{
   });
   const proxy=new Mesh(geometry,material);proxy.frustumCulled=false;proxy.scale.setScalar(2*unit);scene.add(proxy);
   const cameras=[new PerspectiveCamera(48,1,.5*unit,100*unit),new OrthographicCamera(-5*unit,5*unit,5*unit,-5*unit,.5*unit,100*unit)];
+  stage('shared depth');
   let checked=0;
   for(const camera of cameras)for(const translated of [false,true]){
     const origin=translated?[1e6,-2e6,3e6]:[0,0,0];
@@ -57,6 +59,7 @@ try{
       }
     }
   }
+  stage('shared depth passed: '+checked+'; optical column preparation');
   scene.remove(proxy);layer.set();
   // The optical cases assert one exact central ray. Do not shade thousands
   // of unused rays on software WebGL; retain the full shader and LUTs.
@@ -65,6 +68,7 @@ try{
   const columns=createAtmosphereColumnTables(async key=>createAtmosphereColumnData(key));
   const entry=columns.acquire(columnProfile);
   const column=await entry.ready;
+  stage('optical column ready');
   const texture=(w,h,fill)=>{const data=new Uint8Array(w*h*4);data.fill(fill);const tex=new DataTexture(data,w,h);tex.needsUpdate=true;return tex;};
   const single=texture(8,8,0),multiple=texture(4,8,64);
   try{
@@ -102,6 +106,7 @@ try{
       renderer.readRenderTargetPixels(target,0,0,1,1,pixel);
       if([0,1,2].some(i=>Math.abs(pixel[i]-127.5)>2))throw Error('vacuum control mismatch '+JSON.stringify([...pixel]));
       for(const sun of [0,1]){
+        stage('optical render '+JSON.stringify({center,depth,sun,completed:opticalCases}));
         optics.solarCount.value=sun;
         renderer.setRenderTarget(target);renderer.clear();
         layer.renderGeometry(renderer,camera,-Infinity,medium,Infinity);
