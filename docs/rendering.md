@@ -118,3 +118,11 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 은하 카메라 입력 역시 소유된 스냅샷을 사용한다. 범용 메시/재질 컴포넌트, 모든 광원과 소천체의 per-frame 추출, GPU 백엔드 전환 및 깊이 분할은 아직 후속 과제이다.
 
 - 기존 scale-flight의 은하↔항성계 위치 변환도 계층형 ReferenceFrame 모듈을 사용한다. 기존 광년/지구 적도 반경 단위 및 카메라 궤적은 보존하며 부모-자식 변환은 탐색 없이 처리한다. 은하 절대 좌표로 변환하면 기존 Float64 정밀도 한계가 남으므로 우주선 지역 정밀도는 공통 로컬 프레임에서 유지해야 한다. 다중 깊이 버퍼는 아직 구현하지 않았다.
+
+
+## 지역 메시 렌더링의 첫 구현
+
+- SpaceScene.meshes의 불투명 box/sphere/indexed triangle 인스턴스를 기존 System Graph geometry scene에 포함한다. setMeshPose는 정적 자산과 분리되며 비동기 준비 중의 최신 자세도 보존한다. 현재 관측 UI는 메시를 제공하지 않으므로 기존 장면에 임의 객체를 추가하지 않는다.
+- 위치는 항성계 단위 anchor와 미터 offset, 회전은 정규화 quaternion이다. 카메라 위치를 CPU double에서 먼저 빼고 offset을 변환하여 더한다. 같은 투영 행렬·깊이 버퍼·HDR capture를 사용하며 별도 근거리 깊이 분할은 아직 하지 않는다.
+- 표면은 linear RGB base color/metallic/roughness/emission과 GGX 직접광을 사용한다. 기존 두 항성의 역제곱 irradiance와 HDR radianceScale을 공유한다. 유한 항성 원반, 천체/메시 그림자, 간접광, 대기권 내 객체까지의 구간 산란, 투명체는 아직 지원하지 않는다. 강한 중력렌즈 내부의 일반 객체도 지원 범위가 아니다. 따라서 현재 검증 범위는 진공의 불투명 지역 객체 및 기존 천체와의 기본 깊이 가림이다.
+- 뷰 Z ↔ WebGL window depth 변환 계약 및 CPU view-space 가시성 테스트를 추가했다. 실제 WebGL 셰이더와 픽셀 검증은 별도로 필요하다.

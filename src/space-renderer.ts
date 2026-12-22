@@ -20,6 +20,7 @@ import { createSystemLayer } from './system-layer';
 import { sameSpaceCamera } from './space-camera-cache';
 import { extractCameraSnapshot } from './engine/rendering/core/camera-snapshot';
 import { SceneInput, extractGalaxySnapshot } from './engine/rendering/core/scene-snapshot';
+import type { MeshPose } from './engine/rendering/core/local-mesh';
 
 import { advanceScaleProgress } from './flight-clock';
 
@@ -328,6 +329,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       }
       if (!current()) return;
       input.applyPositions((id, position) => systemLayer.setPlanetPosition(id, position));
+      input.applyMeshPoses(systemLayer.setMeshPose);
       systemShadersReady = true;
       invalidate();
     }).catch(error => {
@@ -821,6 +823,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
       if (!sceneInput?.setPosition(id, position)) return;
       if (systemShadersReady) systemLayer.setPlanetPosition(id, position);
       localSceneRevision++;
+    },
+    setMeshPose(id: string, pose: MeshPose) {
+      const next = sceneInput?.setMeshPose(id, pose);
+      if (!next) return;
+      if (systemShadersReady) systemLayer.setMeshPose(id,next);
+      invalidateScene();
     },
     prioritizePlanetTexture: systemLayer.prioritizePlanetTexture,
     showOrbits: systemLayer.showOrbits,

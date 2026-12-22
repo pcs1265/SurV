@@ -1,0 +1,150 @@
+import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Frustum,Matrix3,Matrix4,Mesh,Quaternion,
+  ShaderMaterial,Sphere,SphereGeometry,Vector3,type Camera,type Scene} from 'three';
+import type {SceneLight,Vec3} from '../../../../space-scene';
+import {metersPerSystemUnit} from '../../../coordinates/space-reference';
+import {ownMeshPose,validateSceneMesh,type MeshGeometry,type MeshPose,type SceneMesh} from '../../core/local-mesh';
+import {relativeSystemPosition} from '../../core/view-space';
+
+function geometryFor(g:MeshGeometry):BufferGeometry{
+  if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
+  if(g.kind==='sphere')return new SphereGeometry(g.radiusMeters,32,20);
+  const geometry=new BufferGeometry();
+  geometry.setAttribute('position',new Float32BufferAttribute(g.positions,3));
+  geometry.setIndex([...g.indices]);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function materialFor(instance:SceneMesh,radianceScale:{value:number},planetGain:{value:number}){
+  const m=instance.material;
+  return new ShaderMaterial({
+    toneMapped:false,depthTest:true,depthWrite:true,transparent:false,
+    uniforms:{
+      radianceScale,planetGain,metersToScene:{value:1/metersPerSystemUnit},
+      centerInView:{value:new Vector3()},localToView:{value:new Matrix3()},
+      baseColor:{value:new Vector3(...m.baseColor)},emission:{value:new Vector3(...(m.emission??[0,0,0]))},
+      roughness:{value:Math.max(.045,m.roughness)},metallic:{value:m.metallic},
+      perspectiveView:{value:true},sunDirection:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},
+      sunlight:{value:[new Vector3(),new Vector3()]},
+    },
+    vertexShader:`
+      uniform float metersToScene;
+      uniform vec3 centerInView;
+      uniform mat3 localToView;
+      varying vec3 viewPoint,viewNormal;
+      void main(){
+        viewPoint=centerInView+localToView*(position*metersToScene);
+        viewNormal=localToView*normal;
+        gl_Position=projectionMatrix*vec4(viewPoint,1.0);
+      }`,
+    fragmentShader:`
+      uniform float radianceScale,planetGain,roughness,metallic;
+      uniform vec3 baseColor,emission,sunDirection[2],sunlight[2];
+      uniform bool perspectiveView;
+      varying vec3 viewPoint,viewNormal;
+      float visibility(float cosine,float alpha2){
+        return 2.0*cosine/max(cosine+sqrt(alpha2+(1.0-alpha2)*cosine*cosine),1e-6);
+      }
+      void main(){
+        vec3 n=normalize(viewNormal);
+        vec3 v=perspectiveView?normalize(-viewPoint):vec3(0.0,0.0,1.0);
+        float nv=max(dot(n,v),0.0);
+        float alpha=roughness*roughness,alpha2=alpha*alpha;
+        vec3 f0=mix(vec3(.04),baseColor,metallic);
+        vec3 result=emission;
+        for(int i=0;i<2;i++){
+          vec3 l=sunDirection[i];
+          float nl=max(dot(n,l),0.0);
+          if(nl<=0.0||nv<=0.0)continue;
+          vec3 h=normalize(l+v);
+          float nh=max(dot(n,h),0.0),vh=clamp(dot(v,h),0.0,1.0);
+          vec3 fresnel=f0+(1.0-f0)*pow(1.0-vh,5.0);
+          float d=nh*nh*(alpha2-1.0)+1.0;
+          float spec=alpha2/max(d*d,1e-10)*visibility(nl,alpha2)*visibility(nv,alpha2)/max(4.0*nl*nv,1e-6);
+          // Radiance 1 is a white Lambertian surface at reference insolation.
+          // The usual 1/pi BRDF factor is absorbed by that calibration.
+          vec3 diffuse=(1.0-metallic)*(1.0-fresnel)*baseColor;
+          result+=(diffuse+spec*fresnel)*nl*sunlight[i];
+        }
+        vec3 light=max(vec3(0.0),result*planetGain*radianceScale);
+        light*=min(1.0,16000.0/max(1.0,max(light.r,max(light.g,light.b))));
+        gl_FragColor=vec4(light,0.0);
+      }`,
+  });
+}
+
+interface Instance {
+  mesh:Mesh<BufferGeometry,ShaderMaterial>;
+  pose:MeshPose;
+}
+export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number}){
+  const instances=new Map<string,Instance>();
+  const worldToView=new Matrix3(),rotation=new Matrix3(),rotation4=new Matrix4(),q=new Quaternion();
+  const bounds=new Sphere(),frustum=new Frustum(),delta=new Vector3();
+  function dispose(){
+    for(const {mesh} of instances.values()){
+      mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
+    }
+    instances.clear();
+  }
+  return {
+    set(meshes:readonly SceneMesh[]=[]){
+      const ids=new Set<string>();
+      for(const item of meshes){
+        validateSceneMesh(item);
+        if(ids.has(item.id))throw Error('Duplicate mesh: '+item.id);
+        ids.add(item.id);
+      }
+      dispose();
+      for(const item of meshes){
+        const geometry=geometryFor(item.geometry);
+        geometry.computeBoundingSphere();
+        const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
+        mesh.name=item.id;
+        // The shader uses an independently computed view-space transform.
+        // Cull in that exact same space rather than Three's world sphere.
+        mesh.frustumCulled=false;mesh.visible=false;
+        instances.set(item.id,{mesh,pose:ownMeshPose(item)});
+        scene.add(mesh);
+      }
+    },
+    setPose(id:string,pose:MeshPose){
+      const item=instances.get(id);
+      if(item)item.pose=ownMeshPose(pose);
+    },
+    prepare(camera:Camera,lights:readonly SceneLight[]){
+      if(!instances.size)return;
+      worldToView.setFromMatrix4(camera.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(camera.projectionMatrix);
+      const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
+      for(const {mesh,pose} of instances.values()){
+        const u=mesh.material.uniforms,offset=pose.offsetMeters!;
+        const center=u.centerInView.value as Vector3;
+        const localToView=u.localToView.value as Matrix3;
+        center.set(...relativeSystemPosition(pose.position,observer,offset)).applyMatrix3(worldToView);
+        q.set(...pose.rotation!);
+        rotation.setFromMatrix4(rotation4.makeRotationFromQuaternion(q));
+        localToView.multiplyMatrices(worldToView,rotation);
+        const sphere=mesh.geometry.boundingSphere!;
+        bounds.center.copy(sphere.center).applyMatrix3(localToView).multiplyScalar(1/metersPerSystemUnit).add(center);
+        bounds.radius=sphere.radius/metersPerSystemUnit;
+        mesh.visible=frustum.intersectsSphere(bounds);
+        if(!mesh.visible)continue;
+        u.perspectiveView.value=camera.projectionMatrix.elements[15]===0;
+        mesh.position.set(...pose.position);
+        for(let i=0;i<2;i++){
+          const light=lights[i],direction=u.sunDirection.value[i] as Vector3,flux=u.sunlight.value[i] as Vector3;
+          if(!light||light.irradiance<=0){flux.setScalar(0);direction.set(0,0,1);continue;}
+          delta.set(light.position[0]-pose.position[0]-offset[0]/metersPerSystemUnit,
+            light.position[1]-pose.position[1]-offset[1]/metersPerSystemUnit,
+            light.position[2]-pose.position[2]-offset[2]/metersPerSystemUnit);
+          const distance=delta.length();
+          if(distance===0){flux.setScalar(0);direction.set(0,0,1);continue;}
+          direction.copy(delta).applyMatrix3(worldToView).normalize();
+          flux.set(...light.color).multiplyScalar(light.irradiance/Math.max(distance*distance,1e-8));
+        }
+      }
+    },
+    dispose,
+  };
+}

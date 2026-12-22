@@ -46,6 +46,7 @@ import { transportInputKey } from './transport-cache-key';
 import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manager';
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 import { createSystemGraph } from './engine/rendering/graph/system-graph';
+import { createLocalMeshLayer } from './engine/rendering/backends/webgl2/local-mesh-layer';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
 const atmosphereBakeVertex = /* glsl */ `
@@ -651,6 +652,7 @@ export function createSystemLayer(
 ) {
   const scene = new Scene();
   const graph = createSystemGraph();
+  const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain);
   const targets = targetRegistryFor(renderer);
   const transportBodies: ReturnType<typeof createPlanetMesh>[] = [];
   const atlasGeometry = new BufferGeometry();
@@ -994,6 +996,7 @@ export function createSystemLayer(
           desired: texturePlan?.desired.get(key), target: texturePlan?.targets.get(key) })) };
     },
     releaseGraphics() {
+      localMeshes.dispose();
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
@@ -1066,6 +1069,7 @@ export function createSystemLayer(
       blackHoleModel = world.blackHole;
       // Retain the precompiled black-hole renderer between destinations.
       minors.set(world.minors);
+      localMeshes.set(world.meshes);
       orbitBatch.setOrbits(world.orbits ?? []);
       bodyTextures.clear();
       const inUse = new Set<string>();
@@ -1122,6 +1126,7 @@ export function createSystemLayer(
       height = nextHeight;
       preparedView = undefined;
     },
+    setMeshPose: localMeshes.setPose,
     setPlanetPosition(id: string, position: Vec3) {
       const p = bodies.get(id)?.group.position;
       if (!p || (p.x === position[0] && p.y === position[1] && p.z === position[2])) return false;
@@ -1319,6 +1324,7 @@ export function createSystemLayer(
           if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
             for (const body of deckBodies) body.setDeckBatched(true);
           }
+          localMeshes.prepare(camera,frameLights);
           minors.update(camera, elapsedHours, frameLights, projection, renderer);
         },
         transport() {
@@ -1348,6 +1354,7 @@ export function createSystemLayer(
       return pending;
     },
     dispose() {
+      localMeshes.dispose();
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;

@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Scene,PerspectiveCamera,OrthographicCamera} from 'three';
+import {createLocalMeshLayer} from '../../src/engine/rendering/backends/webgl2/local-mesh-layer.ts';
+import {metersPerSystemUnit} from '../../src/engine/coordinates/space-reference.ts';
+const descriptor={id:'ship',position:[1000000,0,0],offsetMeters:[.01,0,-10],geometry:{kind:'box',sizeMeters:[2,2,2]},material:{baseColor:[.5,.5,.5],metallic:.2,roughness:.5}};
+test('local mesh uses the shared scene, metric geometry, camera-relative uniforms and depth writes',()=>{
+ const scene=new Scene(),scale={value:2},gain={value:1};
+ const layer=createLocalMeshLayer(scene,scale,gain);
+ layer.set([descriptor]);
+ const camera=new PerspectiveCamera(50,1,1e-8,100);
+ camera.position.set(1000000,0,0);camera.updateMatrixWorld();
+ layer.prepare(camera,[{position:[1000000,1,0],color:[1,.5,.25],irradiance:2,radius:.01}]);
+ const mesh=scene.children[0],u=mesh.material.uniforms;
+ assert.equal(mesh.visible,true);assert.equal(mesh.material.depthWrite,true);
+ assert.equal(mesh.material.depthTest,true);assert.equal(mesh.material.transparent,false);
+ assert.equal(u.radianceScale,scale);
+ assert.ok(Math.abs(u.centerInView.value.x*metersPerSystemUnit-.01)<1e-12);
+ assert.ok(Math.abs(u.centerInView.value.z*metersPerSystemUnit+10)<1e-12);
+ assert.ok(Math.abs(u.sunlight.value[0].x-2)<1e-10);
+ layer.setPose('ship',{position:[1000000,0,0],offsetMeters:[0,0,10]});
+ layer.prepare(camera,[]);assert.equal(mesh.visible,false);
+ layer.dispose();assert.equal(scene.children.length,0);
+});
+test('orthographic and indexed geometry use the same opaque capture contract',()=>{
+ const scene=new Scene(),layer=createLocalMeshLayer(scene,{value:1},{value:1});
+ layer.set([{...descriptor,geometry:{kind:'triangles',positions:[0,0,0,1,0,0,0,1,0],indices:[0,1,2]}}]);
+ const camera=new OrthographicCamera(-1,1,1,-1,1e-8,100);camera.position.set(1000000,0,0);camera.updateMatrixWorld();
+ layer.prepare(camera,[]);const mesh=scene.children[0];
+ assert.equal(mesh.visible,true);assert.equal(mesh.material.uniforms.perspectiveView.value,false);
+ assert.equal(mesh.geometry.index.count,3);assert.equal(mesh.geometry.attributes.normal.count,3);
+ layer.set();assert.equal(scene.children.length,0);
+});
