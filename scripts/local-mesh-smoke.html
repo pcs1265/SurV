@@ -195,6 +195,11 @@ try{
       check(center(child),[64,32,16,32]);
     }finally{pageMaterial.dispose();atlas.dispose();liquidAtlas.dispose();pageTexture.dispose();}
     stage('displaced terrain geometry depth');
+    // Rasterize real triangles at a resolved viewport, not a subpixel mesh
+    // on a 1x1 target. Scissor keeps the exact central ray assertion cheap.
+    const patchViewport=257,patchPixel=128;
+    target.setSize(patchViewport,patchViewport);
+    target.scissor.set(patchPixel,patchPixel,1,1);target.scissorTest=true;
     const patchScene=new Scene(),patchGroup=new Group();
     patchScene.add(patchGroup);
     const faces=Array.from({length:6},()=>new DataTexture(new Uint8Array([255,255,255,255]),1,1));
@@ -215,7 +220,7 @@ try{
       fragmentShader:'void main(){gl_FragColor=vec4(0.,0.,1.,0.);}'});
     const marker=new Mesh(geometry,markerMaterial);marker.frustumCulled=false;
     patchScene.add(marker,proxy);
-    material.uniforms.planetViewportSize.value.set(1,1);
+    material.uniforms.planetViewportSize.value.set(patchViewport,patchViewport);
     let patchCases=0;
     try{
       for(const camera of cameras){
@@ -228,8 +233,8 @@ try{
         markerMaterial.uniforms.depth.value=new Vector3(0,0,(-10+terrainRelief.heightScale)*unit).applyMatrix4(camera.projectionMatrix).z;
         function verify(expected){
           renderer.setRenderTarget(target);renderer.clear();renderer.render(patchScene,camera);
-          renderer.readRenderTargetPixels(target,0,0,1,1,pixel);
-          if(expected.some((n,i)=>Math.abs(pixel[i]-n)>3))throw Error('displaced terrain depth mismatch '+JSON.stringify({expected,actual:[...pixel]}));
+          renderer.readRenderTargetPixels(target,patchPixel,patchPixel,1,1,pixel);
+          if(expected.some((n,i)=>Math.abs(pixel[i]-n)>3))throw Error('displaced terrain depth mismatch '+JSON.stringify({expected,actual:[...pixel],perspective:camera.isPerspectiveCamera,patchCases}));
           if(gl.getError()!==gl.NO_ERROR)throw Error('displaced terrain WebGL error');
           patchCases++;
         }
