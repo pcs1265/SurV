@@ -219,3 +219,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 
 - 항성계 선택적 작업의 suspend는 실제 draw 이후 한 번만 실행하고, 중단 상태에서는 resource service가 이전 장면 수요를 재생성하지 않는다. 기본 관측에서는 비활성 terrain page/patch 정리와 displacement 전용 altitude 계산을 수행하지 않는다. 활성 장면의 task 우선순위, 제출 fence, 품질 제한은 유지한다.
 - 지형 LOD planner는 각 tier에서 승급 가능한 후보만 정렬하며, service당 동일 resident snapshot을 재사용한다. trim이 필요하지 않을 때 victim 정렬을 생략한다. 기존 할당 알고리즘과 정확히 동일한 순서/target/byte 결과를 비교하는 회귀 테스트를 추가한다. 성능 측정이나 품질 변경은 없다.
+
+- 대기 transport cache key는 bake shader에 등장하지 않는 solid surface map/액체/thermal/horizon 입력을 제외한다. gas deck terrain, weather, optical LUT, geometry는 종전대로 비교한다. 지형 업그레이드와 horizon 완성만으로 transport를 다시 bake하지 않으며, GLSL에 해당 이름이 새로 등장하면 테스트가 실패해 cache 의존성을 재검토하도록 한다.

@@ -1,12 +1,17 @@
 // The transport pass stores unexposed optical radiance, before eclipse
-// and ring modulation in the composite. Exclude only its output samplers
-// and final-display gain. Include texture identity and content revision.
+// and ring modulation in the composite. Exclude its output samplers,
+// display gain and inputs confined to the solid surface shader. Include
+// identity and content revision for every potentially relevant texture.
 const excluded = new Set(['atmosphereLightAtlas','atmosphereTransmissionAtlas',
   'atmospherePrimaryAtlas','atmosphereSecondaryAtlas','radianceScale','planetGain',
   // Sparse pages change solid surface shading, not the reference-sphere
   // atmospheric transport. Revisit this when actual displaced depth is used.
   'terrainPagesReady','terrainPageAtlas','terrainPageTable','terrainBaseFaceSize',
-  'terrainPageLiquidAtlas','terrainPagesHaveLiquid']);
+  'terrainPageLiquidAtlas','terrainPagesHaveLiquid',
+  // These names do not occur in the transport bake shader. Keep `terrain`
+  // (the gas deck map), weather, optical LUTs and geometry inputs in the key.
+  'surfaceTerrain','liquidMask','hasLiquid','liquidOptics','thermalPower',
+  'terrainHorizonA','terrainHorizonB','terrainHorizonReady']);
 
 function snapshot(value: unknown): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
