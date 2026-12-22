@@ -12,9 +12,12 @@ export function meshGeometryBytes(g:MeshGeometry){
 export class StagingBudget{
   private readonly entries=new Map<string,number>();
   private used=0;
-  constructor(readonly maxBytes:number,readonly maxCount:number){
+  readonly maxBytes:number;
+  readonly maxCount:number;
+  constructor(maxBytes:number,maxCount:number){
     if(!Number.isSafeInteger(maxBytes)||maxBytes<0||!Number.isSafeInteger(maxCount)||maxCount<0)
       throw new RangeError('Invalid staging budget');
+    this.maxBytes=maxBytes;this.maxCount=maxCount;
   }
   get bytes(){return this.used;}
   get count(){return this.entries.size;}
