@@ -53,3 +53,18 @@ test('prefetch selects nearest and retains staged geometry through exit hysteres
  assert.deepEqual(planLocalPrefetch(items,origin,new Set(['far'])),{evict:['far'],next:'a'});
  assert.throws(()=>validateResidencyRange({...policy,prefetchMeters:41}),/Invalid/);
 });
+
+test('resource-only frames drain staged work without re-extracting the scene, within the staging cap',()=>{
+ const scene=new Scene(),layer=createLocalMeshLayer(scene,{value:1},{value:1});
+ const camera=new PerspectiveCamera(50,1,1e-9,100);camera.position.set(...origin);camera.updateMatrixWorld();
+ const mesh={id:'cell',position:origin,offsetMeters:[0,0,-30],geometry:{kind:'box',sizeMeters:[1,1,1]},
+ material:{baseColor:[1,1,1],roughness:.5,metallic:0},streaming:{enterMeters:10,prefetchMeters:40,exitMeters:50}};
+ layer.set(Array.from({length:12},(_,i)=>({...mesh,id:'cell'+i})));
+ assert.equal(layer.prepare(camera,[]),false);
+ const first=layer.streamingTask();first.run();first.run();assert.equal(scene.children.length,1);
+ for(let i=1;i<8;i++)layer.streamingTask().run();
+ assert.equal(scene.children.length,8);assert.ok(scene.children.every(m=>!m.visible));assert.equal(layer.streamingTask(),undefined);
+ camera.position.z=100/metersPerSystemUnit;camera.updateMatrixWorld();layer.prepare(camera,[]);
+ assert.equal(scene.children.length,0);
+ layer.dispose();
+});
