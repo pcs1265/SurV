@@ -38,3 +38,18 @@ test('real local mesh layer activates downloaded geometry using latest pose',asy
  assert.equal(scene.children[0].geometry.index.count,3);assert.ok(scene.children[0].visible);
  layer.dispose();assert.equal(scene.children.length,0);
 });
+
+test('failed nearest asset does not block later requests and consumption wakes the planner',async()=>{
+ const calls=[];let wakes=0;
+ const requests=new MeshAssetRequests((a,signal)=>new Promise((resolve,reject)=>calls.push({signal,resolve,reject})),()=>wakes++);
+ const wanted=new Map(['a','b','c','d'].map(id=>[id,asset]));
+ requests.reconcile(wanted);await tick();
+ calls[0].reject(new Error('fixture unavailable'));calls[1].resolve(data());await tick();
+ assert.equal(wakes,2);
+ requests.reconcile(wanted);await tick();assert.equal(calls.length,3);
+ assert.ok(requests.take('b'));assert.equal(wakes,3);
+ wanted.delete('b');requests.reconcile(wanted);await tick();assert.equal(calls.length,4);
+ calls[2].resolve(data());calls[3].resolve(data());await tick();
+ assert.ok(requests.take('c'));assert.ok(requests.take('d'));
+ requests.clear();
+});

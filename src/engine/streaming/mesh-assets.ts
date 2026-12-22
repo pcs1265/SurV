@@ -60,12 +60,13 @@ export async function fetchMeshAsset(asset:MeshAsset,signal:AbortSignal):Promise
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 type Loader=(asset:MeshAsset,signal:AbortSignal)=>Promise<LoadedTriangles>;
-type Request={asset:MeshAsset;controller:AbortController;data?:LoadedTriangles;failed?:boolean};
+type Request={asset:MeshAsset;controller:AbortController;data?:LoadedTriangles};
 
 // At most two outstanding or decoded-but-not-consumed payloads. A
 // cancelled fetch holds its physical concurrency slot until it settles.
 export class MeshAssetRequests{
   private entries=new Map<string,Request>();
+  private failed=new Map<string,MeshAsset>();
   private inFlight=0;
   private readonly load:Loader;
   private readonly changed:()=>void;
@@ -76,15 +77,20 @@ export class MeshAssetRequests{
   take(id:string){
     const entry=this.entries.get(id);
     if(!entry?.data)return;
-    this.entries.delete(id);return entry.data;
+    this.entries.delete(id);
+    this.changed(); // Consumption frees a slot for another eligible asset.
+    return entry.data;
   }
   reconcile(wanted:ReadonlyMap<string,MeshAsset>){
+    for(const [id,asset] of this.failed)if(wanted.get(id)!==asset)this.failed.delete(id);
+    const selected=new Map<string,MeshAsset>();
+    for(const [id,asset] of wanted){if(this.failed.has(id))continue;selected.set(id,asset);if(selected.size===2)break;}
     for(const [id,entry] of this.entries){
-      if(wanted.get(id)!==entry.asset){this.entries.delete(id);entry.controller.abort();}
+      if(selected.get(id)!==entry.asset){this.entries.delete(id);entry.controller.abort();}
     }
     let occupied=this.inFlight;
     for(const entry of this.entries.values())if(entry.data)occupied++;
-    for(const [id,asset] of wanted){
+    for(const [id,asset] of selected){
       if(occupied>=2)break;
       if(this.entries.has(id))continue;
       const entry:Request={asset,controller:new AbortController()};
@@ -93,7 +99,7 @@ export class MeshAssetRequests{
         if(this.entries.get(id)===entry)entry.data=data;
       },error=>{
         if(this.entries.get(id)===entry){
-          entry.failed=true;
+          this.entries.delete(id);this.failed.set(id,asset);
           console.warn('Local mesh asset failed:',id,error);
         }
       }).finally(()=>{
@@ -104,5 +110,5 @@ export class MeshAssetRequests{
       });
     }
   }
-  clear(){for(const entry of this.entries.values())entry.controller.abort();this.entries.clear();}
+  clear(){for(const entry of this.entries.values())entry.controller.abort();this.entries.clear();this.failed.clear();}
 }

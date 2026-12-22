@@ -230,7 +230,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         demand.sort((a,b)=>Number(b.required)-Number(a.required)||a.distance-b.distance||a.id.localeCompare(b.id));
         // Only the first two wanted payloads occupy slots. Required demand
         // can supersede speculative requests and abort abandoned downloads.
-        assets.reconcile(new Map(demand.slice(0,2).map(d=>[d.id,d.asset])));
+        assets.reconcile(new Map(demand.map(d=>[d.id,d.asset])));
         const plan=planLocalResidency(nearby.filter(c=>canActivate(c.id)),observer);
         for(const id of plan.evict)evict(id);
         for(const id of plan.activate)activate(id);
