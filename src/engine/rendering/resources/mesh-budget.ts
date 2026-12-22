@@ -6,6 +6,7 @@ import type {MeshGeometry} from '../core/local-mesh';
 export function meshGeometryBytes(g:MeshGeometry){
   if(g.kind==='box')return 24*8*4+36*2;
   if(g.kind==='sphere')return 33*21*8*4+32*19*6*2;
+  if(g.kind==='asset')return g.vertexCount*24+g.indexCount*4;
   return g.positions.length*8+g.indices.length*4;
 }
 

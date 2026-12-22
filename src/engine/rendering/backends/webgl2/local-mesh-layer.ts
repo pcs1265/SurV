@@ -1,24 +1,25 @@
-import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Frustum,Matrix3,Matrix4,Mesh,Quaternion,
+import {BoxGeometry,BufferAttribute,BufferGeometry,Float32BufferAttribute,Frustum,Matrix3,Matrix4,Mesh,Quaternion,
   ShaderMaterial,Sphere,SphereGeometry,Vector3,Scene,PerspectiveCamera,OrthographicCamera,type Camera,type WebGLRenderer} from 'three';
 import type {SceneLight,Vec3} from '../../../../space-scene';
 import {metersPerSystemUnit} from '../../../coordinates/space-reference';
-import {ownMeshPose,validateSceneMesh,type MeshGeometry,type MeshPose,type SceneMesh} from '../../core/local-mesh';
+import {ownMeshPose,validateSceneMesh,type MeshGeometry,type ResidentMeshGeometry,type MeshPose,type SceneMesh} from '../../core/local-mesh';
 import {relativeSystemPosition} from '../../core/view-space';
 import {chooseLocalDepthRange} from '../../core/depth-partition';
 import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
 import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
 import type {IUniform} from 'three';
-import {planLocalResidency,planLocalPrefetch,type ResidencyCandidate} from '../../../streaming/local-residency';
+import {planLocalResidency,planLocalPrefetch,residencyDistance,type ResidencyCandidate} from '../../../streaming/local-residency';
 import {ResidencySpatialIndex} from '../../../streaming/spatial-index';
+import {MeshAssetRequests,fetchMeshAsset,type MeshAsset} from '../../../streaming/mesh-assets';
 import {meshGeometryBytes,StagingBudget} from '../../resources/mesh-budget';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
-function geometryFor(g:MeshGeometry):BufferGeometry{
+function geometryFor(g:ResidentMeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
   if(g.kind==='sphere')return new SphereGeometry(g.radiusMeters,32,20);
   const geometry=new BufferGeometry();
-  geometry.setAttribute('position',new Float32BufferAttribute(g.positions,3));
-  geometry.setIndex([...g.indices]);
+  geometry.setAttribute('position',g.positions instanceof Float32Array?new BufferAttribute(g.positions,3):new Float32BufferAttribute(g.positions,3));
+  geometry.setIndex(g.indices instanceof Uint32Array?new BufferAttribute(g.indices,1):[...g.indices]);
   geometry.computeVertexNormals();
   return geometry;
 }
@@ -111,7 +112,7 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
   instance.segment={uniforms:medium.uniforms,signature,material};
   return material;
 }
-export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024){
+export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset=fetchMeshAsset){
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
@@ -120,11 +121,13 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   let prefetchId:string|undefined,prefetchObserver:Vec3|undefined;
   let prefetchEpoch=0;
   const staging=new StagingBudget(stagingBytes,8);
+  const assets=new MeshAssetRequests(loadAsset,assetChanged);
+  function canActivate(id:string){return instances.has(id)||descriptors.get(id)!.descriptor.geometry.kind!=='asset'||assets.has(id);}
   function unstage(id:string){staged.delete(id);staging.release(id);}
-  function canStage(id:string){return staging.allows(meshGeometryBytes(descriptors.get(id)!.descriptor.geometry));}
+  function canStage(id:string){return canActivate(id)&&staging.allows(meshGeometryBytes(descriptors.get(id)!.descriptor.geometry));}
   function radiusOf(g:MeshGeometry){
     if(g.kind==='box')return Math.hypot(...g.sizeMeters)*.5;
-    if(g.kind==='sphere')return g.radiusMeters;
+    if(g.kind==='sphere'||g.kind==='asset')return g.radiusMeters;
     let radius=0;
     for(let i=0;i<g.positions.length;i+=3)radius=Math.max(radius,Math.hypot(g.positions[i],g.positions[i+1],g.positions[i+2]));
     return radius;
@@ -132,7 +135,9 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   function activate(id:string){
     if(instances.has(id)){unstage(id);return;}
     const {descriptor:item,pose}=descriptors.get(id)!;
-    const geometry=geometryFor(item.geometry);
+    const source=item.geometry.kind==='asset'?assets.take(id):item.geometry;
+    if(!source)throw new Error('Mesh asset not ready: '+id);
+    const geometry=geometryFor(source);
     geometry.computeBoundingSphere();
     const mesh=new Mesh(geometry,materialFor(item,radianceScale,planetGain));
     mesh.name=id;mesh.frustumCulled=false;mesh.visible=false;
@@ -161,6 +166,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   let nearest=Infinity,farthest=-Infinity;
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
+    assets.clear();
     for(const id of instances.keys())evict(id);
     descriptors.clear();streamed.clear();staged.clear();staging.clear();spatial.reset([]);prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
@@ -188,6 +194,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       prefetchId=prefetchObserver=undefined;prefetchEpoch++;
       const item=instances.get(id);if(item)item.pose=descriptor.pose;
     },
+    cancelAssetRequests(){assets.clear();},
     get hasMeshes(){return descriptors.size>0;},
     get stagedGeometryBytes(){return staging.bytes;},
     streamingTask():GpuResourceTask|undefined{
@@ -210,7 +217,21 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
       let pending=false;
       if(streamed.size){
-        const plan=planLocalResidency(candidates(observer),observer);
+        const nearby=[...candidates(observer)];
+        const demand:{id:string;asset:MeshAsset;distance:number;required:boolean}[]=[];
+        for(const c of nearby){
+          if(instances.has(c.id))continue;
+          const asset=descriptors.get(c.id)!.descriptor.geometry;
+          if(asset.kind!=='asset')continue;
+          const distance=residencyDistance(c,observer),required=distance<=c.range.enterMeters;
+          if(required||(distance<=(c.range.prefetchMeters??0)&&staging.allows(meshGeometryBytes(asset))))
+            demand.push({id:c.id,asset,distance,required});
+        }
+        demand.sort((a,b)=>Number(b.required)-Number(a.required)||a.distance-b.distance||a.id.localeCompare(b.id));
+        // Only the first two wanted payloads occupy slots. Required demand
+        // can supersede speculative requests and abort abandoned downloads.
+        assets.reconcile(new Map(demand.slice(0,2).map(d=>[d.id,d.asset])));
+        const plan=planLocalResidency(nearby.filter(c=>canActivate(c.id)),observer);
         for(const id of plan.evict)evict(id);
         for(const id of plan.activate)activate(id);
         pending=plan.pending;

@@ -657,7 +657,7 @@ export function createSystemLayer(
 ) {
   const scene = new Scene();
   const graph = createSystemGraph();
-  const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain);
+  const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain,8*1024*1024,invalidate);
   const targets = targetRegistryFor(renderer);
   const transportBodies: ReturnType<typeof createPlanetMesh>[] = [];
   const atlasGeometry = new BufferGeometry();
@@ -1059,6 +1059,7 @@ export function createSystemLayer(
         work();
       }) {
       const revision = ++sceneRevision;
+      localMeshes.cancelAssetRequests();
       suspendTextureWork();
       // Batch only a few unique cold base maps at a time. This overlaps
       // cache reads without queuing an entire superseded system in the worker.

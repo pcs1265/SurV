@@ -156,3 +156,10 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 지역 스트리밍 검색은 정적 BVH와 소규모 이동 객체 overlay를 사용한다. anchor 주변의 offset/반경/준비 거리 및 부동소수점 오차를 보수적으로 포함하며, 최종 활성화 여부는 기존 정확한 거리 검사로 결정한다. 상주 및 staged 객체는 검색 영역 밖에서도 해제 여부를 확인한다. 외부 에셋이나 행성 지형 인덱스는 아직 별개다.
 
 - 선택적 staged geometry는 개수 8개와 추정 vertex/index payload 8 MiB를 함께 제한한다. 예산을 초과하는 후보는 건너뛰고 준비 가능한 다음 후보를 선택한다. 활성 상주 전환은 staging charge를 해제하며 필수/활성 객체에는 이 상한을 적용하지 않는다. 이 값은 실제 VRAM, shader, texture, 드라이버 오버헤드 측정치가 아니다.
+
+
+## 외부 지역 메시 에셋
+
+- SceneMesh.geometry의 선택적 kind='asset'은 URL, vertexCount, indexCount, radiusMeters 및 streaming 정책을 요구한다. v1 파일은 little-endian Float32 XYZ 뒤에 Uint32 triangle indices가 이어지는 단순한 포맷이다. 기존 inline geometry 및 재질은 변경하지 않는다. GLTF/텍스처/애니메이션은 아직 지원하지 않는다.
+- HTTP(S) fetch는 선언된 payload 길이 및 8 MiB 상한을 검사하며 디코딩 시 정점 좌표, bounding radius, 인덱스 범위를 확인한다. 필수 근거리 객체를 speculative prefetch보다 우선한다. 최대 두 개의 활성 요청 또는 소비 전 데이터가 허용되고 취소된 물리 요청은 종료까지 슬롯을 유지한다.
+- 준비 결과는 기존 가시 객체 활성화 또는 staged geometry 작업 큐에 연결한다. 요청 취소/장면 교체 이후 늦게 도착한 결과는 게시하지 않는다. 로딩 중에는 capture를 반복 강제하지 않고 완료 이벤트로 깨운다. 실패는 해당 수요가 사라졌다 재진입하기 전까지 재시도하지 않는다. 현재 디코딩은 main thread이며 Geometry GPU 업로드는 Three.js 최초 draw에서 발생한다.

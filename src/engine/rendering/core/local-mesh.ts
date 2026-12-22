@@ -1,11 +1,14 @@
 import type {Vec3} from '../../../space-scene';
 import type {Rotation4} from '../../coordinates/reference-frame';
 import {validateResidencyRange,type ResidencyRange} from '../../streaming/local-residency';
+import {validateMeshAsset,type MeshAsset,type LoadedTriangles} from '../../streaming/mesh-assets';
 
-export type MeshGeometry =
+export type InlineMeshGeometry =
   | {readonly kind:'box';readonly sizeMeters:Vec3}
   | {readonly kind:'sphere';readonly radiusMeters:number}
   | {readonly kind:'triangles';readonly positions:readonly number[];readonly indices:readonly number[]};
+export type MeshGeometry=InlineMeshGeometry|MeshAsset;
+export type ResidentMeshGeometry=InlineMeshGeometry|LoadedTriangles;
 export interface SurfaceMaterial {
   readonly baseColor:Vec3;
   readonly roughness:number;
@@ -58,6 +61,9 @@ export function validateSceneMesh(mesh:SceneMesh){
     if(g.positions.length<9||g.positions.length%3||!g.positions.every(Number.isFinite)
       ||g.indices.length<3||g.indices.length%3
       ||g.indices.some(i=>!Number.isInteger(i)||i<0||i>=g.positions.length/3))throw new RangeError('Invalid triangle mesh');
+  }else if(g.kind==='asset'){
+    validateMeshAsset(g);
+    if(!mesh.streaming)throw new RangeError('External mesh assets require a streaming range');
   }else throw new RangeError('Unsupported mesh geometry');
   if(!finiteVector(m.baseColor,3)||m.baseColor.some(v=>v<0||v>1)
     ||!Number.isFinite(m.roughness)||m.roughness<0||m.roughness>1
