@@ -935,7 +935,11 @@ const surfaceMain = /* glsl */ `
       vec3 point = sphereFront(ray, 1.0);
       vec3 direction = normalize(viewToBody * point);
     #else
-      vec3 point = (viewPoint - centerInView) / bodyRadius;
+      #ifdef TERRAIN_PATCH
+        vec3 point=transpose(viewToBody)*localPoint;
+      #else
+        vec3 point = (viewPoint - centerInView) / bodyRadius;
+      #endif
       vec3 direction = normalize(localPoint);
     #endif
     vec3 textureDirection = surfaceTextureDirection(direction);

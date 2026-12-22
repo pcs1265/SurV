@@ -197,3 +197,8 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 
 - terrain-mesh.ts는 기존 RGBA16F alpha relief를 GPU와 동일한 gutter/bilinear 좌표에서 읽고 body-fixed metric anchor + Float32 지역 위치 + outward Uint32 triangle indices로 변환한다. 지형 Worker는 선택적 mesh 요청을 통해 texture와 geometry 배열을 함께 transferable로 반환할 수 있다. 기본 page 요청에는 mesh 생성 비용이 없다.
 - 동일 면·동일 LOD의 실제 지질 타일 경계 높이 및 metric mesh 위치 일치, 여섯 면의 winding/반경, 비정상 payload를 검사한다. 다른 LOD 및 cube seam의 crack stitching, world pose 연결, 실제 displacement draw, 대기 ground boundary와 통합 depth, collision/landing은 아직 미구현이다. 기존 행성 reference sphere draw를 교체하지 않는다.
+
+## 선택적 변위 지형 draw
+
+- terrainStreaming 및 terrainDisplacement를 모두 켠 장면에서 선택된 대기/링/해양 없는 고체 천체의 가까운 level 4 페이지를 64×64 segment metric patch로 생성한다. 동일 page upload 작업에서 geometry를 준비하고 수명/byte 예산을 page slot과 공유한다. 페이지 수요 밖의 패치는 그리지 않는다. 실제 surface shader와 standard clip depth를 사용하며 patch anchor는 body-fixed metres에서 현재 viewToBody의 역회전 및 Float64 camera-relative 변환 후 GPU에 전달한다.
+- 기준 구면은 미준비 영역의 fallback으로 남는다. culling 및 지역 깊이 분할에는 최대 relief 반경을 보수적으로 반영한다. 이 첫 opt-in overlay는 아직 전 지표 coverage, LOD stitching, collision, relief-aware atmosphere 또는 displaced shadow caster를 구현하지 않는다. 인접 고해상도 타일 사이에는 기존 동일 LOD edge sampling을 사용하지만 coarse/fine 및 구면 fallback 경계에 단차가 생길 수 있다. 관측 UI와 대기 있는 행성의 기본 draw는 바뀌지 않는다.
