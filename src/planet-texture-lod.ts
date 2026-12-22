@@ -75,6 +75,7 @@ export interface TextureDemand {
   maximum: number;
   resident?: number;
   view?:Vec3;
+  localDetail?:boolean;
 }
 
 export interface ResidentTexture {

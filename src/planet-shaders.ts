@@ -812,6 +812,28 @@ const surfaceMain = /* glsl */ `
   ${thermalShader}
   uniform samplerCube surfaceTerrain;
   uniform samplerCube liquidMask;
+  #ifdef VIRTUAL_TERRAIN_COLOR
+    uniform bool terrainPagesReady;
+    uniform highp sampler2DArray terrainPageAtlas;
+    uniform sampler2D terrainPageTable;
+    vec3 virtualTerrainColor(vec3 d,vec3 dx,vec3 dy,vec3 fallback){
+      if(!terrainPagesReady)return fallback;
+      vec3 a=abs(d);float face;vec2 numerator;float major;
+      if(a.x>=a.y&&a.x>=a.z){face=d.x>=0.0?0.0:1.0;major=a.x;numerator=vec2(d.x>=0.0?-d.z:d.z,-d.y);}
+      else if(a.y>=a.z){face=d.y>=0.0?2.0:3.0;major=a.y;numerator=vec2(d.x,d.y>=0.0?d.z:-d.z);}
+      else{face=d.z>=0.0?4.0:5.0;major=a.z;numerator=vec2(d.z>=0.0?d.x:-d.x,-d.y);}
+      vec2 coordinate=clamp((numerator/major*.5+.5)*16.0,vec2(0.0),vec2(15.99999));
+      vec2 page=floor(coordinate),uv=fract(coordinate);
+      float slot=floor(textureLod(terrainPageTable,(vec2(page.x,page.y+face*16.0)+.5)/vec2(16.0,96.0),0.0).r*255.0+.5)-1.0;
+      if(slot<0.0)return fallback;
+      // No mip chain for sparse pages yet. Retain the existing filtered
+      // cubemap when this page is minified. Blend at all page boundaries.
+      float footprint=max(length(dx),length(dy))*1280.0/max(major,1e-6);
+      float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y))*80.0;
+      float weight=smoothstep(.5,3.0,edge)*(1.0-smoothstep(.75,1.5,footprint));
+      return mix(fallback,textureLod(terrainPageAtlas,vec3(uv,slot),0.0).rgb,weight);
+    }
+  #endif
   uniform bool hasLiquid;
   uniform vec2 liquidOptics;
   ${liquidReflectionShader}
@@ -878,6 +900,9 @@ const surfaceMain = /* glsl */ `
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
     vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
+    #ifdef VIRTUAL_TERRAIN_COLOR
+      texel.rgb=virtualTerrainColor(textureDirection,dx,dy,texel.rgb);
+    #endif
     vec3 radialNormal = normalize(point);
     vec3 normal = surfaceNormal(point, texel.a, radialNormal);
     #ifdef PLANET_PROXY

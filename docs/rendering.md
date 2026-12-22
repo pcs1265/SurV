@@ -178,3 +178,10 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 고해상도(512 이상) solid terrain detail worker의 실제 cache-miss 경로는 카메라 방향으로 타일을 정렬하고 최대 80 texel subregion을 기존 물리 sampler에서 생성해 완전한 큐브로 조립한다. 동일 cache key와 GPU texture upload/budget을 유지한다. 완전한 cube만 원자적으로 게시해 mip/filter/horizon 계약을 보존한다. 초기 base, gas deck 및 기존 cache hit 경로는 그대로 유지한다. 생성 순서는 우선순위 기반이지만 현 단계에서 타일 단독 표시나 GPU 타일 residency, 총 생성 texel 수 감소는 제공하지 않는다.
 
 - 유한 지역 광학 shader는 solid medium 전용임을 compile-time define으로 표현하고, 전체 원반 적분 함수 대신 공통 shell 함수만 포함한다. 두 endpoint LUT 조회는 동일한 동적 loop call site에서 수행하되 동일한 A−T·B 연산과 채널/샘플을 유지한다. 기존 천체용 shader는 같은 공통 코드와 원래 trace를 사용한다. SwiftShader 첫 draw timeout 개선 여부는 실제 CI로 확인해야 한다.
+
+
+## 선택적 GPU 지형 페이지 캐시
+
+- SpaceScene.terrainStreaming=true인 장면에서 가까운 고체 행성 한 개의 고해상도 표면색을 최대 8개의 80×80 RGBA16F array layer로 준비한다. face/level/x/y 페이지 주소와 카메라 인접 우선순위, LRU 비수요 페이지 교체, 이전 Worker 응답 무효화, 선택적 GPU 작업 큐를 사용한다. 기존 큐브맵은 항상 유지한다.
+- 페이지 테이블은 16×96 RGBA8이다. 캐시 추정 payload는 415744 bytes로 선택적 전역 예산 계산에 포함한다. 타일 미상주, 경계 및 축소 footprint에서 기존 cube color로 연속적으로 대체한다. 기존 relief, liquid, horizon, atmosphere와 전체 cube LOD는 그대로 유지한다.
+- 현재 관측 UI는 terrainStreaming을 설정하지 않는다. 기본 셰이더는 변경된 분기를 컴파일하지 않는다. 단일 고해상도 level overlay이며 완전한 mip/상위 타일 fallback, 높이와 액체의 virtual texture, 인접 cube face 준비, 전체 cube 작업 제거는 아직 미구현이다. 이 경로의 GPU 픽셀 검증이 추가로 필요하다.

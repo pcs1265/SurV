@@ -48,6 +48,7 @@ import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-schedul
 import { createSystemGraph } from './engine/rendering/graph/system-graph';
 import { createLocalMeshLayer, type LocalAtmosphere } from './engine/rendering/backends/webgl2/local-mesh-layer';
 import { createGeometryUploader } from './engine/rendering/backends/webgl2/geometry-upload';
+import { createTerrainPageCache } from './engine/rendering/backends/webgl2/terrain-page-cache';
 import type { SphereCaster } from './engine/rendering/core/light-transport';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
@@ -204,6 +205,9 @@ function createPlanetMesh(
     atmosphereAtlasSize: { value: new Vector3() },
     atmosphereAtlasFrame: { value: new Matrix3() },
     atmosphereAtlasEncoded: { value: !halfFloat },
+    terrainPagesReady:{value:false},
+    terrainPageAtlas:{value:null as Texture|null},
+    terrainPageTable:{value:null as Texture|null},
     radianceScale, planetGain, cloudNoiseMap: cloudNoise.map, cloudNoiseReady: cloudNoise.ready,
     auroraIntegralMap: auroraIntegral.map, auroraIntegralReady: auroraIntegral.ready,
   };
@@ -418,7 +422,12 @@ function createPlanetMesh(
       atmosphere.material = proxy ? proxyAtmosphere : atmosphereMaterial;
     },
     setTexture,
-    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[]) {
+    setTerrainPages(pages:ReturnType<typeof createTerrainPageCache>['textures']){
+      optics.terrainPagesReady.value=Boolean(pages);
+      optics.terrainPageAtlas.value=pages?.atlas??null;
+      optics.terrainPageTable.value=pages?.pages??null;
+    },
+    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false) {
       atlasKey = undefined;
       ring?.dispose();
       ring = planet.ring && createPlanetRing(planet.ring, optics);
@@ -525,8 +534,11 @@ function createPlanetMesh(
         material.defines = next;
         material.needsUpdate = true;
       }
-      updateDefines(surfaceMaterial, defines.surface);
-      updateDefines(proxySurface, { ...defines.surface, PLANET_PROXY: 1 });
+      const surfaceDefines=virtualTerrain&&!gasGiant?{...defines.surface,VIRTUAL_TERRAIN_COLOR:1}:defines.surface;
+      updateDefines(surfaceMaterial, surfaceDefines);
+      updateDefines(proxySurface, { ...surfaceDefines, PLANET_PROXY: 1 });
+      optics.terrainPagesReady.value=false;
+      optics.terrainPageAtlas.value=optics.terrainPageTable.value=null;
       updateDefines(atmosphereMaterial, defines.composite);
       updateDefines(proxyAtmosphere, { ...defines.composite, PLANET_PROXY: 1 });
       updateDefines(atlasMaterial, defines.bake);
@@ -665,6 +677,8 @@ export function createSystemLayer(
   const scene = new Scene();
   const graph = createSystemGraph();
   const geometryUploader = createGeometryUploader(renderer);
+  const terrainPages=createTerrainPageCache(renderer,requestFrame,invalidate);
+  let virtualTerrain=false;
   const localMeshes = createLocalMeshLayer(scene,radianceScale,policy.planetGain,8*1024*1024,invalidate,undefined,geometryUploader.upload);
   const targets = targetRegistryFor(renderer);
   const transportBodies: ReturnType<typeof createPlanetMesh>[] = [];
@@ -824,6 +838,8 @@ export function createSystemLayer(
   }
 
   function suspendTextureWork() {
+    terrainPages.clear();
+    for(const body of bodies.values())body.setTerrainPages(undefined);
     texturePlan = undefined;
     textureViews.clear();
     resourceTasks.cancel();
@@ -926,6 +942,8 @@ export function createSystemLayer(
   function serviceBackground(allowBackground: boolean) {
     const tasks: GpuResourceTask[] = [];
     collectTextureTasks(tasks, allowBackground);
+    // Avoid running a second geology worker concurrently with a full cube.
+    if(!upgrading)terrainPages.collect(tasks,allowBackground);
     const localPrefetch=localMeshes.streamingTask();
     if(localPrefetch)tasks.push(localPrefetch);
     // Prefer a visible horizon over an optional stellar surface map.
@@ -952,7 +970,7 @@ export function createSystemLayer(
       if (body.horizonBytes) entries.push({key:'horizon:'+id,bytes:body.horizonBytes,active,lastUsed,dispose:body.releaseHorizon});
     }
     const terrainBytes = residentTextures().reduce((sum,r)=>sum+extraTextureBytes(r.terrain,r.width),0);
-    const victim = selectIdleGpuEvictions(entries,Math.max(0,budget-terrainBytes))[0];
+    const victim = selectIdleGpuEvictions(entries,Math.max(0,budget-terrainBytes-terrainPages.bytes))[0];
     if(victim)tasks.push({key:'idle-cache:'+victim.key,priority:0,run:victim.dispose});
     resourceTasks.reconcile(tasks);
     const ran = resourceTasks.dispatch(allowBackground);
@@ -1018,6 +1036,7 @@ export function createSystemLayer(
           desired: texturePlan?.desired.get(key), target: texturePlan?.targets.get(key) })) };
     },
     releaseGraphics() {
+      terrainPages.dispose();
       localMeshes.dispose();
       geometryUploader.dispose();
       graph.reset();
@@ -1087,6 +1106,7 @@ export function createSystemLayer(
       desiredWidths.clear();
       failedWidths.clear();
       focusedBody = undefined;
+      virtualTerrain=world.terrainStreaming===true;
       lights = world.lights ?? [];
       frameLights = lights.map(light => light.positionAt ? { ...light } : light);
       lightHours = NaN;
@@ -1122,7 +1142,7 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, entry.globe, layers);
+        body.update(planet, entry.globe, layers,virtualTerrain);
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
@@ -1342,7 +1362,10 @@ export function createSystemLayer(
                 body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
                   screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
                   eclipseVersion, bodies.values());
-                if(priorityDemand&&priorityDemand.terrain!=='gas')priorityDemand.view=body.textureViewDirection(perspective);
+                if(priorityDemand&&priorityDemand.terrain!=='gas'){
+                  priorityDemand.view=body.textureViewDirection(perspective);
+                  priorityDemand.localDetail=perspective&&body.centerInView.length()>scale.x&&body.centerInView.length()-scale.x<scale.x*.15;
+                }
                 transportBodies.push(body);
                 if (body.horizonPending) {
                   if (id === focusedBody) horizonCandidates.unshift(body);
@@ -1352,6 +1375,15 @@ export function createSystemLayer(
                 if (deck) { deckInstances.push(deck); deckBodies.push(body); }
               }
             }
+          }
+          if(virtualTerrain){
+            let best:TextureDemand|undefined;
+            if(!constrained&&!coarsePointer.matches&&!blackHoleModel)for(const d of demands.values()){
+              if(d.localDetail&&d.view&&d.radius>=128&&(!best||d.radius>best.radius))best=d;
+            }
+            terrainPages.prepare(best?.key,best?textures.get(best.key)?.appearance:undefined,best?.view);
+            const pages=terrainPages.textures;
+            for(const [id,body] of bodies)body.setTerrainPages(best&&bodyTextures.get(id)===best.key?pages:undefined);
           }
           if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
             for (const body of deckBodies) body.setDeckBatched(true);
@@ -1425,6 +1457,7 @@ export function createSystemLayer(
       return pending;
     },
     dispose() {
+      terrainPages.dispose();
       localMeshes.dispose();
       geometryUploader.dispose();
       graph.reset();
