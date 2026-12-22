@@ -40,3 +40,18 @@ test('production tiled assembly preserves every texel, including liquid and mip 
  const appearance={terrain:'ocean',seed:17};
  assert.deepEqual(createTiledGlobeTexture(appearance,320,[0,0,1]),createGlobeTexture(appearance,320));
 });
+
+test('same-face gutter pixels are identical to adjacent tile pixels and the full face',()=>{
+ const appearance={terrain:'ocean',seed:17},size=10,gutter=1,stored=size+2*gutter;
+ const left={face:4,level:2,x:1,y:1},right={...left,x:2};
+ const a=createTerrainTile(appearance,left,size,undefined,gutter),b=createTerrainTile(appearance,right,size,undefined,gutter);
+ const cube=createGlobeTexture(appearance,128);
+ assert.equal(a.size,stored);
+ for(const [field,full] of [['surface',cube.faces[4]],['liquid',cube.liquidFaces[4]]]){
+   for(let row=0;row<stored;row++){
+     assert.deepEqual(a[field].subarray((row*stored+size)*4,(row+1)*stored*4),b[field].subarray(row*stored*4,(row*stored+2)*4));
+     const start=((left.y*size-gutter+row)*cube.size+left.x*size-gutter)*4;
+     assert.deepEqual(a[field].subarray(row*stored*4,(row+1)*stored*4),full.subarray(start,start+stored*4));
+   }
+ }
+});

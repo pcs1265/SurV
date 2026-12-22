@@ -1,13 +1,13 @@
 import {DataArrayTexture,DataTexture,HalfFloatType,LinearFilter,NearestFilter,type WebGLRenderer} from 'three';
 import type {PlanetAppearance,Vec3} from '../../../../space-scene';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
-import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageRows,terrainPageSize,terrainPageSlots,terrainPageTargetLevel} from '../../../streaming/terrain-pages';
+import {TerrainPageTable,terrainPageDemand,terrainPageGrid,terrainPageRows,terrainPageSize,terrainPageGutter,terrainPageStorageSize,terrainPageSlots,terrainPageTargetLevel} from '../../../streaming/terrain-pages';
 import {terrainTileKey,type TerrainTileId} from '../../../streaming/terrain-tiles';
 import type {TerrainTileRequest,TerrainTileResult} from '../../../streaming/terrain-tile-worker';
 
 export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,changed:()=>void){
   const table=new TerrainPageTable();
-  const stride=terrainPageSize*terrainPageSize*4;
+  const stride=terrainPageStorageSize*terrainPageStorageSize*4;
   let atlas:DataArrayTexture|undefined,pages:DataTexture|undefined;
   let owner:string|undefined,appearance:PlanetAppearance|undefined;
   let demand:TerrainTileId[]=[],wanted=new Set<string>();
@@ -15,7 +15,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
   let unavailable=false;
   const failed=new Set<string>();
   const supported=renderer.capabilities.maxTextureSize>=terrainPageRows
-    &&renderer.capabilities.maxTextureSize>=terrainPageSize;
+    &&renderer.capabilities.maxTextureSize>=terrainPageStorageSize;
   function cancel(){
     if(job){worker?.terminate();worker=undefined;}
     job=result=undefined;
@@ -26,7 +26,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
   }
   function ensure(){
     if(!atlas){
-      atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),terrainPageSize,terrainPageSize,terrainPageSlots);
+      atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),terrainPageStorageSize,terrainPageStorageSize,terrainPageSlots);
       atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
       atlas.generateMipmaps=false;atlas.needsUpdate=true;
       pages=new DataTexture(table.bytes,terrainPageGrid,terrainPageRows);
@@ -45,7 +45,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
         const fail=()=>{if(worker!==next)return;unavailable=true;cancel();wake();};
         next.onerror=fail;next.onmessageerror=fail;
       }
-      job={id:++serial,appearance:appearance!,tile,size:terrainPageSize};
+      job={id:++serial,appearance:appearance!,tile,size:terrainPageSize,gutter:terrainPageGutter};
       worker.postMessage(job);
     }catch{unavailable=true;cancel();}
   }
@@ -70,7 +70,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
           job=result=undefined;
           const key=terrainTileKey(current.tile);
           if(!wanted.has(key))return;
-          if('error' in ready||ready.tile.size!==terrainPageSize||terrainTileKey(ready.tile.id)!==key||ready.tile.surface.length!==stride){
+          if('error' in ready||ready.tile.size!==terrainPageStorageSize||terrainTileKey(ready.tile.id)!==key||ready.tile.surface.length!==stride){
             failed.add(key);wake();return;
           }
           const slot=table.allocate(current.tile,wanted);if(slot===undefined)return;

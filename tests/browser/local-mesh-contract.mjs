@@ -32,7 +32,7 @@ try{
     }
     await sleep(250);
   }
-  assert.match(last,/^PASS: 16 shared-depth cases; 8 finite RGB transport cases; 11 terrain page cases$/,'last reported state: '+last);
+  assert.match(last,/^PASS: 16 shared-depth cases; 8 finite RGB transport cases; 12 terrain page cases$/,'last reported state: '+last);
 }finally{
   await writeFile(join(output,'local-mesh-status.txt'),last);
   await writeFile(join(output,'local-mesh-events.json'),JSON.stringify(browser.events,null,2));

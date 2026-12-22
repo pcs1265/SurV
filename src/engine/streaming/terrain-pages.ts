@@ -2,6 +2,7 @@ import type {Vec3} from '../../space-scene';
 import {terrainCubeDirection,terrainTileKey,type TerrainTileId} from './terrain-tiles';
 
 export const terrainPageLevel=4,terrainPageMinLevel=2,terrainPageSize=80,terrainPageGrid=2**terrainPageLevel,terrainPageSlots=8;
+export const terrainPageGutter=1,terrainPageStorageSize=terrainPageSize+2*terrainPageGutter;
 export const terrainPageFaceRows=28,terrainPageRows=6*terrainPageFaceRows;
 // Exact inverse of the existing cube direction mapping.
 export function terrainFaceUv(d:Vec3):{face:number;u:number;v:number}|undefined{

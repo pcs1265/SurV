@@ -7,7 +7,7 @@ import {createLocalMeshLayer} from '/src/engine/rendering/backends/webgl2/local-
 import {metersPerSystemUnit} from '/src/engine/coordinates/space-reference.ts';
 import {planetProxyVertexShader,planetViewRay,virtualTerrainColorShader} from '/src/planet-shaders.ts';
 import {terrainCubeDirection,terrainTileKey} from '/src/engine/streaming/terrain-tiles.ts';
-import {TerrainPageTable,terrainPageSize,terrainPageGrid,terrainPageRows,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
+import {TerrainPageTable,terrainPageStorageSize,terrainPageGrid,terrainPageRows,terrainPageSlots,terrainPageLevel} from '/src/engine/streaming/terrain-pages.ts';
 const result=document.getElementById('result');
 const stage=label=>{result.textContent='PENDING: '+label;console.log('LOCAL_MESH_STAGE',label);};
 let renderer,target,layer,geometry,material;
@@ -121,7 +121,7 @@ try{
       }
     }
     stage('sparse terrain page pixels');
-    const table=new TerrainPageTable(),n=terrainPageGrid,size=terrainPageSize,stride=size*size*4;
+    const table=new TerrainPageTable(),n=terrainPageGrid,size=terrainPageStorageSize,stride=size*size*4;
     const atlas=new DataArrayTexture(new Uint16Array(stride*terrainPageSlots),size,size,terrainPageSlots);
     atlas.type=HalfFloatType;atlas.internalFormat='RGBA16F';atlas.minFilter=atlas.magFilter=LinearFilter;
     atlas.needsUpdate=true;
@@ -167,6 +167,9 @@ try{
       check(center(child),[255,0,0]);
       check(terrainCubeDirection(4,2*child.x/n-1,2*(child.y+.5)/n-1),[0,255,0]);
       check(center(child),[0,255,0],[.00116,0,0]);
+      // An adjacent resident fine page suppresses fallback on this edge.
+      upload(first,table.allocate(first,new Set()),0);
+      check(terrainCubeDirection(4,2*child.x/n-1,2*(child.y+.5)/n-1),[255,0,0]);
       pageMaterial.uniforms.terrainBaseFaceSize.value=1281;
       check(center(child),[0,0,255]);
     }finally{pageMaterial.dispose();atlas.dispose();pageTexture.dispose();}

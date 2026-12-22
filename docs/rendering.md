@@ -187,3 +187,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 현재 관측 UI는 terrainStreaming을 설정하지 않는다. 기본 셰이더는 변경된 분기를 컴파일하지 않는다. 단일 고해상도 level overlay이며 완전한 mip/상위 타일 fallback, 높이와 액체의 virtual texture, 인접 cube face 준비, 전체 cube 작업 제거는 아직 미구현이다. 이 경로의 GPU 픽셀 검증이 추가로 필요하다.
 
 - GPU 페이지 계층은 level 2/3/4 (face 가상 해상도 320/640/1280)로 확장한다. 16×168 페이지 테이블과 8개 기존 physical slot을 사용한다(추정 payload 420352 bytes). CPU는 중심 ray footprint로 목표 LOD를 고르고 각 요청의 조상 경로를 먼저 준비하며 cube seam 방향을 재투영해 인접 후보를 탐색한다. 셰이더는 coarse-to-fine 혼합으로 미상주/경계/축소 시 부모 또는 기존 cube를 유지하고, 기존 cube보다 낮은 해상도의 페이지를 사용하지 않는다. 현재 색상 전용이며 실제 mip chain, 높이/액체 페이지는 별도 과제다.
+
+- 동일 face의 sparse page는 1 texel gutter를 기존 전체 face 좌표에서 직접 생성한다(80×80 core, 82×82 storage). 같은 LOD 이웃이 resident이면 bilinear filter는 경계를 넘어 연속적인 texel grid를 샘플링한다. 미상주 이웃, cube seam 및 모서리는 부모/cube 혼합을 유지한다. 추정 page payload는 441088 bytes이며 기존 8 slot 제한을 유지한다. gutter를 추가하지 않는 전체 cube 조립은 종전과 동일하다.

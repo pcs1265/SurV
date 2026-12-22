@@ -4,7 +4,7 @@ import { thermalShader } from './thermal-radiance';
 import { eclipseShader } from './eclipse';
 import { ringResolution, stepsPerOctave, transmissionLayers } from './ring-profile';
 import { terrainRelief } from './terrain';
-import {terrainPageGrid,terrainPageRows,terrainPageFaceRows,terrainPageMinLevel,terrainPageLevel,terrainPageSize} from './engine/streaming/terrain-pages';
+import {terrainPageGrid,terrainPageRows,terrainPageFaceRows,terrainPageMinLevel,terrainPageLevel,terrainPageSize,terrainPageGutter,terrainPageStorageSize} from './engine/streaming/terrain-pages';
 import { liquidReflectionShader } from './liquid-reflection';
 import { terrainHorizonLookup } from './terrain-horizon';
 import { cloudNoiseLookup } from './cloud-noise';
@@ -813,6 +813,11 @@ export const virtualTerrainColorShader = /* glsl */ `
     uniform float terrainBaseFaceSize;
     uniform highp sampler2DArray terrainPageAtlas;
     uniform sampler2D terrainPageTable;
+    float terrainPageSlot(float face,float grid,vec2 page){
+      if(any(lessThan(page,vec2(0.0)))||any(greaterThanEqual(page,vec2(grid))))return -1.0;
+      float row=2.0*${terrainPageGrid}.0-2.0*grid;
+      return floor(textureLod(terrainPageTable,(vec2(page.x,page.y+face*${terrainPageFaceRows}.0+row)+.5)/vec2(${terrainPageGrid}.0,${terrainPageRows}.0),0.0).r*255.0+.5)-1.0;
+    }
     vec3 virtualTerrainColor(vec3 d,vec3 dx,vec3 dy,vec3 fallback){
       if(!terrainPagesReady)return fallback;
       vec3 a=abs(d);float face;vec2 numerator;float major;
@@ -828,12 +833,18 @@ export const virtualTerrainColorShader = /* glsl */ `
         float grid=exp2(float(level)),resolution=grid*${terrainPageSize}.0;
         if(resolution<terrainBaseFaceSize)continue;
         vec2 coordinate=faceUv*grid,page=floor(coordinate),uv=fract(coordinate);
-        float row=2.0*${terrainPageGrid}.0-2.0*grid;
-        float slot=floor(textureLod(terrainPageTable,(vec2(page.x,page.y+face*${terrainPageFaceRows}.0+row)+.5)/vec2(${terrainPageGrid}.0,${terrainPageRows}.0),0.0).r*255.0+.5)-1.0;
+        float slot=terrainPageSlot(face,grid,page);
         if(slot<0.0)continue;
-        float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y))*${terrainPageSize}.0;
-        float weight=smoothstep(.5,3.0,edge)*(1.0-smoothstep(.75,1.5,footprint*resolution));
-        color=mix(color,textureLod(terrainPageAtlas,vec3(uv,slot),0.0).rgb,weight);
+        vec2 edge=min(uv,1.0-uv)*${terrainPageSize}.0;
+        float boundaryWeight=1.0;
+        // Same-face neighbours share the exact overlapping texel grid.
+        // At missing neighbours, corners and cube seams fade to parent.
+        if(edge.x<3.0&&edge.y<3.0)boundaryWeight=smoothstep(.5,3.0,min(edge.x,edge.y));
+        else if(edge.x<3.0&&terrainPageSlot(face,grid,page+vec2(uv.x<.5?-1.0:1.0,0.0))<0.0)boundaryWeight=smoothstep(.5,3.0,edge.x);
+        else if(edge.y<3.0&&terrainPageSlot(face,grid,page+vec2(0.0,uv.y<.5?-1.0:1.0))<0.0)boundaryWeight=smoothstep(.5,3.0,edge.y);
+        float weight=boundaryWeight*(1.0-smoothstep(.75,1.5,footprint*resolution));
+        vec2 storageUv=(uv*${terrainPageSize}.0+${terrainPageGutter}.0)/${terrainPageStorageSize}.0;
+        color=mix(color,textureLod(terrainPageAtlas,vec3(storageUv,slot),0.0).rgb,weight);
       }
       return color;
     }

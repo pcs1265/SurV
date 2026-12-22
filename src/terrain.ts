@@ -110,15 +110,20 @@ export function createGlobeTexture(planet: PlanetAppearance, width = textureWidt
 // Render a subregion using the exact same texel centres and physical
 // sampler as a full cube face at the equivalent angular resolution.
 // The output preserves linear half-float relief and the liquid channels.
-export function createTerrainTile(planet:PlanetAppearance,id:TerrainTileId,size=64,detailWidthOverride?:number){
+export function createTerrainTile(planet:PlanetAppearance,id:TerrainTileId,size=64,detailWidthOverride?:number,gutter=0){
   if(planet.terrain==='gas')throw new RangeError('Gas decks do not use solid terrain tiles');
   const region=terrainTileRegion(id,size);
+  if(!Number.isInteger(gutter)||gutter<0||gutter>4)throw new RangeError('Invalid terrain tile gutter');
   const detailWidth=detailWidthOverride??Math.round(region.fullSize*16/5);
-  const surface=new Uint16Array(size*size*4);
-  const liquid=planet.terrain==='ocean'?new Uint8Array(size*size*liquidMaterialChannels):undefined;
-  const bytes=paintTerrain(planet,size,size,id.face,detailWidth,liquid,surface,historyFor(planet),undefined,region);
+  const storageSize=size+2*gutter;
+  const surface=new Uint16Array(storageSize*storageSize*4);
+  const liquid=planet.terrain==='ocean'?new Uint8Array(storageSize*storageSize*liquidMaterialChannels):undefined;
+  // Evaluate the same full-face texel grid, extending by the gutter.
+  // At cube face boundaries the sparse shader still fades to its parent.
+  const bytes=paintTerrain(planet,storageSize,storageSize,id.face,detailWidth,liquid,surface,historyFor(planet),undefined,
+    {...region,offsetX:region.offsetX-gutter,offsetY:region.offsetY-gutter});
   for(let i=0;i<bytes.length;i++)if(i%4!==3)surface[i]=halfColor[bytes[i]];
-  return {id:{...id},size,surface,liquid};
+  return {id:{...id},size:storageSize,surface,liquid};
 }
 
 // Assemble a quality-identical cube from bounded temporary tile buffers.
