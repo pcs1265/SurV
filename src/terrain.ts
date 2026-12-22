@@ -6,6 +6,7 @@ import type { PlanetAppearance, Vec3 } from './space-scene';
 import { encodeLiquidMaterial, liquidMaterialChannels } from './liquid-reflection';
 
 import { crustAt } from './crust';
+import {terrainTileRegion,type TerrainTileId} from './engine/streaming/terrain-tiles';
 import { mix, noise, TAU } from './spherical-noise';
 
 export const textureWidth = 2048;
@@ -106,6 +107,20 @@ export function createGlobeTexture(planet: PlanetAppearance, width = textureWidt
   return { faces, size, liquidFaces };
 }
 
+// Render a subregion using the exact same texel centres and physical
+// sampler as a full cube face at the equivalent angular resolution.
+// The output preserves linear half-float relief and the liquid channels.
+export function createTerrainTile(planet:PlanetAppearance,id:TerrainTileId,size=64){
+  if(planet.terrain==='gas')throw new RangeError('Gas decks do not use solid terrain tiles');
+  const region=terrainTileRegion(id,size);
+  const detailWidth=Math.round(region.fullSize*16/5);
+  const surface=new Uint16Array(size*size*4);
+  const liquid=planet.terrain==='ocean'?new Uint8Array(size*size*liquidMaterialChannels):undefined;
+  const bytes=paintTerrain(planet,size,size,id.face,detailWidth,liquid,surface,historyFor(planet),undefined,region);
+  for(let i=0;i<bytes.length;i++)if(i%4!==3)surface[i]=halfColor[bytes[i]];
+  return {id:{...id},size,surface,liquid};
+}
+
 function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 {
   // WebGL face order and axes, with v increasing from the first uploaded row.
   switch (face) {
@@ -119,7 +134,8 @@ function cubeDirection(face: number, u: number, v: number, scale: number): Vec3 
 }
 
 function paintTerrain(planet: PlanetAppearance, width: number, height: number, face?: number, detailWidth = width, liquidMask?: Uint8Array,
-  packed?: Uint16Array, history = historyFor(planet), heights?: Float32Array) {
+  packed?: Uint16Array, history = historyFor(planet), heights?: Float32Array,
+  region?:ReturnType<typeof terrainTileRegion>) {
   // Solid surfaces store linear relief height in the fourth channel.
   const texture = new Uint8Array(width * height * 4);
   const longitudes = Array.from({ length: width }, (_, column) => {
@@ -143,12 +159,12 @@ function paintTerrain(planet: PlanetAppearance, width: number, height: number, f
     const latitude = (row / (height - 1) - .5) * Math.PI;
     const y = Math.sin(latitude);
     const radius = Math.cos(latitude);
-    const v = 2 * (row + .5) / height - 1;
+    const v = 2 * (row + (region?.offsetY??0) + .5) / (region?.fullSize??height) - 1;
     const cubeY = face === 2 ? 1 : face === 3 ? -1 : -v;
     const centerY = face === undefined ? y : cubeY / Math.sqrt(1 + v * v);
     for (let column = 0; column < width; column++) {
       const longitude = longitudes[column];
-      const u = 2 * (column + .5) / width - 1;
+      const u = 2 * (column + (region?.offsetX??0) + .5) / (region?.fullSize??width) - 1;
       const [x, y, z] = face === undefined
         ? [radius * longitude.cos, centerY, radius * longitude.sin]
         : cubeDirection(face, u, v, 1 / Math.sqrt(1 + u * u + v * v));

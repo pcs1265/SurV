@@ -169,3 +169,8 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - 선택적 지역 메시 staging은 GPU resource task에서 1×1 offscreen 무색상/무깊이 draw를 사용해 Three.js geometry buffer를 준비한다. 이전 렌더 타깃/face/mip 및 autoClear를 복원한다. 실제 광학 재질 variant의 컴파일은 별도이며 사전 준비 없이 필요한 객체는 기존 foreground 경로를 사용한다. context loss/dispose에서 upload target/material도 해제한다.
 
 - 지역 Geometry는 정확한 primitive 치수, immutable triangle descriptor identity, 외부 URL 및 선언된 geometry metadata로 공유한다. 외부 URL은 버전이 고정된 자산을 가리켜야 한다. 실제 GPU staging upload는 공유 리소스당 한 번이며 마지막 참조 해제 시 dispose한다. 인스턴스별 transform/light uniform 및 optical material variant는 공유하지 않는다. staging 예산은 보수적으로 객체별 중복 charge를 유지한다. 동시 HTTP 요청의 URL deduplication과 전역 geometry cache는 아직 별도 과제다.
+
+## 행성 지형 타일 기반
+
+- 기존 solid cubemap의 paintTerrain에 선택적 face subregion을 추가한다. createTerrainTile은 동일 지질 history, 재질, 노이즈 및 반정밀도 relief/liquid 포맷을 사용하며 같은 가상 face 해상도의 텍셀 중심을 그대로 평가한다. 기존 전체 globe 생성 경로는 변경하지 않는다.
+- face/level/x/y 주소와 네 자식의 준비가 완료되기 전 부모를 유지하는 선택기를 제공한다. 별도 terrain-tile-worker 진입점은 생성 결과의 typed array를 transfer한다. 아직 실제 렌더러의 타일 요청/업로드/샘플링 및 경계 필터링, GPU budget, 높이 변위 기하와 착륙 충돌은 연결하지 않았다. Gas deck은 기존 경로를 유지한다.
