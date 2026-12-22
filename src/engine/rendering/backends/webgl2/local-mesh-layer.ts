@@ -9,6 +9,7 @@ import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
 import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
 import type {IUniform} from 'three';
 import {planLocalResidency,planLocalPrefetch,type ResidencyCandidate} from '../../../streaming/local-residency';
+import {ResidencySpatialIndex} from '../../../streaming/spatial-index';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
@@ -113,6 +114,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
+  const spatial=new ResidencySpatialIndex();
   const staged=new Set<string>();
   let prefetchId:string|undefined,prefetchObserver:Vec3|undefined;
   let prefetchEpoch=0;
@@ -139,10 +141,16 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
     mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
     instances.delete(id);staged.delete(id);
   }
-  function* candidates():Iterable<ResidencyCandidate>{
-    for(const id of streamed){const {descriptor,pose,radiusMeters}=descriptors.get(id)!;
-      yield {id,position:pose.position,offsetMeters:pose.offsetMeters,radiusMeters,range:descriptor.streaming!,resident:instances.has(id)&&!staged.has(id)};
-    }
+  function candidate(id:string):ResidencyCandidate{
+    const {descriptor,pose,radiusMeters}=descriptors.get(id)!;
+    return {id,position:pose.position,offsetMeters:pose.offsetMeters,radiusMeters,range:descriptor.streaming!,resident:instances.has(id)&&!staged.has(id)};
+  }
+  function* candidates(observer?:Vec3):Iterable<ResidencyCandidate>{
+    if(!observer){for(const id of streamed)yield candidate(id);return;}
+    // Always revisit resident and staged entries to apply exit hysteresis
+    // even after they have left the spatial query. No duplicate candidates.
+    for(const id of instances.keys())if(streamed.has(id))yield candidate(id);
+    for(const id of spatial.query(observer))if(!instances.has(id))yield candidate(id);
   }
   const worldToView=new Matrix3(),rotation=new Matrix3(),rotation4=new Matrix4(),q=new Quaternion();
   const bounds=new Sphere(),frustum=new Frustum(),delta=new Vector3();
@@ -151,7 +159,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
     for(const id of instances.keys())evict(id);
-    descriptors.clear();streamed.clear();staged.clear();prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
+    descriptors.clear();streamed.clear();staged.clear();spatial.reset([]);prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
   return {
     set(meshes:readonly SceneMesh[]=[]){
@@ -167,10 +175,12 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         if(item.streaming)streamed.add(item.id);
         else activate(item.id);
       }
+      spatial.reset(candidates());
     },
     setPose(id:string,pose:MeshPose){
       const descriptor=descriptors.get(id);if(!descriptor)return;
       descriptor.pose=ownMeshPose(pose);
+      if(streamed.has(id))spatial.update(candidate(id));
       // Any changed pose can alter nearest-first ordering.
       prefetchId=prefetchObserver=undefined;prefetchEpoch++;
       const item=instances.get(id);if(item)item.pose=descriptor.pose;
@@ -185,7 +195,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         // Resource-only wakeups can drain the queue while the HDR capture
         // stays valid; never manufacture a scene invalidation to prefetch.
         prefetchId=prefetchObserver&&staged.size<stagedLimit
-          ?planLocalPrefetch(candidates(),prefetchObserver,staged).next:undefined;
+          ?planLocalPrefetch(candidates(prefetchObserver),prefetchObserver,staged).next:undefined;
       }};
     },
     prepare(camera:Camera,lights:readonly SceneLight[],casters:readonly SphereCaster[]=[]){
@@ -194,11 +204,11 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       const observer:Vec3=[camera.position.x,camera.position.y,camera.position.z];
       let pending=false;
       if(streamed.size){
-        const plan=planLocalResidency(candidates(),observer);
+        const plan=planLocalResidency(candidates(observer),observer);
         for(const id of plan.evict)evict(id);
         for(const id of plan.activate)activate(id);
         pending=plan.pending;
-        const prefetch=planLocalPrefetch(candidates(),observer,staged);
+        const prefetch=planLocalPrefetch(candidates(observer),observer,staged);
         for(const id of prefetch.evict)evict(id);
         if(!pending&&staged.size<stagedLimit){prefetchObserver=observer;prefetchId=prefetch.next;}
       }
