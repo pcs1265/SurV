@@ -6,6 +6,8 @@ import {ownMeshPose,validateSceneMesh,type MeshGeometry,type MeshPose,type Scene
 import {relativeSystemPosition} from '../../core/view-space';
 import {chooseLocalDepthRange} from '../../core/depth-partition';
 import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
+import {localAtmosphereSegmentShader} from '../../../../planet-shaders';
+import type {IUniform} from 'three';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
@@ -75,9 +77,35 @@ function materialFor(instance:SceneMesh,radianceScale:{value:number},planetGain:
   });
 }
 
+export interface LocalAtmosphere {
+  readonly uniforms:Record<string,IUniform>;
+  readonly defines:Record<string,number>;
+}
 interface Instance {
   mesh:Mesh<BufferGeometry,ShaderMaterial>;
   pose:MeshPose;
+  segment?:{uniforms:LocalAtmosphere['uniforms'];signature:string;material:ShaderMaterial};
+}
+
+function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:string){
+  const previous=instance.segment;
+  if(previous?.uniforms===medium.uniforms&&previous.signature===signature)return previous.material;
+  previous?.material.dispose();
+  const base=instance.mesh.material,u=base.uniforms;
+  // Avoid collisions between object shading and the shared body optics.
+  // The original vacuum material and its uniform contract remain unchanged.
+  const names:Record<string,string>={centerInView:'meshCenterInView',sunDirection:'meshSunDirection',sunlight:'meshSunlight',emission:'meshEmission'};
+  const rename=(shader:string)=>shader.replace(/\\b(centerInView|sunDirection|sunlight|emission)\\b/g,name=>names[name]);
+  const uniforms={...u,...medium.uniforms,meshCenterInView:u.centerInView,meshSunDirection:u.sunDirection,meshSunlight:u.sunlight,meshEmission:u.emission};
+  const fragment=rename(base.fragmentShader)
+    .replace('uniform float radianceScale,planetGain,roughness,metallic;','uniform float roughness,metallic;')
+    .replace('varying vec3 viewPoint,viewNormal;','varying vec3 viewNormal;')
+    .replace('vec3 light=max(vec3(0.0),result*planetGain*radianceScale);',
+      'AtmosphereSample medium=traceLocalAtmosphere(viewPoint);\\n        result=medium.light+medium.transmission*result;\\n        vec3 light=max(vec3(0.0),result*planetGain*radianceScale);');
+  const material=new ShaderMaterial({toneMapped:false,depthTest:true,depthWrite:true,transparent:false,
+    uniforms,defines:{...medium.defines},vertexShader:rename(base.vertexShader),fragmentShader:localAtmosphereSegmentShader+fragment});
+  instance.segment={uniforms:medium.uniforms,signature,material};
+  return material;
 }
 export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number}){
   const instances=new Map<string,Instance>();
@@ -87,8 +115,8 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   let nearest=Infinity,farthest=-Infinity;
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
-    for(const {mesh} of instances.values()){
-      mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
+    for(const {mesh,segment} of instances.values()){
+      mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();segment?.material.dispose();
     }
     instances.clear();visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
@@ -156,9 +184,29 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
         }
       }
     },
-    renderGeometry(renderer:WebGLRenderer,camera:PerspectiveCamera|OrthographicCamera,celestialNear:number){
+    renderGeometry(renderer:WebGLRenderer,camera:PerspectiveCamera|OrthographicCamera,celestialNear:number,
+      medium?:LocalAtmosphere,stellarNear=-Infinity){
       const range=chooseLocalDepthRange(camera,{near:nearest,far:farthest},celestialNear,camera instanceof PerspectiveCamera);
-      if(!range){renderer.render(scene,camera);return false;}
+      if(!range){
+        if(!medium||!visible.length||farthest>=stellarNear){renderer.render(scene,camera);return false;}
+        // Draw opaque local objects after the legacy atmospheric shell. The
+        // object's own shader evaluates just its camera-to-surface segment.
+        // Preserve opaque celestial depth; do not clear it or sample HDR.
+        const autoClear=renderer.autoClear,signature=JSON.stringify(medium.defines);
+        const prepared: {mesh:Mesh<BufferGeometry,ShaderMaterial>;base:ShaderMaterial;segment:ShaderMaterial}[]=[];
+        for(const mesh of visible){const instance=instances.get(mesh.name)!;prepared.push({mesh,base:mesh.material,segment:segmentMaterial(instance,medium,signature)});}
+        try{
+          for(const item of prepared)nearScene.add(item.mesh);
+          renderer.render(scene,camera);
+          renderer.autoClear=false;
+          for(const item of prepared)item.mesh.material=item.segment;
+          renderer.render(nearScene,camera);
+        }finally{
+          renderer.autoClear=autoClear;
+          for(const item of prepared){item.mesh.material=item.base;scene.add(item.mesh);}
+        }
+        return false;
+      }
       // Move only visible local meshes. The far scene keeps its established
       // projection and optical composition. No depth readback or color clear.
       const nearCamera=camera instanceof PerspectiveCamera?nearPerspective:nearOrthographic;

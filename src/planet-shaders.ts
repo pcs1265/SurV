@@ -1040,3 +1040,104 @@ const atmosphereMain = /* glsl */ `
 
 export const atmosphereShader = `${sharedOptics}${mediaOptics}${transportOptics}${atmosphereAtlasSampling}${atmosphereMain}`;
 export const atmosphereCompositeShader = `${sharedOptics}${atmosphereAtlasSampling}${atmosphereMain}`;
+
+// Finite camera-to-object transport. The existing whole-disk/limb
+// transport and its atlas are unchanged. Reuse the same cumulative
+// columns, Bruneton source integrals and dynamic shell model. Each
+// clipped interval evaluates both endpoints (no telescoping assumption).
+export const localAtmosphereSegmentShader = `${sharedOptics}${mediaOptics}${transportOptics}
+  AtmosphereSample traceLocalAtmosphere(vec3 endpoint) {
+    AtmosphereSample result=AtmosphereSample(vec3(0.0),vec3(1.0));
+    if(scatteringShellCount<=0||bodyRadius<=0.0)return result;
+    vec3 towardCamera=perspective?normalize(-endpoint):vec3(0.0,0.0,1.0);
+    vec3 point=(endpoint-centerInView)/bodyRadius;
+    float finish=dot(point,towardCamera);
+    vec3 closest=point-finish*towardCamera;
+    float b2=dot(closest,closest);
+    if(b2>=atmosphereRadius*atmosphereRadius)return result;
+    float cameraDepth=finish+(perspective?length(endpoint):-endpoint.z)/bodyRadius;
+    float outer=sqrt(max(0.0,atmosphereRadius*atmosphereRadius-b2));
+    float start=min(cameraDepth,outer);
+    finish=max(finish,-outer);
+    float ground=groundRadius();
+    bool hitsGround=b2<ground*ground;
+    if(hitsGround){
+      float groundDepth=sqrt(max(0.0,ground*ground-b2));
+      if(start>=groundDepth)finish=max(finish,groundDepth);
+      else if(start>-groundDepth)return result; // Camera inside opaque interior is unsupported.
+    }
+    if(start<=finish)return result;
+    ViewRay ray=ViewRay(towardCamera,closest,b2);
+    ShellFrame frame;
+    frame.bodyClosest=viewToBody*closest;
+    frame.bodySlope=viewToBody*towardCamera;
+    frame.sunBase=vec2(0.0);frame.sunSlope=vec2(0.0);
+    #if ATMOSPHERE_LAYERS > 0 && ATMOSPHERE_AURORAS == 1
+      frame.magneticClosest=viewToMagnetic*closest;
+      frame.magneticSlope=viewToMagnetic*towardCamera;
+    #endif
+    float phasesR[MAX_SOLAR_LIGHTS];
+    vec3 phasesM[MAX_SOLAR_LIGHTS];
+    for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
+      phasesR[source]=0.0;phasesM[source]=vec3(0.0);
+    }
+    for(int source=0;source<solarCount;source++){
+      frame.sunBase[source]=dot(closest,sunDirection[source]);
+      frame.sunSlope[source]=dot(towardCamera,sunDirection[source]);
+      phasesR[source]=rayleighPhase(-frame.sunSlope[source]);
+      phasesM[source]=miePhase(-frame.sunSlope[source],aerosolAsymmetry);
+    }
+    vec4 columnRay=viewColumnRay(b2);
+    int count=min(scatteringShellCount,${maxScatteringShells});
+    for(int event=0;event<count*2;event++){
+      bool farSide=event>=count;
+      int shell=farSide?event-count:count-1-event;
+      float low=scatteringRadii[shell],high=scatteringRadii[shell+1];
+      if(b2>=high*high)continue;
+      float a=sqrt(max(0.0,high*high-b2)),b=sqrt(max(0.0,low*low-b2));
+      float front=min(start,farSide?-b:a),end=max(finish,farSide?-a:b);
+      if(front<=end)continue;
+      AtmosphereColumn first=viewColumnAt(columnRay,front),last=viewColumnAt(columnRay,end);
+      float signColumn=farSide?-1.0:1.0;
+      vec4 integrated=max(vec4(0.0),signColumn*(last.optical-first.optical))*columnRay.w;
+      float glow=max(0.0,signColumn*(last.airglow-first.airglow))*columnRay.w*emissionLayer.y;
+      vec3 tau=extinction(integrated.rgb*scaleHeights)+vec3(gasGiant?integrated.a:0.0);
+      vec3 clearThrough=exp(-tau);
+      float cloudDepth;vec3 dynamicLight,cloudLight[MAX_SOLAR_LIGHTS];
+      dynamicShell(ray,frame,front,end,cloudDepth,dynamicLight,cloudLight);
+      vec3 through=clearThrough*exp(-cloudDepth);
+      vec3 weight=sourceWeight(tau+vec3(cloudDepth),through);
+      vec3 clearWeight=cloudDepth>0.0?weight/max(sourceWeight(tau,clearThrough),vec3(1e-8)):vec3(1.0);
+      vec3 localEmission=dynamicLight+emission*glow;
+      #ifdef DIFFUSE_AURORA
+      if(glow>0.0&&any(greaterThan(diffuseAurora,vec3(0.0)))){
+        vec3 n=frame.bodyClosest+.5*(front+end)*frame.bodySlope;
+        float precipitation=smoothstep(-.48,.66,n.x*n.y*3.0+n.z-.35*n.x);
+        localEmission+=diffuseAurora*(glow*precipitation);
+      }
+      #endif
+      vec3 local=localEmission*weight;
+      bool groundBranch=hitsGround&&!farSide;
+      float r0=clamp(sqrt(b2+front*front),ground,atmosphereRadius);
+      float r1=clamp(sqrt(b2+end*end),ground,atmosphereRadius);
+      vec3 midpoint=viewToBody*(closest+.5*(front+end)*towardCamera);
+      for(int source=0;source<solarCount;source++){
+        if(!any(greaterThan(sunlight[source],vec3(0.0))))continue;
+        CumulativeRadiance a0=cumulativeScattering(r0,clamp(-front/r0,-1.0,1.0),
+          (frame.sunBase[source]+front*frame.sunSlope[source])/r0,-frame.sunSlope[source],groundBranch,phasesM[source],phasesR[source]);
+        CumulativeRadiance a1=cumulativeScattering(r1,clamp(-end/r1,-1.0,1.0),
+          (frame.sunBase[source]+end*frame.sunSlope[source])/r1,-frame.sunSlope[source],groundBranch,phasesM[source],phasesR[source]);
+        vec3 scattered=a0.gas-clearThrough*a1.gas;
+        if(gasGiant)scattered+=(a0.deck-clearThrough*a1.deck)*deepAlbedo(normalize(midpoint));
+        float lit=eclipseVisibility(midpoint,bodySunDirection[source],source,shadowPixelSize);
+        lit*=mix(.10,1.,ringTransmission(midpoint,source));
+        local+=lit*(sunlight[source]*max(vec3(0.0),scattered)*clearWeight+cloudLight[source]*weight);
+      }
+      result.light+=result.transmission*local;
+      result.transmission*=through;
+      if(all(lessThan(result.transmission,vec3(1e-8)))){result.transmission=vec3(0.0);break;}
+    }
+    result.light=max(vec3(0.0),result.light);
+    return result;
+  }
+`;

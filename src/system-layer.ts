@@ -46,7 +46,7 @@ import { transportInputKey } from './transport-cache-key';
 import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manager';
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 import { createSystemGraph } from './engine/rendering/graph/system-graph';
-import { createLocalMeshLayer } from './engine/rendering/backends/webgl2/local-mesh-layer';
+import { createLocalMeshLayer, type LocalAtmosphere } from './engine/rendering/backends/webgl2/local-mesh-layer';
 import type { SphereCaster } from './engine/rendering/core/light-transport';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
@@ -372,6 +372,10 @@ function createPlanetMesh(
     centerInView: optics.centerInView.value,
     get ringRadius() { return ring?.outer ?? 0; },
     get atmosphereRadius() { return optics.atmosphereRadius.value; },
+    get localAtmosphere(): LocalAtmosphere | undefined {
+      return !optics.gasGiant.value && optics.scatteringShellCount.value>0 && optics.viewColumnMap.value
+        ? {uniforms:optics,defines:atlasMaterial.defines} : undefined;
+    },
     get gasDeckInstance(): GasDeckInstance | undefined {
       return usingProxy && optics.gasGiant.value
         ? { center: optics.centerInView.value, radius: optics.bodyRadius.value, scaleHeight: optics.scaleHeights.value.x }
@@ -1240,7 +1244,8 @@ export function createSystemLayer(
       resourceFrame++;
       const camera = prepareCamera(view);
       let drawSkyStars = false, coversBackground: boolean | undefined;
-      let celestialNear = -Infinity;
+      let celestialNear = -Infinity, stellarNear = -Infinity;
+      let localAtmosphere: LocalAtmosphere | undefined;
       const demands = new Map<string, TextureDemand>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
       transportBodies.length = 0;
@@ -1339,6 +1344,22 @@ export function createSystemLayer(
           localMeshes.prepare(camera,frameLights,localCasters);
           if (localMeshes.hasMeshes && !blackHoleModel && !hasMinorGeometry) {
             celestialNear = Infinity;
+            stellarNear = Infinity;
+            let mediumCount=0,hasVisibleRing=false;
+            for (const body of transportBodies) {
+              if(body.ringRadius>0)hasVisibleRing=true;
+              if(body.atmosphereRadius>1){mediumCount++;localAtmosphere=body.localAtmosphere;}
+            }
+            // A single medium with no other transparent celestial effects
+            // can be composed in the object's own material. Complex overlap
+            // requires a future ordered depth/transport pass.
+            if(mediumCount!==1||hasVisibleRing)localAtmosphere=undefined;
+            for(const star of stars){
+              if(star.mesh.visible&&star.mesh.parent===scene){
+                const depth=-projection.toView(camera,star.mesh.position,partitionCenter).z;
+                stellarNear=Math.min(stellarNear,depth-Math.SQRT2*star.mesh.scale.x);
+              }
+            }
             // Include invisible and off-screen casters conservatively. Rings
             // use their entire bounding box, including vertical thickness.
             for (const body of bodies.values()) {
@@ -1364,7 +1385,7 @@ export function createSystemLayer(
           if (blackHoleModel && !coversBackground) renderer.render(blackHoleSkyScene, skyCamera);
           else if (drawSkyStars) renderer.render(skyScene, skyCamera);
         },
-        geometry() { localMeshes.renderGeometry(renderer,camera,celestialNear); },
+        geometry() { localMeshes.renderGeometry(renderer,camera,celestialNear,localAtmosphere,stellarNear); },
         resourcePlan() {
           updateTexturePlan([...demands.values()], maxWidth);
           // Standalone visual consumers retain their existing explicit service.
