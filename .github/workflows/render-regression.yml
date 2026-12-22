@@ -361,20 +361,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     if: always()
-    needs: [unit, numerical, build, browser, application, visual-review]
+    needs: [unit, numerical, build, local-mesh, browser, application, visual-review]
     steps:
       - name: Require every test job to succeed
         env:
           UNIT: ${{ needs.unit.result }}
           NUMERICAL: ${{ needs.numerical.result }}
           BUILD: ${{ needs.build.result }}
+          LOCAL_MESH: ${{ needs.local-mesh.result }}
           BROWSER: ${{ needs.browser.result }}
           APPLICATION: ${{ needs.application.result }}
           VISUAL: ${{ needs.visual-review.result }}
           EVENT: ${{ github.event_name }}
         run: |
           echo "Unit: $UNIT; Numerical: $NUMERICAL; Build: $BUILD; Browser: $BROWSER; Application: $APPLICATION"
-          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success || exit 1
+          test "$UNIT" = success && test "$NUMERICAL" = success && test "$BUILD" = success && test "$LOCAL_MESH" = success || exit 1
           if [ "$EVENT" = push ]; then
             test "$BROWSER" = skipped && test "$APPLICATION" = skipped && test "$VISUAL" = skipped
           else
