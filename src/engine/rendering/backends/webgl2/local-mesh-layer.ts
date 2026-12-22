@@ -79,7 +79,7 @@ function materialFor(instance:SceneMesh,radianceScale:{value:number},planetGain:
 
 export interface LocalAtmosphere {
   readonly uniforms:Record<string,IUniform>;
-  readonly defines:Record<string,number>;
+  readonly defines:ShaderMaterial['defines'];
 }
 interface Instance {
   mesh:Mesh<BufferGeometry,ShaderMaterial>;
