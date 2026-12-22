@@ -13,7 +13,7 @@ test('patch layer owns material lifetime but not cached shared geometry',()=>{
  const group=new Group(),base=new ShaderMaterial({defines:{VIRTUAL_TERRAIN_COLOR:1}});
  const optics={bodyRadius:{value:1},centerInView:{value:new Vector3(0,0,-2)},viewToBody:{value:new Matrix3()}};
  const geometry=terrainPatchGeometry({anchorMeters:[0,0,metersPerSystemUnit],positions:new Float32Array([0,0,0,1,0,0,0,1,0]),indices:new Uint32Array([0,1,2])});
- const patch={id:{face:0,level:4,x:0,y:0},anchorMeters:[0,0,metersPerSystemUnit],geometry};
+ const patch={id:{face:0,level:4,x:0,y:0},anchorMeters:[0,0,metersPerSystemUnit],geometry,segments:1};
  const layer=createTerrainPatchLayer(group,optics,base);layer.set([patch]);
  assert.equal(group.children.length,1);
  const mesh=group.children[0];assert.equal(mesh.geometry,geometry);

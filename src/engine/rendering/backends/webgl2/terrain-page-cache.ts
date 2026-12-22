@@ -105,7 +105,7 @@ export function createTerrainPageCache(renderer:WebGLRenderer,wake:()=>void,chan
             }
             if(current.mesh&&ready.mesh){
               const geometry=terrainPatchGeometry(ready.mesh);
-              patches.set(slot,{id:current.tile,anchorMeters:ready.mesh.anchorMeters,geometry});
+              patches.set(slot,{id:current.tile,anchorMeters:ready.mesh.anchorMeters,geometry,segments:patchSegments});
               uploadGeometry?.(geometry);
             }
             table.publish(current.tile,slot);

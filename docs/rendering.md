@@ -202,3 +202,7 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 
 - terrainStreaming 및 terrainDisplacement를 모두 켠 장면에서 선택된 대기/링/해양 없는 고체 천체의 가까운 level 4 페이지를 64×64 segment metric patch로 생성한다. 동일 page upload 작업에서 geometry를 준비하고 수명/byte 예산을 page slot과 공유한다. 페이지 수요 밖의 패치는 그리지 않는다. 실제 surface shader와 standard clip depth를 사용하며 patch anchor는 body-fixed metres에서 현재 viewToBody의 역회전 및 Float64 camera-relative 변환 후 GPU에 전달한다.
 - 기준 구면은 미준비 영역의 fallback으로 남는다. culling 및 지역 깊이 분할에는 최대 relief 반경을 보수적으로 반영한다. 이 첫 opt-in overlay는 아직 전 지표 coverage, LOD stitching, collision, relief-aware atmosphere 또는 displaced shadow caster를 구현하지 않는다. 인접 고해상도 타일 사이에는 기존 동일 LOD edge sampling을 사용하지만 coarse/fine 및 구면 fallback 경계에 단차가 생길 수 있다. 관측 UI와 대기 있는 행성의 기본 draw는 바뀌지 않는다.
+
+## 지표 접촉 질의
+
+- queryTerrainContact(bodyId,position,offsetMeters) 는 현재 활성 변위 패치의 실제 Float32 정점과 index triangle에 대한 body-fixed radial intersection을 반환한다. 현재 body 위치와 회전을 반영하며 결과는 body-fixed point/normal, signed radial altitude, system anchor + rotated metric offset 및 world normal을 포함한다. cube face grid를 이용해 인접 cell만 검사한다. 결과가 undefined인 경우 미준비/비활성 지형이며, 충돌 가능 여부를 추정하지 않는다. 아직 rigid-body sweep, 마찰, 착륙 제어 또는 물리 시간 동기화는 제공하지 않는다. 질의는 마지막 활성화된 render patch 집합을 사용하며 기준 구면을 충돌 메시로 취급하지 않는다.

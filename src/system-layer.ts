@@ -17,6 +17,7 @@ import { createAtmosphereUpdates } from './atmosphere-updates';
 import { atmosphereAtlasBakeShader, atmosphereCompositeShader, gasDeckShader, surfaceAtlasShader, vertexShader, planetProxyVertexShader, planetPassDefines, padAtmosphereLayers } from './planet-shaders';
 import { terrainRelief,type createGlobeTexture } from './terrain';
 import {metersPerSystemUnit} from './engine/coordinates/space-reference';
+import {relativeSystemPosition} from './engine/rendering/core/view-space';
 import {createTerrainPatchLayer,type ResidentTerrainPatch} from './engine/rendering/backends/webgl2/terrain-patch-layer';
 import { baseTextureWidth, extraTextureBytes, maximumTextureLod, nextTextureUpgrade, planTextureLod, surfaceFootprint, textureEvictions, textureLodBudget, trimTextureBudget, type TextureDemand, type TexturePlan, type TextureUpgrade } from './planet-texture-lod';
 import { validTerrain } from './terrain-cache';
@@ -395,6 +396,19 @@ function createPlanetMesh(
     get patchEligible(){return patchEligible;},
     get geometryRadius(){return patchLayer.count?1+terrainRelief.heightScale:1;},
     setTerrainPatches(patches:readonly ResidentTerrainPatch[]){patchLayer.set(patchEligible?patches:[]);},
+    terrainContact(position:Vec3,offsetMeters:Vec3){
+      const center:Vec3=[group.position.x,group.position.y,group.position.z];
+      const point=new Vector3(...relativeSystemPosition(position,center,offsetMeters)).multiplyScalar(metersPerSystemUnit)
+        .applyQuaternion(group.quaternion.clone().invert());
+      const hit=patchLayer.contact([point.x,point.y,point.z]);
+      if(!hit)return;
+      const normal=new Vector3(...hit.normal).applyQuaternion(group.quaternion);
+      // Preserve the system anchor and metric offset rather than adding a
+      // small local position to a distant astronomical coordinate.
+      const offset=new Vector3(...hit.pointMeters).applyQuaternion(group.quaternion);
+      return {...hit,position:center,offsetMeters:[offset.x,offset.y,offset.z] as Vec3,
+        worldNormal:[normal.x,normal.y,normal.z] as Vec3};
+    },
     get localAtmosphere(): LocalAtmosphere | undefined {
       return !optics.gasGiant.value && optics.scatteringShellCount.value>0 && optics.viewColumnMap.value
         ? {uniforms:optics,defines:atlasMaterial.defines} : undefined;
@@ -1191,6 +1205,9 @@ export function createSystemLayer(
       preparedView = undefined;
     },
     setMeshPose: localMeshes.setPose,
+    queryTerrainContact(id:string,position:Vec3,offsetMeters:Vec3=[0,0,0]){
+      return bodies.get(id)?.terrainContact(position,offsetMeters);
+    },
     setPlanetPosition(id: string, position: Vec3) {
       const p = bodies.get(id)?.group.position;
       if (!p || (p.x === position[0] && p.y === position[1] && p.z === position[2])) return false;

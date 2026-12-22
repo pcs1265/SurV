@@ -2,6 +2,7 @@ import {BufferAttribute,BufferGeometry,Matrix3,Mesh,ShaderMaterial,Vector3,type 
 import type {Vec3} from '../../../../space-scene';
 import {metersPerSystemUnit} from '../../../coordinates/space-reference';
 import type {TerrainPatchMesh} from '../../../streaming/terrain-mesh';
+import {terrainPatchContact,type TerrainContact} from '../../../streaming/terrain-contact';
 import type {TerrainTileId} from '../../../streaming/terrain-tiles';
 import {surfaceAtlasShader} from '../../../../planet-shaders';
 
@@ -9,6 +10,7 @@ export interface ResidentTerrainPatch{
   readonly id:TerrainTileId;
   readonly anchorMeters:Vec3;
   readonly geometry:BufferGeometry;
+  readonly segments:number;
 }
 export const terrainPatchVertexShader=`
   uniform vec3 patchAnchor,patchCenterInView;
@@ -40,6 +42,17 @@ export function createTerrainPatchLayer(group:Group,optics:Record<string,IUnifor
   function clear(){for(const patch of active.keys())remove(patch);}
   return {
     get count(){return active.size;},
+    contact(bodyPoint:Vec3):TerrainContact|undefined{
+      if(!group.visible)return;
+      let best:TerrainContact|undefined;
+      for(const patch of active.keys()){
+        const hit=terrainPatchContact(patch.id,{anchorMeters:patch.anchorMeters,
+          positions:patch.geometry.getAttribute('position').array as Float32Array,
+          indices:patch.geometry.index!.array as Uint32Array},patch.segments,bodyPoint);
+        if(hit&&(!best||hit.radiusMeters>best.radiusMeters))best=hit;
+      }
+      return best;
+    },
     set(patches:readonly ResidentTerrainPatch[]){
       const wanted=new Set(patches);
       for(const patch of active.keys())if(!wanted.has(patch))remove(patch);
