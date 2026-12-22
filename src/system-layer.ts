@@ -47,6 +47,7 @@ import { selectIdleGpuEvictions, type GpuCacheEntry } from './gpu-resource-manag
 import { createGpuTaskScheduler, type GpuResourceTask } from './gpu-task-scheduler';
 import { createSystemGraph } from './engine/rendering/graph/system-graph';
 import { createLocalMeshLayer } from './engine/rendering/backends/webgl2/local-mesh-layer';
+import type { SphereCaster } from './engine/rendering/core/light-transport';
 import { targetRegistryFor } from './engine/rendering/resources/target-registry';
 
 const atmosphereBakeVertex = /* glsl */ `
@@ -740,6 +741,7 @@ export function createSystemLayer(
   let blackHoleModel: SpaceScene['blackHole'];
   let hasMinorGeometry = false;
   const partitionCenter = new Vector3();
+  const localCasters: SphereCaster[] = [];
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
@@ -1328,7 +1330,13 @@ export function createSystemLayer(
           if (gasDeckBatch.update(deckInstances, camera, deckViewport, perspective)) {
             for (const body of deckBodies) body.setDeckBatched(true);
           }
-          localMeshes.prepare(camera,frameLights);
+          localCasters.length = 0;
+          if (localMeshes.hasMeshes) for (const body of bodies.values()) {
+            const {position,scale} = body.group;
+            // Match the opaque reference-sphere eclipse convention used by planets.
+            localCasters.push({position:[position.x,position.y,position.z],radius:scale.x});
+          }
+          localMeshes.prepare(camera,frameLights,localCasters);
           if (localMeshes.hasMeshes && !blackHoleModel && !hasMinorGeometry) {
             celestialNear = Infinity;
             // Include invisible and off-screen casters conservatively. Rings

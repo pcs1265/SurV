@@ -38,14 +38,14 @@ try{
     material.uniforms.planetInverseProjection.value=camera.projectionMatrixInverse;
     layer.set([{id:'ship',position:origin,offsetMeters:[0,0,-8],
       geometry:{kind:'box',sizeMeters:[2,2,2]},material:{baseColor:[0,0,0],metallic:0,roughness:.5,emission:[0,1,0]}}]);
-    for(const [z,expected] of [[-8,[0,255,0]],[-16,[255,0,0]]]){
+    for(const [z,expected] of [[-6,[0,255,0]],[-16,[255,0,0]]]){
       layer.setPose('ship',{position:origin,offsetMeters:[.01,0,z]});
       layer.prepare(camera,[]);
       for(const reverse of [false,true]){
         proxy.renderOrder=reverse?1:0;scene.children.find(o=>o.name==='ship').renderOrder=reverse?0:1;
         renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();
-        const partitioned=layer.renderGeometry(renderer,camera,z===-8?10*unit:-Infinity);
-        if(z===-8&&!partitioned)throw Error('Expected separated local partition');
+        const partitioned=layer.renderGeometry(renderer,camera,z===-6?10*unit:-Infinity);
+        if(z===-6&&!partitioned)throw Error('Expected separated local partition');
         if(z===-16&&partitioned)throw Error('Overlapping geometry must share depth');
         renderer.readRenderTargetPixels(target,w>>1,h>>1,1,1,pixel);
         if(expected.some((v,i)=>Math.abs(pixel[i]-v)>2))

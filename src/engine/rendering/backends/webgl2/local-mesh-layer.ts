@@ -5,6 +5,7 @@ import {metersPerSystemUnit} from '../../../coordinates/space-reference';
 import {ownMeshPose,validateSceneMesh,type MeshGeometry,type MeshPose,type SceneMesh} from '../../core/local-mesh';
 import {relativeSystemPosition} from '../../core/view-space';
 import {chooseLocalDepthRange} from '../../core/depth-partition';
+import {stellarVisibility,type SphereCaster} from '../../core/light-transport';
 
 function geometryFor(g:MeshGeometry):BufferGeometry{
   if(g.kind==='box')return new BoxGeometry(...g.sizeMeters);
@@ -117,7 +118,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       if(item)item.pose=ownMeshPose(pose);
     },
     get hasMeshes(){return instances.size>0;},
-    prepare(camera:Camera,lights:readonly SceneLight[]){
+    prepare(camera:Camera,lights:readonly SceneLight[],casters:readonly SphereCaster[]=[]){
       visible.length=0;nearest=Infinity;farthest=-Infinity;
       if(!instances.size)return;
       worldToView.setFromMatrix4(camera.matrixWorldInverse);
@@ -150,7 +151,8 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
           const distance=delta.length();
           if(distance===0){flux.setScalar(0);direction.set(0,0,1);continue;}
           direction.copy(delta).applyMatrix3(worldToView).normalize();
-          flux.set(...light.color).multiplyScalar(light.irradiance/Math.max(distance*distance,1e-8));
+          const visible=casters.length?stellarVisibility(pose.position,[offset[0]/metersPerSystemUnit,offset[1]/metersPerSystemUnit,offset[2]/metersPerSystemUnit],light,casters):1;
+          flux.set(...light.color).multiplyScalar(visible*light.irradiance/Math.max(distance*distance,1e-8));
         }
       }
     },
