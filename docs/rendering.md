@@ -208,3 +208,7 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - queryTerrainContact(bodyId,position,offsetMeters) 는 현재 활성 변위 패치의 실제 Float32 정점과 index triangle에 대한 body-fixed radial intersection을 반환한다. 현재 body 위치와 회전을 반영하며 결과는 body-fixed point/normal, signed radial altitude, system anchor + rotated metric offset 및 world normal을 포함한다. cube face grid를 이용해 인접 cell만 검사한다. 결과가 undefined인 경우 미준비/비활성 지형이며, 충돌 가능 여부를 추정하지 않는다. 아직 rigid-body sweep, 마찰, 착륙 제어 또는 물리 시간 동기화는 제공하지 않는다. 질의는 마지막 활성화된 render patch 집합을 사용하며 기준 구면을 충돌 메시로 취급하지 않는다.
 
 - 실험적 변위 패치의 가장자리는 원래 surface triangles 뒤에 reference sphere 안쪽까지 이어지는 visual skirt를 추가한다. 동일 정점/높이 및 삼각형을 유지하고, skirt의 vertex/index payload를 GPU 예산에 포함한다. 접촉 질의는 최초 core triangles만 검사한다. 이 방식은 준비된 level 4 패치와 기준 구면 사이 노출된 단면을 가리는 1차 대응이며 실제 coarse/fine 지형 연속성, cube seam stitching 및 지질학적으로 정확한 경계 벽을 보장하지 않는다.
+
+## 독립 물리 tick
+
+- engine/physics/fixed-step.ts는 기본 120 Hz 고정 tick, 호출당 최대 8 step, 남은 elapsed backlog와 interpolation alpha를 제공한다. tick callback이 false이면 시간과 tick을 소비하지 않는다. 관측용 analytic simulation clock과 별개이며 아직 제품의 game loop에 연결하지 않는다. point-motion.ts는 metre/second 단위 semi-implicit Euler 및 주입된 point sweep 결과로 정지/미준비 상태를 처리한다. rigid-body, friction, thrust, time warp 및 rotating-frame force는 별도 과제다.
