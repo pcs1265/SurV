@@ -12,6 +12,7 @@ export interface LoadedTriangles {
   readonly kind:'triangles';
   readonly positions:Float32Array;
   readonly indices:Uint32Array;
+  readonly normals?:Float32Array;
 }
 export const maxMeshAssetBytes=8*1024*1024;
 export function meshAssetBytes(asset:MeshAsset){return asset.vertexCount*12+asset.indexCount*4;}

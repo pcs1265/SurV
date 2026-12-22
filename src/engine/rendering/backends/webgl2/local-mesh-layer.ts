@@ -11,6 +11,7 @@ import type {IUniform} from 'three';
 import {planLocalResidency,planLocalPrefetch,residencyDistance,type ResidencyCandidate} from '../../../streaming/local-residency';
 import {ResidencySpatialIndex} from '../../../streaming/spatial-index';
 import {MeshAssetRequests,fetchMeshAsset,type MeshAsset} from '../../../streaming/mesh-assets';
+import {createMeshWorkerClient} from '../../../streaming/mesh-worker-client';
 import {meshGeometryBytes,StagingBudget} from '../../resources/mesh-budget';
 import type {GpuResourceTask} from '../../../../gpu-task-scheduler';
 
@@ -20,7 +21,8 @@ function geometryFor(g:ResidentMeshGeometry):BufferGeometry{
   const geometry=new BufferGeometry();
   geometry.setAttribute('position',g.positions instanceof Float32Array?new BufferAttribute(g.positions,3):new Float32BufferAttribute(g.positions,3));
   geometry.setIndex(g.indices instanceof Uint32Array?new BufferAttribute(g.indices,1):[...g.indices]);
-  geometry.computeVertexNormals();
+  if('normals' in g&&g.normals)geometry.setAttribute('normal',new BufferAttribute(g.normals,3));
+  else geometry.computeVertexNormals();
   return geometry;
 }
 
@@ -112,7 +114,7 @@ function segmentMaterial(instance:Instance,medium:LocalAtmosphere,signature:stri
   instance.segment={uniforms:medium.uniforms,signature,material};
   return material;
 }
-export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset=fetchMeshAsset){
+export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},planetGain:{value:number},stagingBytes=8*1024*1024,assetChanged:()=>void=()=>{},loadAsset?:typeof fetchMeshAsset){
   const instances=new Map<string,Instance>();
   const descriptors=new Map<string,{descriptor:SceneMesh;pose:MeshPose;radiusMeters:number}>();
   const streamed=new Set<string>();
@@ -121,7 +123,8 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   let prefetchId:string|undefined,prefetchObserver:Vec3|undefined;
   let prefetchEpoch=0;
   const staging=new StagingBudget(stagingBytes,8);
-  const assets=new MeshAssetRequests(loadAsset,assetChanged);
+  const workerClient=loadAsset?undefined:createMeshWorkerClient();
+  const assets=new MeshAssetRequests(loadAsset??workerClient!.load,assetChanged);
   function canActivate(id:string){return instances.has(id)||descriptors.get(id)!.descriptor.geometry.kind!=='asset'||assets.has(id);}
   function unstage(id:string){staged.delete(id);staging.release(id);}
   function canStage(id:string){return canActivate(id)&&staging.allows(meshGeometryBytes(descriptors.get(id)!.descriptor.geometry));}
@@ -166,7 +169,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
   let nearest=Infinity,farthest=-Infinity;
   const visible:Mesh<BufferGeometry,ShaderMaterial>[]=[];
   function dispose(){
-    assets.clear();
+    assets.clear();workerClient?.reset();
     for(const id of instances.keys())evict(id);
     descriptors.clear();streamed.clear();staged.clear();staging.clear();spatial.reset([]);prefetchId=prefetchObserver=undefined;prefetchEpoch++;visible.length=0;nearest=Infinity;farthest=-Infinity;
   }
@@ -194,7 +197,7 @@ export function createLocalMeshLayer(scene:Scene,radianceScale:{value:number},pl
       prefetchId=prefetchObserver=undefined;prefetchEpoch++;
       const item=instances.get(id);if(item)item.pose=descriptor.pose;
     },
-    cancelAssetRequests(){assets.clear();},
+    cancelAssetRequests(){assets.clear();workerClient?.reset();},
     get hasMeshes(){return descriptors.size>0;},
     get stagedGeometryBytes(){return staging.bytes;},
     streamingTask():GpuResourceTask|undefined{

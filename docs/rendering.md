@@ -163,3 +163,5 @@ Node 24.21.0과 Chromium Headless Shell 153.0.8010.12를 사용했다. 기준 �
 - SceneMesh.geometry의 선택적 kind='asset'은 URL, vertexCount, indexCount, radiusMeters 및 streaming 정책을 요구한다. v1 파일은 little-endian Float32 XYZ 뒤에 Uint32 triangle indices가 이어지는 단순한 포맷이다. 기존 inline geometry 및 재질은 변경하지 않는다. GLTF/텍스처/애니메이션은 아직 지원하지 않는다.
 - HTTP(S) fetch는 선언된 payload 길이 및 8 MiB 상한을 검사하며 디코딩 시 정점 좌표, bounding radius, 인덱스 범위를 확인한다. 필수 근거리 객체를 speculative prefetch보다 우선한다. 최대 두 개의 활성 요청 또는 소비 전 데이터가 허용되고 취소된 물리 요청은 종료까지 슬롯을 유지한다.
 - 준비 결과는 기존 가시 객체 활성화 또는 staged geometry 작업 큐에 연결한다. 요청 취소/장면 교체 이후 늦게 도착한 결과는 게시하지 않는다. 로딩 중에는 capture를 반복 강제하지 않고 완료 이벤트로 깨운다. 실패는 해당 수요가 사라졌다 재진입하기 전까지 재시도하지 않는다. 현재 디코딩은 main thread이며 Geometry GPU 업로드는 Three.js 최초 draw에서 발생한다.
+
+- 외부 메시 기본 로더는 lazy module Worker에서 fetch/검증/Three.js의 동일 vertex normal 계산을 수행하고 typed array를 transferable로 전달한다. 취소는 Worker 응답까지 요청 슬롯을 유지하며, 장면 교체/컨텍스트 복구는 Worker를 종료하고 이전 응답을 무효화한다. Worker 생성/실행 오류 시 이후 요청은 기존 fetch 경로를 사용한다. 인라인 메시와 기존 천체 경로는 변경하지 않는다.
