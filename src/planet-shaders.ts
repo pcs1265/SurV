@@ -781,9 +781,17 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
       vec3 origin=viewToBody*(ray.closestPoint+front*ray.towardCamera);
       vec3 dir=normalize(-viewToBody*ray.towardCamera);
       float end=front-back,pivot=front,split=clamp(pivot,0.0,end);
-      viewInterval(origin,dir,0.0,split,pivot,tr,L);
-      viewInterval(origin,dir,split,end,pivot,tr,L);
-      stellar[0]=L;
+      // Keep independent light contributions for the existing eclipse and
+      // ring composition. Optical attenuation itself is source independent.
+      for(int source=0;source<MAX_SOLAR_LIGHTS;source++){
+        if(source>=solarCount&&source>0)break;
+        vec3 sun=source<solarCount?normalize(viewToBody*sunDirection[source]):vec3(0.0,0.0,1.0);
+        vec3 irradiance=source<solarCount?sunlight[source]*volumePI:vec3(0.0);
+        tr=vec3(1.0);L=vec3(0.0);
+        viewIntervalFor(origin,dir,0.0,split,pivot,sun,irradiance,false,tr,L);
+        viewIntervalFor(origin,dir,split,end,pivot,sun,irradiance,false,tr,L);
+        stellar[source]=L;
+      }
       return AtmosphereSample(vec3(0.0),tr);
     }
   #endif
@@ -973,8 +981,15 @@ const surfaceMain = /* glsl */ `
     vec3 textureDirection = surfaceTextureDirection(direction);
     vec3 dx = dFdx(textureDirection);
     vec3 dy = dFdy(textureDirection);
-    vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
-    vec4 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy) : vec4(0.0);
+    #ifdef SURV_VOLUME_GAS_BOUNDARY
+      // Catalog radius is a reference pressure surface, not solid terrain.
+      // The deep colour map supplies only its unresolved lower-boundary albedo.
+      vec4 texel=vec4(0.0);
+      vec4 liquidMaterial=vec4(0.0);
+    #else
+      vec4 texel = textureGrad(surfaceTerrain, textureDirection, dx, dy);
+      vec4 liquidMaterial = hasLiquid ? textureGrad(liquidMask, textureDirection, dx, dy) : vec4(0.0);
+    #endif
     #ifdef VIRTUAL_TERRAIN_COLOR
       VirtualTerrainSample localSample=virtualTerrainSample(textureDirection,dx,dy,texel,liquidMaterial,hasLiquid);
       texel=localSample.surface;liquidMaterial=localSample.liquid;
@@ -986,7 +1001,11 @@ const surfaceMain = /* glsl */ `
       if (ray.radialSquared >= 1.0) discard;
       writePlanetDepth(point);
     #endif
-    vec3 albedo = sRGBTransferEOTF(texel).rgb;
+    #ifdef SURV_VOLUME_GAS_BOUNDARY
+      vec3 albedo=deepAlbedo(direction);
+    #else
+      vec3 albedo = sRGBTransferEOTF(texel).rgb;
+    #endif
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
     #ifdef SURV_VOLUME_TRANSPORT
@@ -1049,7 +1068,7 @@ const surfaceMain = /* glsl */ `
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
       #ifdef SURV_VOLUME_TRANSPORT
-        vec3 transmitted=directLight(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)));
+        vec3 transmitted=directLightFor(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],false);
       #else
         vec3 transmitted = atmosphereRadius > 1.0
           ? sunTransmission(radiusSquared, inverseRadius, dot(point, sunDirection[source]), solarRow) : vec3(1.0);
@@ -1072,7 +1091,9 @@ const surfaceMain = /* glsl */ `
       // lost in an already opaque solar column.
       if (!any(greaterThan(transmitted, vec3(0.0)))) continue;
       visibility *= ringTransmission(viewToBody * point, source);
+      #ifndef SURV_VOLUME_GAS_BOUNDARY
       visibility *= terrainSunVisibility(direction, texel.a, dx, dy, source);
+      #endif
       // The reflected sky was accumulated above; a fully blocked direct ray
       // contributes no surface or liquid light regardless of its cloud column.
       if (visibility <= 0.0) continue;

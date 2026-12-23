@@ -83,14 +83,15 @@ vec3 lightInterval(vec3 origin,vec3 dir,float a,float b,float pivot){
   }
   return tau;
 }
-vec3 directLight(vec3 p){
+vec3 directLightFor(vec3 p,vec3 sun,bool cached){
   float a,b,pivot;bool ground;
-  if(!clipRay(p,uSun,a,b,pivot,ground))return vec3(1.0);
+  if(!clipRay(p,sun,a,b,pivot,ground))return vec3(1.0);
   if(ground)return vec3(0.0);
-  if(uCachedLight)return clamp(field(uDirectVolume,addressFor(p,uLightSize)),vec3(0.0),vec3(1.0));
+  if(cached)return clamp(field(uDirectVolume,addressFor(p,uLightSize)),vec3(0.0),vec3(1.0));
   float split=clamp(pivot,a,b);
-  return exp(-lightInterval(p,uSun,a,split,pivot)-lightInterval(p,uSun,split,b,pivot));
+  return exp(-lightInterval(p,sun,a,split,pivot)-lightInterval(p,sun,split,b,pivot));
 }
+vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
 vec3 directionalScatter(Address a,float mu){
   vec3 scatter=field(uScattering,a);
   vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
@@ -99,7 +100,7 @@ vec3 directionalScatter(Address a,float mu){
   vec3 hg=(1.0-g*g)/(4.0*volumePI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
   return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
-void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
+void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
     if(i>=uViewSteps)break;
@@ -113,17 +114,20 @@ void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr
     // Stable thin-segment evaluation of (1-exp(-tau))/tau.
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-0.5*tau,lessThan(tau,vec3(1e-3)));
     if(uMode!=1){
-      vec3 scatter=directionalScatter(addr,clamp(dot(dir,uSun),-1.0,1.0));
+      vec3 scatter=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0));
       vec3 source=vec3(0.0);
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
-        source=scatter*directLight(p);
-        if(uCachedLight)source+=field(uDiffuseVolume,addressFor(p,uLightSize));
+        source=scatter*directLightFor(p,sun,cached);
+        if(cached)source+=field(uDiffuseVolume,addressFor(p,uLightSize));
       }
-      L+=tr*source*uIrradiance*w*ds;
+      L+=tr*source*irradiance*w*ds;
     }
     tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
   }
+}
+void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
+  viewIntervalFor(origin,dir,a,b,pivot,uSun,uIrradiance,uCachedLight,tr,L);
 }
 `;
 export const volumeFragmentSource=`#version 300 es

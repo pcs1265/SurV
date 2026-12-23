@@ -503,11 +503,13 @@ function createPlanetMesh(
       const previouslyVolume=!!volumeSnapshot;
       releaseVolume();
       if(previouslyVolume)optics.scatteringShellCount.value=0;
-      if(planet.volumeAtmosphere && planet.appearance.terrain!=='gas' && !planet.ring){
+      const physicalVolume=planet.volumeAtmosphere!==undefined;
+      if(planet.volumeAtmosphere && planet.volumeAtmosphere.atmosphere.pressureBar>0){
         try{installVolume(createSceneVolume(planet.volumeAtmosphere));}
-        catch(error){releaseVolume();console.warn('Experimental volume unavailable for '+planet.id,error);}
+        catch(error){releaseVolume();console.warn('No bound continuum volume for '+planet.id,error);}
       }
-      if(volumeSnapshot)layers=[];
+      // Do not resurrect detached legacy cloud shells for an unbound column.
+      if(physicalVolume)layers=[];
       patchLayer.clear();
       patchEligible=virtualTerrain&&planet.appearance.terrain!=='gas'&&planet.appearance.terrain!=='ocean'&&!planet.ring&&!planet.appearance.atmosphere;
       ring?.dispose();
@@ -521,7 +523,7 @@ function createPlanetMesh(
       hasCloudLayers = layers.some(layer => layer.kind === 'cloud');
       hasAuroraLayers = layers.some(layer => layer.kind === 'aurora');
       emissionLayers = layers;
-      magnetic = planet.appearance.atmosphere?.weather;
+      magnetic = physicalVolume?undefined:planet.appearance.atmosphere?.weather;
       lastWeatherHours = NaN;
       auroraActive = hasAuroraLayers;
       optics.diffuseAurora.value.setScalar(0);
@@ -536,7 +538,8 @@ function createPlanetMesh(
       setTexture(texture);
       const liquid = planet.appearance.liquidOptics ?? defaultLiquidOptics;
       optics.liquidOptics.value.set(liquidF0(Math.max(1, liquid.refractiveIndex)), Math.max(.02, liquid.roughness));
-      const gasGiant = planet.appearance.terrain === 'gas';
+      const gasBoundary=physicalVolume&&planet.appearance.terrain==='gas';
+      const gasGiant = !gasBoundary&&planet.appearance.terrain === 'gas';
       const seed = planet.appearance.seed;
       optics.thermalPower.value.set(...thermalField(planet.appearance.physical));
       const flow = planet.appearance.physical && zonalFlow(planet.appearance.physical);
@@ -549,7 +552,7 @@ function createPlanetMesh(
       optics.weatherReady.value = false;
       optics.atmosphereLayerCount.value = layers.length;
       optics.weatherRows.value = padAtmosphereLayers(layers.map(() => 0), () => 0);
-      weather = layers.length || hasDeepAtmosphere(planet.appearance) ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
+      weather = !physicalVolume&&(layers.length || hasDeepAtmosphere(planet.appearance)) ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
         if (optics.weatherMap.value && optics.weatherMap.value.image.width === atlas.width
           && optics.weatherMap.value.image.height === atlas.height) {
           optics.weatherMap.value.image.data = atlas.data;
@@ -566,10 +569,11 @@ function createPlanetMesh(
       }) : undefined;
       optics.gasGiant.value = gasGiant;
       if (gasGiant) optics.deckReflectance.value.set(...deckReflectance(layers));
+      else if(gasBoundary)optics.deckReflectance.value.setScalar(1);
       // The unit sphere covers the smaller cloud deck even at low tessellation.
       surface.material = gasGiant ? (usingProxy ? proxyGasDeck : gasDeckMaterial)
         : (usingProxy ? proxySurface : surfaceMaterial);
-      setOptics(optics, volumeSnapshot?undefined:planet.appearance.atmosphere);
+      setOptics(optics, physicalVolume?undefined:planet.appearance.atmosphere);
       if(volumeSnapshot){optics.atmosphereRadius.value=1+optics.uTop.value;releaseScattering();}
       optics.layerColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...layer.color)), () => new Vector3());
       optics.upperColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color))), () => new Vector3());
@@ -577,7 +581,7 @@ function createPlanetMesh(
       optics.nitrogenYield.value = padAtmosphereLayers(layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0), () => 0);
       const { tilt, azimuth } = magneticAxis(seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
-      const boundaries = volumeSnapshot?[]:atmosphereBoundaries(planet.appearance.atmosphere);
+      const boundaries = physicalVolume?[]:atmosphereBoundaries(planet.appearance.atmosphere);
       optics.layerParameters.value = padAtmosphereLayers(layers.map(layer => {
         const base = 1 + layer.altitude;
         const thickness = atmosphereLayerThickness(layer);
@@ -589,7 +593,7 @@ function createPlanetMesh(
       // Density-only boundaries are baked into the source integral, not
       // iterated on screen. Split only at dynamic media / emission boundaries.
       const dynamicBoundaries = layers.flatMap(layer => [1 + layer.altitude, 1 + layer.altitude + atmosphereLayerThickness(layer)]);
-      const glow = volumeSnapshot?undefined:planet.appearance.atmosphere?.airglow;
+      const glow = physicalVolume?undefined:planet.appearance.atmosphere?.airglow;
       if (glow) dynamicBoundaries.push(1 + glow.altitude - 2 * glow.width, 1 + glow.altitude + 2 * glow.width);
       scatteringRadii = !volumeSnapshot && optics.atmosphereRadius.value > 1 ? scatteringShellRadii(optics.atmosphereRadius.value, optics.scaleHeights.value.x, gasGiant, dynamicBoundaries) : [];
       if (scattering && scatteringKey !== scatteringBaker.key(optics, scatteringRadii)) releaseScattering();
@@ -612,12 +616,13 @@ function createPlanetMesh(
       }
       const defines = planetPassDefines(layers, gasGiant, !volumeSnapshot && optics.atmosphereRadius.value > 1, !volumeSnapshot && Boolean(magnetic?.diffuseEmission));
       if(volumeSnapshot){defines.surface.SURV_VOLUME_TRANSPORT=1;defines.bake.SURV_VOLUME_TRANSPORT=1;}
+      if(gasBoundary)defines.surface.SURV_VOLUME_GAS_BOUNDARY=1;
       function updateDefines(material: ShaderMaterial, next: Record<string, number>) {
         if (JSON.stringify(material.defines) === JSON.stringify(next)) return;
         material.defines = next;
         material.needsUpdate = true;
       }
-      const surfaceDefines=virtualTerrain&&!gasGiant?{...defines.surface,VIRTUAL_TERRAIN_COLOR:1}:defines.surface;
+      const surfaceDefines=virtualTerrain&&!gasGiant&&!gasBoundary?{...defines.surface,VIRTUAL_TERRAIN_COLOR:1}:defines.surface;
       updateDefines(surfaceMaterial, surfaceDefines);
       updateDefines(proxySurface, { ...surfaceDefines, PLANET_PROXY: 1 });
       optics.terrainPagesReady.value=false;
@@ -1242,8 +1247,7 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        const useVolume=planet.volumeAtmosphere&&lights.length===1&&!world.blackHole&&!world.meshes?.length&&!planet.ring;
-        body.update(useVolume?planet:{...planet,volumeAtmosphere:undefined}, entry.globe, layers,virtualTerrain);
+        body.update(planet, entry.globe, layers,virtualTerrain);
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
