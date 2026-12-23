@@ -181,14 +181,14 @@ export function mountViewport(
   let lastBlackHolePose: BlackHolePose | undefined;
   let mapOpacity = 0;
 
-  // Physical catalog atmospheres use volume transport by default.
-  // Explicit legacy mode is a temporary diagnostic escape hatch.
-  const legacyAtmospheres=new URLSearchParams(window.location.search).get('volumeAtmosphere')==='legacy';
+  // Roll back default volume activation until appearance and frame-time gates pass.
+  // Only an explicit body ID enables the experimental renderer.
+  const experimentalVolumeId=new URLSearchParams(window.location.search).get('volumeAtmosphere');
   renderer.setSystem(system, {
     planets: orbiters.map(planet => ({
       id: planet.id, appearance: 'parent' in planet ? planet.appearance : planetAppearance(planet), position: planet.positionAt(elapsedHours),
       radius: planet.radius,
-      volumeAtmosphere: !legacyAtmospheres?{
+      volumeAtmosphere: experimentalVolumeId===planet.id?{
         atmosphere:planet.atmosphere,radiusKm:planet.radiusKm,gravity:surfaceGravity(planet),
         temperatureC:planet.temperatureC,rotationHours:'parent' in planet?planet.periodHours:planet.spin.periodHours,
       }:undefined,
