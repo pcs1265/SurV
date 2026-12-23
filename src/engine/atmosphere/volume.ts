@@ -15,6 +15,9 @@ export interface HydrostaticInput {
   // Explicit finite domain; an isothermal atmosphere in inverse-square
   // gravity cannot be hydrostatic all the way to vacuum at infinity.
   levels: number;
+  // T(P)=max(minimumTemperatureK,T0*(P/P0)^lapseExponent).
+  lapseExponent?: number;
+  minimumTemperatureK?: number;
 }
 export interface HydrostaticProfile {
   input: Readonly<HydrostaticInput>;
@@ -25,10 +28,32 @@ export interface HydrostaticProfile {
   boundaryPressurePa: Float64Array;
   volumePerSteradian: Float64Array;
   gasMassPerSteradian: Float64Array;
+  // Gas-mass-weighted temperature in each finite volume.
+  cellTemperatureK: Float64Array;
 }
 
-// Exact isothermal hydrostatic solution, with variable g(r)=GM/r².
-// This is an initialization/reference model, not an escape or climate solver.
+// Analytic log-pressure temperature profile and integrated geopotential.
+function thermalProfile(input:Readonly<HydrostaticInput>){
+  const t=input.temperatureK,k=input.lapseExponent??0,floor=input.minimumTemperatureK??t*.55;
+  if(!Number.isFinite(k)||k<0||k>1||!finitePositive(floor)||floor>t)
+    throw new RangeError('Invalid thermal profile');
+  const cap=k>0?Math.log(t/floor)/k:Infinity;
+  const integral=(x:number)=>{
+    if(k===0) return t*x;
+    const a=Math.min(x,cap);
+    return -t*Math.expm1(-k*a)/k+floor*Math.max(0,x-cap);
+  };
+  const capIntegral=k>0?integral(cap):Infinity;
+  const invert=(value:number)=>{
+    if(k===0) return value/t;
+    if(value>=capIntegral) return cap+(value-capIntegral)/floor;
+    return -Math.log1p(-value*k/t)/k;
+  };
+  return {temperature:(x:number)=>Math.max(floor,t*Math.exp(-k*x)),integral,invert};
+}
+
+// Integrate dPhi = Rs T d(log(P0/P)) with inverse-square gravity.
+// The zero-lapse default exactly reproduces the isothermal reference.
 export function createHydrostaticProfile(input: HydrostaticInput): HydrostaticProfile {
   const {radiusM:r0, gravity:g0, temperatureK:t, pressurePa:p0,
     topPressurePa:pt, molarMassKg:m, levels:n} = input;
@@ -36,14 +61,19 @@ export function createHydrostaticProfile(input: HydrostaticInput): HydrostaticPr
       !Number.isInteger(n) || n < 2 || n > 256)
     throw new RangeError('Invalid hydrostatic input');
   const gasConstant = R/m, gm = g0*r0*r0;
-  const binding = gm/(gasConstant*t*r0), logRange = Math.log(p0)-Math.log(pt);
-  if (!finitePositive(gm) || !finitePositive(binding) || logRange >= binding)
-    throw new RangeError('Requested top pressure is not reachable in a bound isothermal profile');
+  const thermal=thermalProfile(input);
+  const binding = gm/(gasConstant*r0), logRange = Math.log(p0)-Math.log(pt);
+  if (!finitePositive(gm) || !finitePositive(binding) || thermal.integral(logRange) >= binding)
+    throw new RangeError('Requested top pressure is not reachable in a bound hydrostatic profile');
   const boundaryRadiusM = new Float64Array(n+1), boundaryPressurePa = new Float64Array(n+1);
   const centerRadiusM = new Float64Array(n), volumePerSteradian = new Float64Array(n);
-  const gasMassPerSteradian = new Float64Array(n);
-  const radiusAt = (x: number) => r0/(1-x/binding);
-  const densityAt = (r: number) => p0*Math.exp(-binding*(r-r0)/r)/(gasConstant*t);
+  const gasMassPerSteradian = new Float64Array(n),cellTemperatureK=new Float64Array(n);
+  const radiusAt = (x: number) => r0/(1-thermal.integral(x)/binding);
+  const logAt = (r:number)=>thermal.invert(binding*(r-r0)/r);
+  const densityAt = (r: number) => {
+    const x=logAt(r);
+    return p0*Math.exp(-x)/(gasConstant*thermal.temperature(x));
+  };
   for (let k=0;k<=n;k++) {
     const x=logRange*k/n;
     boundaryRadiusM[k]=radiusAt(x);
@@ -56,23 +86,34 @@ export function createHydrostaticProfile(input: HydrostaticInput): HydrostaticPr
     const a=boundaryRadiusM[k],b=boundaryRadiusM[k+1],d=b-a,mid=a+d/2;
     centerRadiusM[k]=radiusAt(logRange*(k+.5)/n);
     volumePerSteradian[k]=d*(a*a+a*b+b*b)/3;
-    let mass=0;
+    let mass=0,heat=0;
     for(let j=0;j<4;j++){
       const r=mid+d/2*nodes[j];
-      mass+=weights[j]*densityAt(r)*r*r;
+      const dm=weights[j]*densityAt(r)*r*r;
+      mass+=dm;heat+=dm*thermal.temperature(logAt(r));
     }
     gasMassPerSteradian[k]=mass*d/2;
+    cellTemperatureK[k]=heat/mass;
     if (![d,volumePerSteradian[k],gasMassPerSteradian[k]].every(finitePositive))
       throw new RangeError('Degenerate hydrostatic cell');
   }
   return {input:{...input},gm,gasConstant,boundaryRadiusM,boundaryPressurePa,
-    centerRadiusM,volumePerSteradian,gasMassPerSteradian};
+    centerRadiusM,volumePerSteradian,gasMassPerSteradian,cellTemperatureK};
 }
 export function referenceDensity(profile: HydrostaticProfile, r: number) {
   const p=profile.input;
   if (!Number.isFinite(r) || r<p.radiusM || r>profile.boundaryRadiusM[p.levels]) return 0;
-  const x=profile.gm/(profile.gasConstant*p.temperatureK*p.radiusM)*(r-p.radiusM)/r;
-  return p.pressurePa*Math.exp(-x)/(profile.gasConstant*p.temperatureK);
+  const thermal=thermalProfile(p);
+  const x=thermal.invert(profile.gm/(profile.gasConstant*p.radiusM)*(r-p.radiusM)/r);
+  return p.pressurePa*Math.exp(-x)/(profile.gasConstant*thermal.temperature(x));
+}
+
+export function referenceTemperature(profile:HydrostaticProfile,r:number){
+  const p=profile.input;
+  if(!Number.isFinite(r)||r<p.radiusM||r>profile.boundaryRadiusM[p.levels])
+    throw new RangeError('Outside reference atmosphere');
+  const thermal=thermalProfile(p);
+  return thermal.temperature(thermal.invert(profile.gm/(profile.gasConstant*p.radiusM)*(r-p.radiusM)/r));
 }
 
 export interface ParticlePopulation {
@@ -139,13 +180,14 @@ export function gasOpticalProperties(composition: PlanetAtmosphere['composition'
   return {scattering,absorption};
 }
 export function volumeFromAtmosphere(atmosphere: PlanetAtmosphere, radiusKm: number, gravity: number,
-  temperatureC: number, topPressurePa: number, faceResolution=24, levels=24) {
+  temperatureC: number, topPressurePa: number, faceResolution=24, levels=24,
+  thermal: Pick<HydrostaticInput,'lapseExponent'|'minimumTemperatureK'>={}) {
   const total=atmosphere.composition.reduce((sum,x)=>sum+x.percent,0);
   const optical=gasOpticalProperties(atmosphere.composition);
   const composition=atmosphere.composition.map(x=>({...x,percent:100*x.percent/total}));
   const profile=createHydrostaticProfile({radiusM:radiusKm*1000,gravity,temperatureK:temperatureC+273.15,
     pressurePa:atmosphere.pressureBar*1e5,topPressurePa,
-    molarMassKg:gasThermodynamics(composition).molarMass/1000,levels});
+    molarMassKg:gasThermodynamics(composition).molarMass/1000,levels,...thermal});
   return {volume:createAtmosphereVolume(profile,faceResolution),optical};
 }
 export interface MediumSample {
