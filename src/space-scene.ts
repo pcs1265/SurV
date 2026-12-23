@@ -62,6 +62,8 @@ export interface PlanetAppearance {
 }
 
 export interface ScenePlanet {
+  // Experimental frozen volume transport; legacy remains default.
+  volumeAtmosphere?: import('./engine/atmosphere/scene-volume').SceneVolumeInput;
   ring?: { inner: number; outer: number; opticalDepth: number; seed: number; thickness: number };
   id: string;
   position: Vec3;
