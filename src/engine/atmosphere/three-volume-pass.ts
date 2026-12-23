@@ -4,6 +4,7 @@ import { BufferGeometry, Float32BufferAttribute, DataArrayTexture, DataTexture,
   type CubeTexture, type WebGLRenderer } from 'three';
 import type { Vec3 } from '../../space-scene';
 import type { OpticalVolumeAtlas } from './optical-atlas';
+import { validateLightingVolume,validateLightingDirection,type LightingVolume } from './lighting-volume';
 import { volumeFragmentSource, volumeVertexSource, type VolumeView } from './gpu-renderer';
 
 const cross=(a:Vec3,b:Vec3):Vec3=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
@@ -12,7 +13,7 @@ function unit(v:Vec3):Vec3{
   if(!Number.isFinite(l)||l<=0)throw new RangeError('Invalid camera/light vector');
   return [v[0]/l,v[1]/l,v[2]/l];
 }
-function arrayTexture(a:OpticalVolumeAtlas,data:Float32Array){
+function arrayTexture(a:Pick<OpticalVolumeAtlas,'width'|'height'|'depth'>,data:Float32Array){
   const t=new DataArrayTexture(data,a.width,a.height,a.depth);
   t.type=FloatType;t.format=RGBAFormat;t.minFilter=t.magFilter=NearestFilter;
   t.generateMipmaps=false;t.needsUpdate=true;
@@ -28,19 +29,24 @@ const count=(n:number,max:number)=>{
 // texture; this pass owns only its geometry, material and optical textures.
 // Do not insert this over a populated scene: depth/overlap and background
 // transmittance composition are not implemented by this fullscreen path.
-export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolumeAtlas,surface?:CubeTexture){
+export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolumeAtlas,surface?:CubeTexture,lighting?:LightingVolume){
+  if(lighting)validateLightingVolume(atlas,lighting);
   const top=atlas.radii[atlas.depth-1],gl=renderer.getContext() as WebGL2RenderingContext;
   if(!Number.isFinite(top)||top<2e-6)throw new RangeError('Atmosphere outside GPU precision');
   if(atlas.depth>gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)||
-    Math.max(atlas.width,atlas.height,atlas.depth)>renderer.capabilities.maxTextureSize)
+    Math.max(atlas.width,atlas.height,atlas.depth,lighting?.width??0,lighting?.height??0)>renderer.capabilities.maxTextureSize)
     throw new RangeError('Optical atlas exceeds GPU limits');
   const extinction=arrayTexture(atlas,atlas.extinction),scattering=arrayTexture(atlas,atlas.scattering);
   const rayleigh=arrayTexture(atlas,atlas.rayleighScattering),moment=arrayTexture(atlas,atlas.particleMoment);
+  const direct=lighting?arrayTexture(lighting,lighting.direct):extinction;
+  const diffuse=lighting?arrayTexture(lighting,lighting.diffuseSource):extinction;
   const radii=new DataTexture(atlas.radii,atlas.depth,1,RedFormat,FloatType);
   radii.minFilter=radii.magFilter=NearestFilter;radii.generateMipmaps=false;radii.needsUpdate=true;
   const uniforms={
     uExtinction:{value:extinction},uScattering:{value:scattering},uRayleigh:{value:rayleigh},
     uParticleMoment:{value:moment},uRadii:{value:radii},uSize:{value:new Int32Array([atlas.width,atlas.height,atlas.depth])},
+    uCachedLight:{value:!!lighting},uDirectVolume:{value:direct},uDiffuseVolume:{value:diffuse},
+    uLightSize:{value:new Int32Array([lighting?.width??atlas.width,lighting?.height??atlas.height,atlas.depth])},
     uTop:{value:top},uFov:{value:1},uAspect:{value:1},uViewport:{value:new Vector2()},
     uOrigin:{value:new Vector3()},uForward:{value:new Vector3()},uRight:{value:new Vector3()},
     uUp:{value:new Vector3()},uSun:{value:new Vector3()},uIrradiance:{value:new Vector3()},
@@ -69,6 +75,7 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
       const sun=unit(view.sunDirection),irradiance=view.irradiance??[1,1,1],albedo=view.surfaceAlbedo??[.2,.2,.2];
       if(!irradiance.every(x=>Number.isFinite(x)&&x>=0)||!albedo.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
         throw new RangeError('Invalid illumination');
+      if(lighting)validateLightingDirection(lighting,sun);
       const target=renderer.getRenderTarget();
       if(target)size.set(target.width,target.height);else renderer.getDrawingBufferSize(size);
       if(size.x<=0||size.y<=0)throw new RangeError('Empty render target');
@@ -88,7 +95,7 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
     dispose(){
       if(disposed)return;disposed=true;
       scene.clear();geometry.dispose();material.dispose();
-      for(const t of [extinction,scattering,rayleigh,moment,radii])t.dispose();
+      for(const t of new Set([extinction,scattering,rayleigh,moment,radii,direct,diffuse]))t.dispose();
     }
   };
 }
