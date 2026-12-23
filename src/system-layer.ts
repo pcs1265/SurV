@@ -1,3 +1,5 @@
+import { createSceneVolume } from './engine/atmosphere/scene-volume';
+import type { OpticalVolumeAtlas } from './engine/atmosphere/optical-atlas';
 import { deckReflectance } from './cloud-climate';
 import { hasDeepAtmosphere } from './air-column';
 import { thermalField } from './thermal-radiance';
@@ -7,7 +9,7 @@ import { atmosphereGrid, atmosphereAtlasCapacity } from './atmosphere-grid';
 import { createEclipseFrame } from './eclipse';
 import { createPlanetRing } from './planet-ring';
 import {
-  BufferGeometry, CubeTexture, CustomBlending, DataTexture, Euler, Float32BufferAttribute, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
+  BufferGeometry, CubeTexture, CustomBlending, DataArrayTexture, DataTexture, FloatType, RGBAFormat, RedFormat, NearestFilter, Euler, Float32BufferAttribute, GLSL3, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh,
   OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGFormat, RepeatWrapping,
   Scene, ShaderMaterial, Sphere, SphereGeometry, type Texture, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
 } from 'three';
@@ -198,6 +200,12 @@ function createPlanetMesh(
   const optics = {
     ...eclipses.uniforms,
     ...opticalUniforms(),
+    uExtinction:{value:null as DataArrayTexture|null},uScattering:{value:null as DataArrayTexture|null},
+    uRayleigh:{value:null as DataArrayTexture|null},uParticleMoment:{value:null as DataArrayTexture|null},
+    uDirectVolume:{value:null as DataArrayTexture|null},uDiffuseVolume:{value:null as DataArrayTexture|null},
+    uRadii:{value:null as DataTexture|null},uSize:{value:new Int32Array(3)},uLightSize:{value:new Int32Array(3)},
+    uCachedLight:{value:false},uTop:{value:0},uSun:{value:new Vector3(0,0,1)},uIrradiance:{value:new Vector3()},
+    uViewSteps:{value:24},uLightSteps:{value:12},uMode:{value:0},
     ringTransmissionMap: { value: null as Texture | null },
     ringBounds: { value: new Vector3() },
     shadowPixelSize: { value: 0 },
@@ -312,7 +320,34 @@ function createPlanetMesh(
     optics.atmospherePrimaryAtlas.value = optics.atmosphereSecondaryAtlas.value = null;
   }
 
+  let volumeSnapshot:OpticalVolumeAtlas|undefined;
+  function releaseVolume(){
+    for(const u of [optics.uExtinction,optics.uScattering,optics.uRayleigh,optics.uParticleMoment,optics.uRadii]){
+      u.value?.dispose();u.value=null;
+    }
+    optics.uDirectVolume.value=optics.uDiffuseVolume.value=null;
+    volumeSnapshot=undefined;
+  }
+  function installVolume(a:OpticalVolumeAtlas){
+    const gl=renderer.getContext() as WebGL2RenderingContext;
+    if(a.radii[a.depth-1]<2e-6||a.depth>gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)||
+      Math.max(a.width,a.height,a.depth)>renderer.capabilities.maxTextureSize)throw new RangeError('Volume exceeds GPU limits');
+    const array=(data:Float32Array)=>{
+      const t=new DataArrayTexture(data,a.width,a.height,a.depth);
+      t.type=FloatType;t.format=RGBAFormat;t.minFilter=t.magFilter=NearestFilter;
+      t.generateMipmaps=false;t.needsUpdate=true;return t;
+    };
+    optics.uExtinction.value=array(a.extinction);optics.uScattering.value=array(a.scattering);
+    optics.uRayleigh.value=array(a.rayleighScattering);optics.uParticleMoment.value=array(a.particleMoment);
+    optics.uDirectVolume.value=optics.uDiffuseVolume.value=optics.uExtinction.value;
+    const radii=new DataTexture(a.radii,a.depth,1,RedFormat,FloatType);
+    radii.minFilter=radii.magFilter=NearestFilter;radii.needsUpdate=true;optics.uRadii.value=radii;
+    optics.uSize.value.set([a.width,a.height,a.depth]);optics.uLightSize.value.set(optics.uSize.value);
+    optics.uTop.value=a.radii[a.depth-1];volumeSnapshot=a;
+  }
+
   function releaseGraphics(preserveColumn = false) {
+    releaseVolume();
     patchLayer.clear();
     ring?.dispose();
     ring = undefined;
@@ -345,6 +380,13 @@ function createPlanetMesh(
   }
 
   function prepareOpticalResources() {
+    if(volumeSnapshot){
+      // The atlas consumer only requires a nonzero transport-ready flag.
+      // No legacy scattering/solar/column tables are used by this variant.
+      optics.scatteringShellCount.value=1;
+      for(const t of [optics.uExtinction.value,optics.uScattering.value,optics.uRayleigh.value,optics.uParticleMoment.value,optics.uRadii.value,optics.surfaceTerrain.value,optics.liquidMask.value])if(t)renderer.initTexture(t);
+      return;
+    }
     if (optics.atmosphereRadius.value > 1 && !solarTable) {
       solarTable = solarBaker.acquire(optics);
       solarKey = solarBaker.key(optics);
@@ -411,7 +453,7 @@ function createPlanetMesh(
         worldNormal:[normal.x,normal.y,normal.z] as Vec3};
     },
     get localAtmosphere(): LocalAtmosphere | undefined {
-      return !optics.gasGiant.value && optics.scatteringShellCount.value>0 && optics.viewColumnMap.value
+      return !volumeSnapshot && !optics.gasGiant.value && optics.scatteringShellCount.value>0 && optics.viewColumnMap.value
         ? {uniforms:optics,defines:atlasMaterial.defines} : undefined;
     },
     get gasDeckInstance(): GasDeckInstance | undefined {
@@ -458,6 +500,14 @@ function createPlanetMesh(
     },
     update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false) {
       atlasKey = undefined;
+      const previouslyVolume=!!volumeSnapshot;
+      releaseVolume();
+      if(previouslyVolume)optics.scatteringShellCount.value=0;
+      if(planet.volumeAtmosphere && planet.appearance.terrain!=='gas' && !planet.ring){
+        try{installVolume(createSceneVolume(planet.volumeAtmosphere));}
+        catch(error){releaseVolume();console.warn('Experimental volume unavailable for '+planet.id,error);}
+      }
+      if(volumeSnapshot)layers=[];
       patchLayer.clear();
       patchEligible=virtualTerrain&&planet.appearance.terrain!=='gas'&&planet.appearance.terrain!=='ocean'&&!planet.ring&&!planet.appearance.atmosphere;
       ring?.dispose();
@@ -519,14 +569,15 @@ function createPlanetMesh(
       // The unit sphere covers the smaller cloud deck even at low tessellation.
       surface.material = gasGiant ? (usingProxy ? proxyGasDeck : gasDeckMaterial)
         : (usingProxy ? proxySurface : surfaceMaterial);
-      setOptics(optics, planet.appearance.atmosphere);
+      setOptics(optics, volumeSnapshot?undefined:planet.appearance.atmosphere);
+      if(volumeSnapshot){optics.atmosphereRadius.value=1+optics.uTop.value;releaseScattering();}
       optics.layerColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...layer.color)), () => new Vector3());
       optics.upperColors.value = padAtmosphereLayers(layers.map(layer => new Vector3(...(layer.kind === 'aurora' ? layer.upperColor ?? layer.color : layer.color))), () => new Vector3());
       optics.hydrogenAuroras.value = padAtmosphereLayers(layers.map(layer => layer.kind === 'aurora' && layer.spectrum === 'hydrogen'), () => false);
       optics.nitrogenYield.value = padAtmosphereLayers(layers.map(layer => layer.kind === 'aurora' ? layer.nitrogen ?? 1 : 0), () => 0);
       const { tilt, azimuth } = magneticAxis(seed);
       optics.bodyToMagnetic.value.setFromMatrix4(new Matrix4().makeRotationFromEuler(new Euler(tilt, azimuth, 0, 'YXZ'))).transpose();
-      const boundaries = atmosphereBoundaries(planet.appearance.atmosphere);
+      const boundaries = volumeSnapshot?[]:atmosphereBoundaries(planet.appearance.atmosphere);
       optics.layerParameters.value = padAtmosphereLayers(layers.map(layer => {
         const base = 1 + layer.altitude;
         const thickness = atmosphereLayerThickness(layer);
@@ -538,20 +589,20 @@ function createPlanetMesh(
       // Density-only boundaries are baked into the source integral, not
       // iterated on screen. Split only at dynamic media / emission boundaries.
       const dynamicBoundaries = layers.flatMap(layer => [1 + layer.altitude, 1 + layer.altitude + atmosphereLayerThickness(layer)]);
-      const glow = planet.appearance.atmosphere?.airglow;
+      const glow = volumeSnapshot?undefined:planet.appearance.atmosphere?.airglow;
       if (glow) dynamicBoundaries.push(1 + glow.altitude - 2 * glow.width, 1 + glow.altitude + 2 * glow.width);
-      scatteringRadii = optics.atmosphereRadius.value > 1 ? scatteringShellRadii(optics.atmosphereRadius.value, optics.scaleHeights.value.x, gasGiant, dynamicBoundaries) : [];
+      scatteringRadii = !volumeSnapshot && optics.atmosphereRadius.value > 1 ? scatteringShellRadii(optics.atmosphereRadius.value, optics.scaleHeights.value.x, gasGiant, dynamicBoundaries) : [];
       if (scattering && scatteringKey !== scatteringBaker.key(optics, scatteringRadii)) releaseScattering();
-      if (solarTable && solarKey !== solarBaker.key(optics)) {
+      if (solarTable && (volumeSnapshot || solarKey !== solarBaker.key(optics))) {
         solarTable.release();
         solarTable = undefined;
         solarKey = '';
         optics.solarTransmissionTable.value = null;
       }
-      const nextColumnKey = columnTables.key(optics);
+      const nextColumnKey = volumeSnapshot?'experimental-volume':columnTables.key(optics);
       if (nextColumnKey !== columnKey) {
         viewColumn?.release();
-        viewColumn = optics.atmosphereRadius.value > 1 ? columnTables.acquire(optics) : undefined;
+        viewColumn = !volumeSnapshot && optics.atmosphereRadius.value > 1 ? columnTables.acquire(optics) : undefined;
         optics.viewColumnMap.value = null;
         const acquired = viewColumn;
         columnReady = acquired ? acquired.ready.then(texture => {
@@ -559,7 +610,8 @@ function createPlanetMesh(
         }) : Promise.resolve();
         columnKey = nextColumnKey;
       }
-      const defines = planetPassDefines(layers, gasGiant, optics.atmosphereRadius.value > 1, Boolean(magnetic?.diffuseEmission));
+      const defines = planetPassDefines(layers, gasGiant, !volumeSnapshot && optics.atmosphereRadius.value > 1, !volumeSnapshot && Boolean(magnetic?.diffuseEmission));
+      if(volumeSnapshot){defines.surface.SURV_VOLUME_TRANSPORT=1;defines.bake.SURV_VOLUME_TRANSPORT=1;}
       function updateDefines(material: ShaderMaterial, next: Record<string, number>) {
         if (JSON.stringify(material.defines) === JSON.stringify(next)) return;
         material.defines = next;
@@ -650,6 +702,11 @@ function createPlanetMesh(
       for (let source = 0; source < lights.length; source++) {
         optics.bodySunDirection.value[source].copy(optics.sunDirection.value[source])
           .applyMatrix3(optics.viewToBody.value).normalize();
+      }
+      if(volumeSnapshot){
+        optics.uSun.value.copy(optics.bodySunDirection.value[0]);
+        // Production sunlight is Lambert-normalized irradiance.
+        optics.uIrradiance.value.copy(optics.sunlight.value[0]).multiplyScalar(Math.PI);
       }
       if (optics.scatteringShellCount.value > 0) {
         const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value);
@@ -1185,7 +1242,8 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, entry.globe, layers,virtualTerrain);
+        const useVolume=planet.volumeAtmosphere&&lights.length===1&&!world.blackHole&&!world.meshes?.length&&!planet.ring;
+        body.update(useVolume?planet:{...planet,volumeAtmosphere:undefined}, entry.globe, layers,virtualTerrain);
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
