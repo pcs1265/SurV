@@ -62,7 +62,7 @@ export interface PlanetAppearance {
 }
 
 export interface ScenePlanet {
-  // Experimental frozen volume transport; legacy remains default.
+  // Physical catalog atmosphere input. Legacy is only for callers without physical inputs.
   volumeAtmosphere?: import('./engine/atmosphere/scene-volume').SceneVolumeInput;
   ring?: { inner: number; outer: number; opticalDepth: number; seed: number; thickness: number };
   id: string;
