@@ -1,3 +1,4 @@
+import { volumeTransportGLSL } from './engine/atmosphere/gpu-renderer';
 import { tangentFraction } from './atmosphere-grid';
 import { displacementScale } from './atmospheric-vortices';
 import { thermalShader } from './thermal-radiance';
@@ -768,6 +769,24 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
   ${transportOptics}
   ${atmosphereAtlasCoordinates}
   uniform bool atmosphereAtlasEncoded;
+  #ifdef SURV_VOLUME_TRANSPORT
+    ${volumeTransportGLSL}
+    AtmosphereSample traceVolumeAtlas(ViewRay ray,float back,out vec3 stellar[MAX_SOLAR_LIGHTS]){
+      stellar[0]=stellar[1]=vec3(0.0);
+      vec3 tr=vec3(1.0),L=vec3(0.0);
+      if(ray.radialSquared>=atmosphereRadius*atmosphereRadius)return AtmosphereSample(L,tr);
+      float front=sqrt(max(0.0,atmosphereRadius*atmosphereRadius-ray.radialSquared));
+      if(perspective)front=min(front,dot(-centerInView/bodyRadius,ray.towardCamera));
+      if(front<=back)return AtmosphereSample(L,tr);
+      vec3 origin=viewToBody*(ray.closestPoint+front*ray.towardCamera);
+      vec3 dir=normalize(-viewToBody*ray.towardCamera);
+      float end=front-back,pivot=front,split=clamp(pivot,0.0,end);
+      viewInterval(origin,dir,0.0,split,pivot,tr,L);
+      viewInterval(origin,dir,split,end,pivot,tr,L);
+      stellar[0]=L;
+      return AtmosphereSample(vec3(0.0),tr);
+    }
+  #endif
   layout(location = 0) out vec4 lightOut;
   layout(location = 1) out vec4 transmissionOut;
   layout(location = 2) out vec4 primaryOut;
@@ -805,7 +824,11 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
     float back = throughLimb ? -sqrt(max(0.0, atmosphereRadius * atmosphereRadius - ray.radialSquared))
       : sqrt(max(0.0, inner * inner - ray.radialSquared));
     vec3 stellar[MAX_SOLAR_LIGHTS];
-    AtmosphereSample transport = traceAtmosphere(ray, back, stellar);
+    #ifdef SURV_VOLUME_TRANSPORT
+      AtmosphereSample transport = traceVolumeAtlas(ray,back,stellar);
+    #else
+      AtmosphereSample transport = traceAtmosphere(ray, back, stellar);
+    #endif
     primaryOut = vec4(encodeRadiance(max(vec3(0.), stellar[0]), atmosphereAtlasEncoded), 0.);
     secondaryOut = vec4(encodeRadiance(max(vec3(0.), stellar[1]), atmosphereAtlasEncoded), 0.);
     lightOut = vec4(encodeRadiance(transport.light, atmosphereAtlasEncoded), 0.0);
@@ -966,7 +989,12 @@ const surfaceMain = /* glsl */ `
     vec3 albedo = sRGBTransferEOTF(texel).rgb;
     // Approximate diffuse stellar sky irradiation, independent of camera mode.
     vec3 illumination = vec3(${referenceSkyIrradiance.toExponential(8)});
-    if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
+    #ifdef SURV_VOLUME_TRANSPORT
+      // No legacy clear-sky or cloud irradiance in the experimental path.
+      illumination=vec3(0.0);
+    #else
+      if (atmosphereRadius > 1.0) illumination *= exp(-extinction(scaleHeights));
+    #endif
     float surfaceF0 = liquidMaterialF0(liquidMaterial, liquidOptics.x);
     float liquid = liquidMaterial.r;
     float waterRoughness = liquidOptics.y;
@@ -992,6 +1020,7 @@ const surfaceMain = /* glsl */ `
     vec3 molecularWeight = vec3(0.0);
     vec3 aerosolWeight = vec3(0.0);
     float skyFresnel = 0.0;
+    #ifndef SURV_VOLUME_TRANSPORT
     if (liquid > .001 && atmosphereRadius > 1.0) {
       float nv = max(0.0, dot(radialNormal, ray.towardCamera));
       skyFresnel = liquid * liquidFresnel(nv, surfaceF0);
@@ -1007,17 +1036,24 @@ const surfaceMain = /* glsl */ `
       molecularWeight = molecularCoefficient * scaleHeights.x / totalDepth;
       aerosolWeight = aerosolScattering * scaleHeights.y / totalDepth;
     }
+    #endif
     for (int source = 0; source < solarCount; source++) {
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
       float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source, shadowPixelSize);
       if (lit <= 0.) continue;
+      #ifndef SURV_VOLUME_TRANSPORT
       if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
+      #endif
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = lit * sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
-      vec3 transmitted = atmosphereRadius > 1.0
-        ? sunTransmission(radiusSquared, inverseRadius, dot(point, sunDirection[source]), solarRow) : vec3(1.0);
+      #ifdef SURV_VOLUME_TRANSPORT
+        vec3 transmitted=directLight(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)));
+      #else
+        vec3 transmitted = atmosphereRadius > 1.0
+          ? sunTransmission(radiusSquared, inverseRadius, dot(point, sunDirection[source]), solarRow) : vec3(1.0);
+      #endif
       if (skyFresnel > 0.0) {
         float cosine = clamp(dot(skyDirection, sunDirection[source]), -1.0, 1.0);
         float molecularPhase = .1875 * (1.0 + cosine * cosine);
@@ -1065,7 +1101,11 @@ const surfaceMain = /* glsl */ `
 
 // Standalone consumers retain direct tracing; production samples its Atlas.
 export const surfaceShader = `${sharedOptics}${mediaOptics}${transportOptics}${atmosphereAtlasSampling}${surfaceMain}`;
-export const surfaceAtlasShader = `${sharedOptics}${mediaOptics}${atmosphereAtlasSampling}${surfaceMain}`;
+export const surfaceAtlasShader = `${sharedOptics}${mediaOptics}${atmosphereAtlasSampling}
+#ifdef SURV_VOLUME_TRANSPORT
+${volumeTransportGLSL}
+#endif
+${surfaceMain}`;
 
 export const gasDeckShader = /* glsl */ `
   ${planetViewRay}
