@@ -1,7 +1,7 @@
 import type { Vec3 } from '../../space-scene';
 import type { OpticalVolumeAtlas } from './optical-atlas';
 
-const vertexSource=`#version 300 es
+export const volumeVertexSource=`#version 300 es
 void main(){
   vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
   gl_Position=vec4(p*2.0-1.0,0.0,1.0);
@@ -11,13 +11,20 @@ precision highp float;
 precision highp int;
 precision highp sampler2DArray;
 precision highp sampler2D;
-uniform sampler2DArray uExtinction,uScattering;
+uniform sampler2DArray uExtinction,uScattering,uRayleigh,uParticleMoment;
 uniform sampler2D uRadii;
 uniform ivec3 uSize;
 uniform float uTop,uFov,uAspect;
 uniform vec2 uViewport;
 uniform vec3 uOrigin,uForward,uRight,uUp,uSun,uIrradiance,uSurfaceAlbedo;
 uniform int uViewSteps,uLightSteps,uMode;
+#ifdef SURV_VOLUME_HDR
+uniform float uRadianceScale;
+#endif
+#ifdef SURV_VOLUME_TERRAIN
+uniform samplerCube uSurfaceCube;
+vec3 decodeAlbedo(vec3 x){return mix(pow((x+0.055)/1.055,vec3(2.4)),x/12.92,lessThanEqual(x,vec3(0.04045)));}
+#endif
 out vec4 fragColor;
 const float PI=3.141592653589793;
 const int MAX_VIEW=128,MAX_LIGHT=48;
@@ -93,6 +100,14 @@ vec3 directLight(vec3 p){
   float split=clamp(pivot,a,b);
   return exp(-lightInterval(p,uSun,a,split,pivot)-lightInterval(p,uSun,split,b,pivot));
 }
+vec3 directionalScatter(Address a,float mu){
+  vec3 scatter=field(uScattering,a);
+  vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
+  vec3 particles=max(vec3(0.0),scatter-molecular);
+  vec3 g=clamp(field(uParticleMoment,a)/max(particles,vec3(1e-30)),vec3(-0.95),vec3(0.95));
+  vec3 hg=(1.0-g*g)/(4.0*PI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
+  return molecular*(3.0*(1.0+mu*mu)/(16.0*PI))+particles*hg;
+}
 void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
@@ -107,9 +122,11 @@ void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr
     // Stable thin-segment evaluation of (1-exp(-tau))/tau.
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-0.5*tau,lessThan(tau,vec3(1e-3)));
     if(uMode!=1){
-      vec3 scatter=field(uScattering,addr);
-      vec3 source=scatter*uIrradiance*directLight(p)/(4.0*PI);
-      L+=tr*source*w*ds;
+      vec3 scatter=directionalScatter(addr,clamp(dot(dir,uSun),-1.0,1.0));
+      if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
+        vec3 source=scatter*uIrradiance*directLight(p);
+        L+=tr*source*w*ds;
+      }
     }
     tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
@@ -127,12 +144,20 @@ void main(){
     if(ground&&uMode==0){
       vec3 n=normalize(uOrigin+dir*b);
       float cosine=max(0.0,dot(n,uSun));
-      L+=tr*uSurfaceAlbedo*uIrradiance*cosine*directLight(n*(1.0+min(uTop*.01,2e-6)))/PI;
+      vec3 albedo=uSurfaceAlbedo;
+      #ifdef SURV_VOLUME_TERRAIN
+      albedo=decodeAlbedo(textureLod(uSurfaceCube,vec3(n.z,-n.y,n.x),0.0).rgb);
+      #endif
+      if(cosine>0.0)L+=tr*albedo*uIrradiance*cosine*directLight(n*(1.0+min(uTop*.01,2e-6)))/PI;
     }
   }
   if(uMode==1)fragColor=vec4(tr,1.0);
   else if(uMode==2)fragColor=vec4(L,1.0);
+  #ifdef SURV_VOLUME_HDR
+  else fragColor=vec4(L*uRadianceScale,1.0);
+  #else
   else fragColor=vec4(pow(1.0-exp(-max(L,vec3(0.0))),vec3(1.0/2.2)),1.0);
+  #endif
 }
 `;
 export interface VolumeView {
@@ -173,7 +198,7 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
     gl.deleteProgram(program);
   }
   try{
-    for(const [type,source] of [[gl.VERTEX_SHADER,vertexSource],[gl.FRAGMENT_SHADER,volumeFragmentSource]] as const){
+    for(const [type,source] of [[gl.VERTEX_SHADER,volumeVertexSource],[gl.FRAGMENT_SHADER,volumeFragmentSource]] as const){
       const shader=gl.createShader(type);
       if(!shader)throw new Error('Cannot allocate volume shader');
       shaders.push(shader);gl.shaderSource(shader,source);gl.compileShader(shader);
@@ -193,15 +218,15 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
       if(target===gl.TEXTURE_2D_ARRAY)gl.texParameteri(target,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
       return t;
     }
-    for(const [i,data] of [atlas.extinction,atlas.scattering].entries()){
+    for(const [i,data] of [atlas.extinction,atlas.scattering,atlas.rayleighScattering,atlas.particleMoment].entries()){
       texture(i,gl.TEXTURE_2D_ARRAY);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA32F,atlas.width,atlas.height,atlas.depth,0,gl.RGBA,gl.FLOAT,data);
     }
-    texture(2,gl.TEXTURE_2D);
+    texture(4,gl.TEXTURE_2D);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,atlas.depth,1,0,gl.RED,gl.FLOAT,atlas.radii);
     const error=gl.getError();if(error!==gl.NO_ERROR)throw new Error('Optical texture upload error '+error);
     gl.useProgram(program);
-    gl.uniform1i(loc('uExtinction'),0);gl.uniform1i(loc('uScattering'),1);gl.uniform1i(loc('uRadii'),2);
+    gl.uniform1i(loc('uExtinction'),0);gl.uniform1i(loc('uScattering'),1);gl.uniform1i(loc('uRayleigh'),2);gl.uniform1i(loc('uParticleMoment'),3);gl.uniform1i(loc('uRadii'),4);
     gl.uniform3i(loc('uSize'),atlas.width,atlas.height,atlas.depth);gl.uniform1f(loc('uTop'),top);
     const vector=(name:string,v:Vec3)=>gl.uniform3f(loc(name),v[0],v[1],v[2]);
     const stepCount=(v:number,max:number)=>{
@@ -222,7 +247,7 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
         const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
         gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);
         gl.useProgram(program);gl.bindVertexArray(vao);
-        for(let i=0;i<3;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(i===2?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,textures[i]);}
+        for(let i=0;i<5;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(i===4?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,textures[i]);}
         gl.uniform2f(loc('uViewport'),w,h);gl.uniform1f(loc('uAspect'),w/h);
         gl.uniform1f(loc('uFov'),Math.tan(view.verticalFovDegrees*Math.PI/360));
         vector('uOrigin',view.origin);vector('uForward',forward);vector('uRight',right);vector('uUp',up);
