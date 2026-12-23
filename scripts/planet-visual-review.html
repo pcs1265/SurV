@@ -8,7 +8,7 @@ import { createHdrPipeline } from '/src/hdr-pipeline.ts';
 import { createRadiancePolicy } from '/src/radiance-policy.ts';
 import { createGlobeTexture } from '/src/terrain.ts';
 import { createAtmosphereColumnData } from '/src/atmosphere-column.ts';
-import { surfaceAssetKey } from '/src/startup-assets.ts';
+import { surfaceAssetKey, trimBaseSurfaces } from '/src/startup-assets.ts';
 import { planetAppearance,planets } from '/src/planets.ts';
 import { createStellarLight,star } from '/src/stellar-system.ts';
 import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
@@ -35,7 +35,7 @@ try{
   }
   const appearance='parent' in p?p.appearance:planetAppearance(p),key=surfaceAssetKey(appearance);
   status('generating real surface');
-  const assets={surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,geology?1024:512)]]),
+  const assets={trimSurfaces(active){trimBaseSurfaces(this.surfaces,active)},surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,geology?1024:512)]]),
     async loadBase(appearance){this.surfaces.set(surfaceAssetKey(appearance),createGlobeTexture(appearance,64))},
     loadColumn:async key=>createAtmosphereColumnData(key)};
   const policy=createRadiancePolicy();policy.setMode('hdr');
