@@ -29,7 +29,7 @@ const count=(n:number,max:number)=>{
 // Do not insert this over a populated scene: depth/overlap and background
 // transmittance composition are not implemented by this fullscreen path.
 export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolumeAtlas,surface?:CubeTexture){
-  const top=atlas.radii[atlas.depth-1],gl=renderer.getContext();
+  const top=atlas.radii[atlas.depth-1],gl=renderer.getContext() as WebGL2RenderingContext;
   if(!Number.isFinite(top)||top<2e-6)throw new RangeError('Atmosphere outside GPU precision');
   if(atlas.depth>gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)||
     Math.max(atlas.width,atlas.height,atlas.depth)>renderer.capabilities.maxTextureSize)
