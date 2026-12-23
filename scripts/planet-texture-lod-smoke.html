@@ -3,7 +3,7 @@
 import { WebGLRenderer } from 'three';
 import { createSystemLayer } from '/src/system-layer.ts';
 import { createRadiancePolicy } from '/src/radiance-policy.ts';
-import { surfaceAssetKey } from '/src/startup-assets.ts';
+import { surfaceAssetKey, trimBaseSurfaces } from '/src/startup-assets.ts';
 import { createGlobeTexture } from '/src/terrain.ts';
 const result=document.getElementById('result');
 window.addEventListener('error',event=>{result.textContent='FAIL: '+event.message});
@@ -15,7 +15,7 @@ try {
   renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{throw Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join('\n'))};
   const gl=renderer.getContext();
   const a={terrain:'rock',seed:413}, b={terrain:'ice',seed:517}, c={terrain:'rock',seed:628};
-  const assets={surfaces:new Map([a,b,c].map(p=>[surfaceAssetKey(p),createGlobeTexture(p,64)])),detailedSurfaces:new Map(),async loadBase(appearance){this.surfaces.set(surfaceAssetKey(appearance),createGlobeTexture(appearance,64))},loadColumn(){throw Error('unexpected atmosphere')}};
+  const assets={trimSurfaces(active){trimBaseSurfaces(this.surfaces,active)},surfaces:new Map([a,b,c].map(p=>[surfaceAssetKey(p),createGlobeTexture(p,64)])),detailedSurfaces:new Map(),async loadBase(appearance){this.surfaces.set(surfaceAssetKey(appearance),createGlobeTexture(appearance,64))},loadColumn(){throw Error('unexpected atmosphere')}};
   const policy=createRadiancePolicy();
   layer=createSystemLayer(renderer,{value:1},policy,()=>{},()=>{},assets,undefined);
   layer.resize(480,320);
