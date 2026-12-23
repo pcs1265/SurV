@@ -44,7 +44,7 @@ function snapshot(value: unknown): unknown {
 export function transportInputKey(uniforms: Record<string,{value:unknown}>,bakeDefines?:Readonly<Record<string,unknown>>) {
   try {
     const clear = bakeDefines?.PLANET_GAS_GIANT === 0 && bakeDefines.ATMOSPHERE_LAYERS === 0
-      && !('DIFFUSE_AURORA' in bakeDefines);
+      && !('DIFFUSE_AURORA' in bakeDefines) && !('SURV_VOLUME_TRANSPORT' in bakeDefines);
     const orthographic = bakeDefines !== undefined && uniforms.perspective?.value === false;
     return JSON.stringify(Object.entries(uniforms).filter(([name]) => !excluded.has(name)
       && !(bakeDefines && compositeOnly.has(name)) && !(clear && clearOnly.has(name))
