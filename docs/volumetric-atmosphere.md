@@ -1,4 +1,4 @@
-# Volumetric planetary atmosphere — foundation, reduced circulation and GPU review (phases 1–4)
+# Volumetric planetary atmosphere — foundation, reduced circulation and HDR GPU review (phases 1–5)
 
 Status: experimental reference implementation, not enabled in the production renderer.
 
@@ -74,6 +74,7 @@ node --experimental-strip-types --import ./tests/register-typescript.mjs --test 
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-dynamics.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-circulation.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-optical-atlas.test.mjs
+node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-phase-functions.test.mjs
 npm run check
 npm run test:unit
 npm run test:render
@@ -226,3 +227,50 @@ Next: validate actual GPU captures, improve particle phase functions and
 light integration, map terrain and gas-deck boundary conditions, integrate
 an opt-in production renderer, and establish performance and convergence
 gates before removing the legacy clouds.
+
+## Phase 5: directional scattering and Three.js HDR bridge
+
+The medium now retains molecular scattering and the particle-scattering
+weighted first angular moment separately from total extinction and total
+scattering. Rayleigh uses the normalized 3(1+mu^2)/(16 pi) phase function;
+particles use a normalized Henyey–Greenstein phase function with the
+scattering-weighted RGB mean cosine. Both CPU and GPU use mu = dot(viewRay,
+sampleToStar), because both vectors point opposite to the corresponding
+outgoing/incoming photon directions. This preserves total scattering and
+the particle first moment, but is not the exact sum of different HG lobes.
+The default generated condensate uses an illustrative g=0.75, not measured
+wavelength-, size- or species-specific Mie data. Particle populations with
+no declared asymmetry remain isotropic. Extinction and energy transport
+are independent of this directional redistribution.
+
+Two additional FP32 texture arrays carry molecular scattering and particle
+moments. The default four-array atlas occupies about 14.07 MiB, excluding
+driver overhead, radial table and CPU state. Shader samples with no
+scattering bypass the stellar ray integral. The light-ray quadrature
+otherwise remains the phase-4 implementation; no light-volume cache or
+adaptive error estimator is claimed.
+
+`three-volume-pass.ts` shares the GPU shader with the standalone renderer,
+but publishes linear, scaled radiance to the caller's bound HDR capture
+target through Three.js. It can use the production terrain cubemap with
+the same body-to-texture direction and sRGB decoding convention. The
+review fixture defaults to the existing SurV HDR pipeline and terrain
+cubemap for solid bodies; append `&backend=raw` for the phase-4 standalone
+display path. The HDR bridge is explicitly a full-screen single-body
+review pass, not a general overlay: it cannot yet compose multiple bodies,
+foreground terrain, stellar background, rings, or local meshes by depth.
+The boundary is spherical Lambertian color only, not displaced terrain,
+liquid BRDF, thermal emission, or a gas-giant photosphere.
+
+The phase-function unit tests integrate angular probabilities and compare
+physical versus texture moment reconstruction. The GPU smoke now exercises
+directional scattering against the CPU reference, a Three.js linear capture
+target, and actual cubemap sampling. The new tests must pass CI before
+adopting the pass in the main scene. Phase-4 GPU smoke previously passed
+with maximum absolute RGB error 0.00196; this is not a measurement of the
+new phase-5 path.
+
+Next: validate catalog review on Nereid I, design depth-aware body
+transport composition and real boundary lighting, add cached direct light
+and physically justified multiple scattering, then profile mobile GPU
+cost before switching any production cloud path.
