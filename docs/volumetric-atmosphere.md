@@ -1,6 +1,6 @@
 # Volumetric planetary atmosphere — foundation, reduced circulation and experimental scene transport (phases 1–7)
 
-Status: experimental reference implementation with explicit single-body opt-in in the production renderer. Default rendering is unchanged.
+Status: physical volume transport is the default for catalog planets and moons; the legacy path remains a temporary diagnostic option.
 
 The existing cloud layers, weather replay, Bruneton LUT and WebGL atmosphere
 passes are unchanged. This parallel implementation is intended to establish
@@ -389,3 +389,28 @@ and mobile performance validation.
 Next: integrate asynchronous evolving snapshots and lighting caches,
 then validate low-gravity body domains and visual comparison, full depth
 composition and mobile performance. Keep the opt-in until those gates pass.
+
+## Default catalog migration
+
+Catalog planets and moons now supply their actual atmosphere, mass-derived
+gravity, radius and temperature to the physical volume renderer without a
+URL selector. `?volumeAtmosphere=legacy` explicitly restores the former
+catalog rendering for comparisons. The gas giant's catalog pressure radius
+is treated as an opaque approximate lower boundary with its existing deep
+colour map as albedo, not as a resolved photosphere. The upper volume uses
+the same species and condensate solver as solid bodies. Rings retain the
+existing shadow/composition path; the two stellar contributions are
+integrated separately before existing eclipse/ring composition.
+
+The requested finite top pressure is shortened when the hydrostatic
+potential would otherwise place the outer radius beyond twice the
+reference radius. This explicit computational cap is not an exobase
+prediction. A surface binding parameter below 3 is not modeled as a
+hydrostatic continuum; invalid/airless domains omit the atmosphere rather
+than reverting to the old cloud shell. Escaping atmospheres are not
+implemented. The default optical resolution is 32 x 17 x 33 (about
+1.1 MiB for four float arrays per body); frozen state, direct single
+scattering and approximate boundaries remain. Aurora/aerosol migration,
+runtime evolution, cached multiple scattering in the scene, local mesh
+transport, and mobile performance are still incomplete. Noncatalog scene
+fixtures without physical inputs retain their legacy rendering.
