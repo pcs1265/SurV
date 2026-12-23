@@ -1,4 +1,4 @@
-# Volumetric planetary atmosphere — foundation, reduced circulation and HDR GPU review (phases 1–5)
+# Volumetric planetary atmosphere — foundation, reduced circulation and cached HDR transport (phases 1–6)
 
 Status: experimental reference implementation, not enabled in the production renderer.
 
@@ -75,6 +75,7 @@ node --experimental-strip-types --import ./tests/register-typescript.mjs --test 
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-circulation.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-optical-atlas.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-phase-functions.test.mjs
+node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-lighting-volume.test.mjs
 npm run check
 npm run test:unit
 npm run test:render
@@ -274,3 +275,63 @@ Next: validate catalog review on Nereid I, design depth-aware body
 transport composition and real boundary lighting, add cached direct light
 and physically justified multiple scattering, then profile mobile GPU
 cost before switching any production cloud path.
+
+## Phase 6: cached stellar transmission and finite scattering orders
+
+The optional `LightingVolume` is built from one immutable optical atlas
+snapshot and one body-fixed unit light direction. It stores two RGB fields:
+direct stellar transmission and the sum of higher-order diffuse emission
+sources per reference radius and unit incident irradiance. The fields share
+the nonuniform radial grid with the optical atlas, but have independently
+configurable horizontal resolution. The default 24 x 13 x 49 pair of
+RGBA32F arrays occupies about 0.47 MiB, excluding temporary CPU arrays and
+the underlying optical atlas. The review uses 16 x 9 angular samples.
+Camera changes do not invalidate this lighting snapshot; changed optical
+mass fields or a different star direction require a rebuild. A snapshot
+must not be mutated in place. Renderer creation checks snapshot identity,
+and rendering checks direction agreement.
+
+Direct transmission is integrated with the same extinction atlas along
+stellar rays using closest-approach split quadrature. Both cache lookup and
+GPU retain geometric opaque-body shadow testing so interpolation cannot
+light through the reference sphere. Coarse angular sampling can still
+underestimate daylight near the terminator or blur cloud shadow boundaries.
+The existing direct per-view-sample light integration remains selectable.
+
+For scattering order 2, twelve equal-weight icosahedral directions
+estimate the mean incident single-scattered radiance at each lighting
+node. The first scattering event uses the directional Rayleigh/HG mixture
+from Phase 5. The source at order 2 is local scattering coefficient times
+that mean intensity, assuming isotropic redistribution. Order 3 repeats
+the mean-intensity integration using the previous-order source. Each
+order integrates extinction, clips the ray against the opaque body and
+uses nonnegative source contributions. The GPU adds the resulting source
+to the direct first-order term during view-ray integration, with the
+same view-path extinction. There is no arbitrary ambient light term.
+This is a truncated discrete-angle iteration with isotropic subsequent
+scattering, not a converged multiple-scattering or energy-conservation
+solver. Optically thick or strongly anisotropic media can require more
+orders and angular resolution. Surface-reflected light, thermal emission,
+multiple stars and full climate radiative heating remain outside this cache.
+
+Both the standalone WebGL2 and Three.js HDR paths support the optional
+cache. The review selector offers direct integration, cached single
+scattering, second order, and third order. It reports elapsed CPU cache
+construction and draw + GPU finish wall time on the local device; these
+are diagnostic timings, not isolated GPU benchmarks. The cache build is
+synchronous in this experimental page; worker publication and progressive
+GPU upload are required for production/mobile use. The general scene
+renderer and old clouds remain unchanged.
+
+Tests cover analytic constant-medium radial transmission, exact ground
+shadow, nonnegative higher-order contributions, zero scattering in an
+absorbing medium, stale cache rejection, and GPU-vs-CPU view integration
+with the same cached diffuse field. This GPU check validates transport
+of the approximated field, not the physical accuracy of the angular
+closure. The Phase-5 unit and GPU smoke passed (max absolute RGB error
+0.00196), but TypeScript rejected the Three context union. Phase 6 fixes
+that type annotation; the new complete CI run remains the merge gate.
+
+Next: convergence checks and independent multiple-scattering reference,
+worker cache generation, depth-aware scene composition, and actual
+catalog-body/mobile visual review before replacing production layers.
