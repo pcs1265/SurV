@@ -7,6 +7,10 @@ import { traceReferenceAtmosphere } from '/src/engine/atmosphere/reference-rende
 import { buildOpticalVolumeAtlas } from '/src/engine/atmosphere/optical-atlas.ts';
 import { createVolumeRenderer } from '/src/engine/atmosphere/gpu-renderer.ts';
 import { createThreeVolumePass } from '/src/engine/atmosphere/three-volume-pass.ts';
+import { buildLightingVolume,cachedDirectLight,cachedDiffuseSource } from '/src/engine/atmosphere/lighting-volume.ts';
+import { sampleNormalizedOpticalAtlas } from '/src/engine/atmosphere/optical-atlas.ts';
+import { phaseWeightedScattering } from '/src/engine/atmosphere/phase-functions.ts';
+import { integrateMediumRay } from '/src/engine/atmosphere/volume.ts';
 import { WebGLRenderer,WebGLRenderTarget,CubeTexture,DataTexture,NearestFilter } from 'three';
 const result=document.querySelector('#result');
 function assert(ok,msg){if(!ok)throw Error(msg)}
@@ -111,6 +115,31 @@ try{
       }
     }finally{surfacePass.dispose();cube.dispose();faces.forEach(f=>f.dispose())}
   }finally{raw.dispose();pass.dispose();three.setRenderTarget(null);target.dispose();three.dispose();}
+  // Cached transport comparison against independent CPU view integration
+  // using the same finite-order lighting snapshot.
+  particle.asymmetry=[0,0,0];
+  for(let i=0;i<volume.cellCount;i++)particle.massKg[i]=cellVolume(volume,i)*2*4*1000*1e-5/(3*radiusM);
+  const cachedAtlas=buildOpticalVolumeAtlas(volume,gas,16,9);
+  const cachedSun=[0,0,1],cache=buildLightingVolume(cachedAtlas,cachedSun,{width:8,height:5,lightSteps:16,scatterSteps:8,orders:2});
+  const cachedRenderer=createVolumeRenderer(gl,cachedAtlas,cache);
+  try{
+    const origin=[0,0,3],dir=[0,0,-1],irradiance=[.5,.5,.5];
+    const reference=integrateMediumRay(origin,dir,3-(1+cachedAtlas.radii.at(-1)),2,.001,
+      p=>sampleNormalizedOpticalAtlas(cachedAtlas,p),(p,m)=>{
+        const direct=cachedDirectLight(cache,p),diffuse=cachedDiffuseSource(cache,p),phase=phaseWeightedScattering(m,-1);
+        return phase.map((x,c)=>(x*direct[c]+diffuse[c])*irradiance[c]);
+      });
+    cachedRenderer.render({origin,target:[0,0,0],verticalFovDegrees:30,sunDirection:cachedSun,irradiance,
+      mode:'radiance',viewSteps:128});
+    const pixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+    for(let c=0;c<3;c++){
+      const err=Math.abs(pixel[c]/255-reference.radiance[c]);
+      assert(err<.018,'cached diffuse GPU channel '+c+': '+err);errors.push(err);
+    }
+    let rejected=false;
+    try{cachedRenderer.render({origin,target:[0,0,0],verticalFovDegrees:30,sunDirection:[1,0,0]})}catch{rejected=true}
+    assert(rejected,'stale lighting direction was accepted');
+  }finally{cachedRenderer.dispose()}
   result.textContent='PASS: GPU volume transfer; max absolute RGB error '+Math.max(...errors).toFixed(5);
 }catch(e){result.textContent='FAIL: '+(e.stack??e);console.error(e)}
 </script></html>
