@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SurV volumetric atmosphere review</title>
+<style>body{margin:24px auto;max-width:840px;padding:0 16px;background:#10151d;color:#e4e8ef;font:14px system-ui}h1{font-size:20px}canvas{width:min(100%,480px);height:auto;background:black;display:block;margin:16px 0}label{display:inline-flex;align-items:center;gap:6px;margin:5px 12px 5px 0}button,select,input{font:inherit}pre{white-space:pre-wrap;color:#b5c1d1}small{color:#b5c1d1}</style></head>
+<body><h1>SurV · 체적 대기 검토</h1>
+<small>Experimental GPU single scattering · 실제 대기 조성 및 질량 기반 · 기존 프로덕션 렌더러와 독립</small>
+<div><label>천체 <select id="body"></select></label>
+<label>상단/하단 기압 비율 <input id="ratio" type="number" min="0.000000001" max=".9" step="any" value=".001"></label>
+<label>온도 강제력 (K) <input id="contrast" type="number" min="0" max="30" value="8"></label>
+<button id="build">대기 생성</button></div>
+<div><label>시점 <select id="viewpoint"><option value="orbit">궤도</option><option value="limb">가장자리</option><option value="inside">대기 내부</option></select></label>
+<label>광원 위상 <input id="phase" type="range" min="0" max="180" value="45"></label>
+<label>관측량 <select id="mode"><option value="display">복사량</option><option value="transmission">투과율</option></select></label>
+<button id="draw">렌더링</button><button id="advance">물리 60초 진행</button></div>
+<canvas id="view" width="240" height="240"></canvas>
+<pre id="result">PENDING</pre>
+<small>유한 상단 기압, 단순한 비등온 초기화와 명시적 열 강제력, 고정 입자 반경 및 등방 단일 산란을 사용합니다. 회색 구형 하단은 지형이 아닌 경계 조건이며 가스 행성의 실제 광구도 아직 아닙니다. 임의 구름 셸은 생성하지 않습니다. 항성 위상 조작은 광학 관측 조건만 변경하고 물리 상태를 바꾸지 않습니다.</small>
+<script type="module">
+import { planets,surfaceGravity } from '/src/planets.ts';
+import { satellites } from '/src/satellites.ts';
+import { star } from '/src/stellar-system.ts';
+import { volumeFromAtmosphere } from '/src/engine/atmosphere/volume.ts';
+import { createAtmosphericState,equilibrateCondensates,atmosphericBudget } from '/src/engine/atmosphere/dynamics.ts';
+import { createCirculation,relaxRadiativeTemperature,advanceCirculation } from '/src/engine/atmosphere/circulation.ts';
+import { buildOpticalVolumeAtlas } from '/src/engine/atmosphere/optical-atlas.ts';
+import { createVolumeRenderer } from '/src/engine/atmosphere/gpu-renderer.ts';
+const $=id=>document.getElementById(id),result=$('result'),canvas=$('view');
+const gl=canvas.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+const bodies=planets.flatMap(p=>[p,...satellites(p,star.massSolar).moons]);
+for(const p of bodies){const option=document.createElement('option');option.value=p.id;option.textContent=p.name;$('body').append(option)}
+$('body').value=new URLSearchParams(location.search).get('planet')??'nereid-moon-1';
+if(!$('body').value)$('body').value=planets[0].id;
+let gpu,model,optical,body,contrast,top;
+const forcing=()=>({timescaleSeconds:1800,target:(d,_r,t)=>Math.max(1,t+contrast*d[2])});
+function status(s){result.textContent=s}
+function release(){gpu?.dispose();gpu=undefined}
+function rebuildGPU(){
+  const atlas=buildOpticalVolumeAtlas(model.state.volume,optical,96,49);
+  release();gpu=createVolumeRenderer(gl,atlas);top=atlas.radii[atlas.depth-1];
+}
+function draw(){
+  if(!gpu)return;
+  const phase=Number($('phase').value)*Math.PI/180,sun=[Math.sin(phase),0,Math.cos(phase)];
+  const perspective=$('viewpoint').value;
+  const view=perspective==='inside'?{origin:[0,0,1+top*.25],target:[1,0,1+top*.25],verticalFovDegrees:75}:
+    perspective==='limb'?{origin:[0,0,1+Math.max(.04,top*2)],target:[.8,0,1],verticalFovDegrees:35}:
+    {origin:[0,0,Math.max(3,3*(1+top))],target:[0,0,0],verticalFovDegrees:48};
+  gpu.render({...view,sunDirection:sun,irradiance:[2,2,2],surfaceAlbedo:[.18,.18,.18],
+    mode:$('mode').value,viewSteps:64,lightSteps:16});
+  gl.finish();
+  const state=model.state,budget=atmosphericBudget(state);
+  const sum=a=>a.reduce((s,x)=>s+x,0);
+  status(body.name+' | '+state.timeSeconds.toFixed(1)+' s | upper boundary '+(top*body.radiusKm).toFixed(2)+' km\n'+
+    'Pressure: '+body.atmosphere.pressureBar.toExponential(4)+' bar | Cells: '+state.volume.cellCount+'\n'+
+    'Airborne condensate (kg): '+state.condensates.map(c=>c.species+' '+sum(c.particles.massKg).toExponential(3)).join(', ')+'\n'+
+    'Species budget (kg): '+JSON.stringify(budget.speciesKg)+'\n'+
+    'Reduced energy (J): '+budget.energyJ.toExponential(4)+' | prescribed heat: '+model.externalHeatJ.toExponential(4)+' J');
+}
+function guard(fn){try{fn()}catch(e){status('FAIL: '+e.message);console.error(e)}}
+function build(){
+  release();model=undefined;
+  if(!gl)throw Error('WebGL2 unavailable');
+  gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  body=bodies.find(p=>p.id===$('body').value);
+  const ratio=Number($('ratio').value);
+  contrast=Number($('contrast').value);
+  if(!(ratio>0&&ratio<1)||!Number.isFinite(contrast)||contrast<0||contrast>30)throw Error('Invalid review input');
+  const t=body.temperatureC+273.15;
+  const v=volumeFromAtmosphere(body.atmosphere,body.radiusKm,surfaceGravity(body),body.temperatureC,
+    body.atmosphere.pressureBar*1e5*ratio,12,24,{lapseExponent:.18,minimumTemperatureK:Math.max(1,t*.55)});
+  optical=v.optical;
+  const state=createAtmosphericState(v.volume,body.atmosphere.composition);
+  model=createCirculation(state,{rotationHours:'parent' in body?body.periodHours:body.spin.periodHours,maxStepSeconds:10});
+  // Controlled initial temperature perturbation, not a cloud coverage mask.
+  const f=forcing();relaxRadiativeTemperature(model,1800,f.timescaleSeconds,f.target);
+  equilibrateCondensates(state,1);
+  rebuildGPU();draw();
+}
+$('build').onclick=()=>guard(build);
+$('draw').onclick=()=>guard(draw);
+$('advance').onclick=()=>guard(()=>{if(!model)throw Error('Generate atmosphere first');advanceCirculation(model,60,forcing());rebuildGPU();draw()});
+window.addEventListener('pagehide',release);
+guard(build);
+</script></body></html>
