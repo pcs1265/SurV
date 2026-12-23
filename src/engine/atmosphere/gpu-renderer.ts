@@ -7,28 +7,15 @@ void main(){
   vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
   gl_Position=vec4(p*2.0-1.0,0.0,1.0);
 }`;
-export const volumeFragmentSource=`#version 300 es
-precision highp float;
-precision highp int;
-precision highp sampler2DArray;
-precision highp sampler2D;
-uniform sampler2DArray uExtinction,uScattering,uRayleigh,uParticleMoment,uDirectVolume,uDiffuseVolume;
-uniform sampler2D uRadii;
+export const volumeTransportGLSL=`
+uniform highp sampler2DArray uExtinction,uScattering,uRayleigh,uParticleMoment,uDirectVolume,uDiffuseVolume;
+uniform highp sampler2D uRadii;
 uniform ivec3 uSize,uLightSize;
 uniform bool uCachedLight;
-uniform float uTop,uFov,uAspect;
-uniform vec2 uViewport;
-uniform vec3 uOrigin,uForward,uRight,uUp,uSun,uIrradiance,uSurfaceAlbedo;
+uniform float uTop;
+uniform vec3 uSun,uIrradiance;
 uniform int uViewSteps,uLightSteps,uMode;
-#ifdef SURV_VOLUME_HDR
-uniform float uRadianceScale;
-#endif
-#ifdef SURV_VOLUME_TERRAIN
-uniform samplerCube uSurfaceCube;
-vec3 decodeAlbedo(vec3 x){return mix(pow((x+0.055)/1.055,vec3(2.4)),x/12.92,lessThanEqual(x,vec3(0.04045)));}
-#endif
-out vec4 fragColor;
-const float PI=3.141592653589793;
+const float volumePI=3.141592653589793;
 const int MAX_VIEW=128,MAX_LIGHT=48;
 
 float altitude(int k){return texelFetch(uRadii,ivec2(k,0),0).r;}
@@ -36,8 +23,8 @@ struct Address {ivec2 lo;ivec2 hi;int k0;int k1;vec3 t;};
 Address addressFor(vec3 p,ivec3 size){
   float r=length(p),h=clamp((dot(p,p)-1.0)/(r+1.0),0.0,uTop);
   float lon=dot(p.xz,p.xz)>0.0?atan(p.z,p.x):0.0;
-  float x=fract(lon/(2.0*PI)+1.0)*float(size.x);
-  float y=(asin(clamp(p.y/r,-1.0,1.0))/PI+0.5)*float(size.y-1);
+  float x=fract(lon/(2.0*volumePI)+1.0)*float(size.x);
+  float y=(asin(clamp(p.y/r,-1.0,1.0))/volumePI+0.5)*float(size.y-1);
   ivec2 lo=ivec2(min(int(floor(x)),size.x-1),clamp(int(floor(y)),0,size.y-1));
   ivec2 hi=ivec2((lo.x+1)%size.x,min(lo.y+1,size.y-1));
   int a=0,b=size.z-1;
@@ -109,8 +96,8 @@ vec3 directionalScatter(Address a,float mu){
   vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
   vec3 particles=max(vec3(0.0),scatter-molecular);
   vec3 g=clamp(field(uParticleMoment,a)/max(particles,vec3(1e-30)),vec3(-0.95),vec3(0.95));
-  vec3 hg=(1.0-g*g)/(4.0*PI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
-  return molecular*(3.0*(1.0+mu*mu)/(16.0*PI))+particles*hg;
+  vec3 hg=(1.0-g*g)/(4.0*volumePI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
+  return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
 void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
@@ -138,6 +125,24 @@ void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
   }
 }
+`;
+export const volumeFragmentSource=`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
+precision highp sampler2D;
+${volumeTransportGLSL}
+uniform float uFov,uAspect;
+uniform vec2 uViewport;
+uniform vec3 uOrigin,uForward,uRight,uUp,uSurfaceAlbedo;
+#ifdef SURV_VOLUME_HDR
+uniform float uRadianceScale;
+#endif
+#ifdef SURV_VOLUME_TERRAIN
+uniform samplerCube uSurfaceCube;
+vec3 decodeAlbedo(vec3 x){return mix(pow((x+0.055)/1.055,vec3(2.4)),x/12.92,lessThanEqual(x,vec3(0.04045)));}
+#endif
+out vec4 fragColor;
 void main(){
   vec2 uv=gl_FragCoord.xy/uViewport*2.0-1.0;
   vec3 dir=normalize(uForward+uFov*(uv.x*uAspect*uRight+uv.y*uUp));
@@ -154,7 +159,7 @@ void main(){
       #ifdef SURV_VOLUME_TERRAIN
       albedo=decodeAlbedo(textureLod(uSurfaceCube,vec3(n.z,-n.y,n.x),0.0).rgb);
       #endif
-      if(cosine>0.0)L+=tr*albedo*uIrradiance*cosine*directLight(n*(1.0+min(uTop*.01,2e-6)))/PI;
+      if(cosine>0.0)L+=tr*albedo*uIrradiance*cosine*directLight(n*(1.0+min(uTop*.01,2e-6)))/volumePI;
     }
   }
   if(uMode==1)fragColor=vec4(tr,1.0);
