@@ -6,6 +6,8 @@ import { createHydrostaticProfile,createAtmosphereVolume,addParticlePopulation,c
 import { traceReferenceAtmosphere } from '/src/engine/atmosphere/reference-renderer.ts';
 import { buildOpticalVolumeAtlas } from '/src/engine/atmosphere/optical-atlas.ts';
 import { createVolumeRenderer } from '/src/engine/atmosphere/gpu-renderer.ts';
+import { createThreeVolumePass } from '/src/engine/atmosphere/three-volume-pass.ts';
+import { WebGLRenderer,WebGLRenderTarget,CubeTexture,DataTexture,NearestFilter } from 'three';
 const result=document.querySelector('#result');
 function assert(ok,msg){if(!ok)throw Error(msg)}
 try{
@@ -65,6 +67,50 @@ try{
     }
   }
   variable.dispose();
+  // Directional phase terms on actual GPU and the Three.js capture path.
+  particle.asymmetry=[.65,.75,.85];
+  const directional=buildOpticalVolumeAtlas(volume,gas,64,33);
+  const raw=createVolumeRenderer(gl,directional);
+  const three=new WebGLRenderer({antialias:false});
+  three.setSize(1,1);three.debug.onShaderError=(g,p,v,f)=>{throw Error([g.getProgramInfoLog(p),g.getShaderInfoLog(v),g.getShaderInfoLog(f)].join('\n'))};
+  const target=new WebGLRenderTarget(1,1,{depthBuffer:false});
+  const pass=createThreeVolumePass(three,directional);
+  try{
+    three.setRenderTarget(target);
+    for(const light of [[0,0,1],[0,0,-1],[1,0,0]]){
+      const origin=[1.08,0,3],look=[1.08,0,0],irradiance=[.15,.15,.15];
+      const ref=traceReferenceAtmosphere(volume,gas,origin.map(x=>x*radiusM),[0,0,-1],
+        {viewStepM:radiusM/500,lightStepM:radiusM/500,lights:[{direction:light,irradiance}]});
+      const view={origin,target:look,verticalFovDegrees:30,sunDirection:light,irradiance,viewSteps:128,lightSteps:48};
+      raw.render({...view,mode:'radiance'});
+      const pixel=new Uint8Array(4),hdrPixel=new Uint8Array(4);
+      gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+      pass.render(view,.5);
+      three.readRenderTargetPixels(target,0,0,1,1,hdrPixel);
+      for(let c=0;c<3;c++){
+        const err=Math.abs(pixel[c]/255-ref.radiance[c]);
+        const hdrError=Math.abs(hdrPixel[c]/255-.5*ref.radiance[c]);
+        assert(err<.035,'directional GPU '+light+' channel '+c+': '+err);
+        assert(hdrError<.02,'Three HDR volume '+light+' channel '+c+': '+hdrError);
+        errors.push(err,hdrError);
+      }
+    }
+    // Actual cube texture sampling through the HDR shader, with a clear
+    // non-scattering medium and a Lambertian reference-sphere boundary.
+    particle.massKg.fill(0);
+    const clear=buildOpticalVolumeAtlas(volume,gas,8,5);
+    const faces=Array.from({length:6},()=>new DataTexture(new Uint8Array([128,64,32,255]),1,1));
+    const cube=new CubeTexture(faces);cube.generateMipmaps=false;cube.minFilter=cube.magFilter=NearestFilter;cube.needsUpdate=true;
+    const surfacePass=createThreeVolumePass(three,clear,cube);
+    try{
+      surfacePass.render({origin:[0,0,3],target:[0,0,0],verticalFovDegrees:30,sunDirection:[0,0,1]},1);
+      const pixel=new Uint8Array(4);three.readRenderTargetPixels(target,0,0,1,1,pixel);
+      for(let c=0;c<3;c++){
+        const srgb=[128,64,32][c]/255,linear=Math.pow((srgb+.055)/1.055,2.4);
+        assert(Math.abs(pixel[c]/255-linear/Math.PI)<.009,'HDR surface cube channel '+c);
+      }
+    }finally{surfacePass.dispose();cube.dispose();faces.forEach(f=>f.dispose())}
+  }finally{raw.dispose();pass.dispose();three.setRenderTarget(null);target.dispose();three.dispose();}
   result.textContent='PASS: GPU volume transfer; max absolute RGB error '+Math.max(...errors).toFixed(5);
 }catch(e){result.textContent='FAIL: '+(e.stack??e);console.error(e)}
 </script></html>
