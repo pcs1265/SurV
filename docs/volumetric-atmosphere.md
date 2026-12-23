@@ -1,6 +1,6 @@
-# Volumetric planetary atmosphere — foundation, reduced circulation and cached HDR transport (phases 1–6)
+# Volumetric planetary atmosphere — foundation, reduced circulation and experimental scene transport (phases 1–7)
 
-Status: experimental reference implementation, not enabled in the production renderer.
+Status: experimental reference implementation with explicit single-body opt-in in the production renderer. Default rendering is unchanged.
 
 The existing cloud layers, weather replay, Bruneton LUT and WebGL atmosphere
 passes are unchanged. This parallel implementation is intended to establish
@@ -335,3 +335,57 @@ that type annotation; the new complete CI run remains the merge gate.
 Next: convergence checks and independent multiple-scattering reference,
 worker cache generation, depth-aware scene composition, and actual
 catalog-body/mobile visual review before replacing production layers.
+
+## Phase 7: opt-in system-layer integration
+
+The live scene can request a physical volume for one catalog body by
+appending `?volumeAtmosphere=nereid-moon-1` (or another body ID) to the app
+URL on the development branch and navigating to that body. No option is
+enabled by default. `ScenePlanet.volumeAtmosphere` carries the body's
+physical atmosphere, radius, gravity, temperature and rotation period,
+not a legacy cloud-layer description. The adapter creates one frozen
+8 x 8 x 6 x 16 physical grid and a 48 x 25 x 33 RGB optical texture set
+(about 2.42 MiB for four RGBA32F arrays). It uses explicit experimental
+temperature contrast, lapse and finite pressure ratio as in the review.
+It does not reconstruct the existing weather timeline or advance that
+snapshot when the simulation clock changes.
+
+When the requested domain is valid and supported, the system layer
+installs the shared GPU volume kernel as an alternative to the legacy
+transport bake. Existing disk/limb atlas coordinates, planet geometry,
+proxy depth, surface shading and HDR compositing are retained. The
+volume produces RGB view transmittance and stellar radiance for the
+existing atlas; surface illumination samples direct transmission through
+that same volume. Legacy cloud layers and clear-air LUT contributions
+are disabled for the selected body; no duplicate cloud or gas rendering.
+The legacy surface ambient/sky reflection approximation is suppressed,
+while direct liquid reflection and surface thermal terms remain.
+Production sunlight follows the existing Lambert-normalized convention,
+so the physical source uses pi times that value. Existing eclipse
+modulation still applies at composition time.
+
+This opt-in supports solid ringless bodies with a single stellar light
+and no local meshes or black-hole scene. Invalid or unsupported domains
+fall back to the existing renderer (invalid-domain diagnostic in console).
+The new path uses bounded direct light quadrature (24 view and 12 light
+steps per half interval), not the optional Phase-6 lighting cache, since
+body-fixed star direction can change each frame. It does not implement
+interior camera-specific atlas reparameterization, depth-ordered multiple
+atmospheres, RGB background attenuation beyond the legacy scalar-alpha
+limb blend, surface diffuse illumination, aerosols/aurora, gas photospheres
+or displaced terrain transport. Frame-time and accuracy are unmeasured.
+This is a frozen-scene opt-in, not final weather integration.
+
+For isolated validation on the development server:
+`/scripts/planet-visual-review.html?planet=nereid-moon-1&system=오리온&geology=1&volume=1&optics=review`.
+The fixture asserts that the real volume shader and extinction texture
+were submitted without legacy cloud layers or a legacy scattering LUT.
+A Selene version is registered as the new atmosphere-scene browser job.
+Phase-6 build, unit and GPU numerical smoke passed; its general WebGL
+and production GPU E2E jobs were canceled during follow-on work. Phase-7
+CI has not yet completed. Do not merge before actual captures, regression
+and mobile performance validation.
+
+Next: integrate asynchronous evolving snapshots and lighting caches,
+then validate low-gravity body domains and visual comparison, full depth
+composition and mobile performance. Keep the opt-in until those gates pass.
