@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SurV volumetric atmosphere review</title>
+<style>body{margin:24px auto;max-width:840px;padding:0 16px;background:#10151d;color:#e4e8ef;font:14px system-ui}h1{font-size:20px}canvas{width:min(100%,480px);height:auto;background:black;display:block;margin:16px 0}label{display:inline-flex;align-items:center;gap:6px;margin:5px 12px 5px 0}button,select,input{font:inherit}pre{white-space:pre-wrap;color:#b5c1d1}small{color:#b5c1d1}</style></head>
+<body><h1>SurV · 체적 대기 검토</h1>
+<small>Experimental finite-order volumetric scattering · 실제 대기 조성 및 질량 기반 · SurV HDR 검토 경로</small>
+<div><label>천체 <select id="body"></select></label>
+<label>상단/하단 기압 비율 <input id="ratio" type="number" min="0.000000001" max=".9" step="any" value=".001"></label>
+<label>온도 강제력 (K) <input id="contrast" type="number" min="0" max="30" value="8"></label>
+<button id="build">대기 생성</button></div>
+<div><label>시점 <select id="viewpoint"><option value="orbit">궤도</option><option value="limb">가장자리</option><option value="inside">대기 내부</option></select></label>
+<label>광원 위상 <input id="phase" type="range" min="0" max="180" value="45"></label>
+<label>광전달 <select id="transport"><option value="0">직접 적분</option><option value="1">직접광 캐시</option><option value="2">2차 산란</option><option value="3">3차 산란</option></select></label>
+<label>관측량 <select id="mode"><option value="display">복사량</option><option value="transmission">투과율</option></select></label>
+<button id="draw">렌더링</button><button id="advance">물리 60초 진행</button></div>
+<canvas id="view" width="240" height="240"></canvas>
+<pre id="result">PENDING</pre>
+<small>유한 상단 기압, 단순한 비등온 초기화와 명시적 열 강제력, 고정 입자 반경 및 방향성 단일 산란을 사용합니다. 선택적으로 저해상도 광원 캐시와 등방 재산란을 최대 3차까지 계산합니다. 다중 산란은 유한 차수 근사이며 지표면 재반사는 포함하지 않습니다. 고체 천체의 하단은 기존 지형 색상 큐브맵을 사용한 구형 경계입니다. 지형 높이, 액체 반사, 가스 행성의 실제 광구는 아직 반영하지 않습니다. 임의 구름 셸은 생성하지 않습니다. 항성 위상 조작은 광학 관측 조건만 변경하고 물리 상태를 바꾸지 않습니다.</small>
+<script type="module">
+import { planets,surfaceGravity } from '/src/planets.ts';
+import { satellites } from '/src/satellites.ts';
+import { star } from '/src/stellar-system.ts';
+import { volumeFromAtmosphere } from '/src/engine/atmosphere/volume.ts';
+import { createAtmosphericState,equilibrateCondensates,atmosphericBudget } from '/src/engine/atmosphere/dynamics.ts';
+import { createCirculation,relaxRadiativeTemperature,advanceCirculation } from '/src/engine/atmosphere/circulation.ts';
+import { buildOpticalVolumeAtlas } from '/src/engine/atmosphere/optical-atlas.ts';
+import { buildLightingVolume } from '/src/engine/atmosphere/lighting-volume.ts';
+import { createVolumeRenderer } from '/src/engine/atmosphere/gpu-renderer.ts';
+import { createThreeVolumePass } from '/src/engine/atmosphere/three-volume-pass.ts';
+import { WebGLRenderer,CubeTexture,DataTexture,HalfFloatType,LinearFilter } from 'three';
+import { createGlobeTexture } from '/src/terrain.ts';
+import { createHdrPipeline } from '/src/hdr-pipeline.ts';
+import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
+const $=id=>document.getElementById(id),result=$('result'),canvas=$('view');
+const rawBackend=new URLSearchParams(location.search).get('backend')==='raw';
+const gl=canvas.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+let three,hdr;
+if(gl&&!rawBackend){
+  three=new WebGLRenderer({canvas,context:gl,antialias:false,preserveDrawingBuffer:true});
+  three.setPixelRatio(1);three.setSize(canvas.width,canvas.height,false);
+  three.debug.onShaderError=(g,p,v,f)=>{throw Error([g.getProgramInfoLog(p),g.getShaderInfoLog(v),g.getShaderInfoLog(f)].join('\n'))};
+  hdr=createHdrPipeline(three,{depthBuffer:false});
+  hdr.configure({...defaultGraphicsSettings,exposureMode:'hdr'},0);
+}
+const bodies=planets.flatMap(p=>[p,...satellites(p,star.massSolar).moons]);
+for(const p of bodies){const option=document.createElement('option');option.value=p.id;option.textContent=p.name;$('body').append(option)}
+$('body').value=new URLSearchParams(location.search).get('planet')??'nereid-moon-1';
+if(!$('body').value)$('body').value=planets[0].id;
+let gpu,model,optical,body,contrast,top,surface,atlas,lightingKey='',lightingMs=0;
+const sunDirection=()=>{const phase=Number($('phase').value)*Math.PI/180;return [Math.sin(phase),0,Math.cos(phase)]};
+const forcing=()=>({timescaleSeconds:1800,target:(d,_r,t)=>Math.max(1,t+contrast*d[2])});
+function status(s){result.textContent=s}
+function release(){gpu?.dispose();gpu=undefined;lightingKey=''}
+function releaseSurface(){surface?.dispose();surface=undefined}
+function rebuildGPU(){
+  release();
+  atlas=buildOpticalVolumeAtlas(model.state.volume,optical,96,49);
+  top=atlas.radii[atlas.depth-1];
+}
+function ensureGPU(sun){
+  const orders=Number($('transport').value),key=orders?orders+':'+sun.join(','):'direct';
+  if(gpu&&lightingKey===key)return;
+  const start=performance.now();
+  const lighting=orders?buildLightingVolume(atlas,sun,{width:16,height:9,lightSteps:24,scatterSteps:12,orders}):undefined;
+  lightingMs=performance.now()-start;
+  release();
+  gpu=rawBackend?createVolumeRenderer(gl,atlas,lighting):createThreeVolumePass(three,atlas,surface,lighting);
+  lightingKey=key;
+}
+function draw(){
+  if(!atlas||!model)return;
+  const sun=sunDirection();
+  ensureGPU(sun);
+  const renderStart=performance.now();
+  const perspective=$('viewpoint').value;
+  const view=perspective==='inside'?{origin:[0,0,1+top*.25],target:[1,0,1+top*.25],verticalFovDegrees:75}:
+    perspective==='limb'?{origin:[0,0,1+Math.max(.04,top*2)],target:[.8,0,1],verticalFovDegrees:35}:
+    {origin:[0,0,Math.max(3,3*(1+top))],target:[0,0,0],verticalFovDegrees:48};
+  const config={...view,sunDirection:sun,irradiance:[2,2,2],surfaceAlbedo:[.18,.18,.18],
+    mode:$('mode').value,viewSteps:64,lightSteps:16};
+  if(rawBackend)gpu.render(config);
+  else if(config.mode==='display'){
+    hdr.begin(canvas.width,canvas.height,false);
+    gpu.render(config,hdr.radianceScale.value);
+    hdr.present(false,performance.now(),()=>{},[.5,.5],false);
+  }else{
+    three.setRenderTarget(null);gpu.render(config,1);
+  }
+  gl.finish();
+  const renderMs=performance.now()-renderStart;
+  const state=model.state,budget=atmosphericBudget(state);
+  const sum=a=>a.reduce((s,x)=>s+x,0);
+  status(body.name+' | '+state.timeSeconds.toFixed(1)+' s | upper boundary '+(top*body.radiusKm).toFixed(2)+' km\n'+
+    'Pressure: '+body.atmosphere.pressureBar.toExponential(4)+' bar | Cells: '+state.volume.cellCount+'\n'+
+    'Airborne condensate (kg): '+state.condensates.map(c=>c.species+' '+sum(c.particles.massKg).toExponential(3)).join(', ')+'\n'+
+    'Lighting mode: '+$('transport').selectedOptions[0].textContent+' | last cache build: '+lightingMs.toFixed(1)+' ms | draw + finish: '+renderMs.toFixed(1)+' ms\n'+
+    'Species budget (kg): '+JSON.stringify(budget.speciesKg)+'\n'+
+    'Reduced energy (J): '+budget.energyJ.toExponential(4)+' | prescribed heat: '+model.externalHeatJ.toExponential(4)+' J');
+}
+function guard(fn){try{fn()}catch(e){status('FAIL: '+e.message);console.error(e)}}
+function build(){
+  release();releaseSurface();model=undefined;atlas=undefined;
+  if(!gl)throw Error('WebGL2 unavailable');
+  if(three){three.setRenderTarget(null);three.setClearColor(0,1);three.clear();}
+  else{gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}
+  body=bodies.find(p=>p.id===$('body').value);
+  const ratio=Number($('ratio').value);
+  contrast=Number($('contrast').value);
+  if(!(ratio>0&&ratio<1)||!Number.isFinite(contrast)||contrast<0||contrast>30)throw Error('Invalid review input');
+  const t=body.temperatureC+273.15;
+  const v=volumeFromAtmosphere(body.atmosphere,body.radiusKm,surfaceGravity(body),body.temperatureC,
+    body.atmosphere.pressureBar*1e5*ratio,12,24,{lapseExponent:.18,minimumTemperatureK:Math.max(1,t*.55)});
+  optical=v.optical;
+  const state=createAtmosphericState(v.volume,body.atmosphere.composition);
+  if(!rawBackend&&body.appearance.terrain!=='gas'){
+    const data=createGlobeTexture(body.appearance,256);
+    if(data.faces){
+      surface=new CubeTexture(data.faces.map(face=>new DataTexture(face,data.size,data.size)));
+      surface.type=HalfFloatType;surface.internalFormat='RGBA16F';
+      surface.generateMipmaps=false;surface.minFilter=surface.magFilter=LinearFilter;surface.needsUpdate=true;
+    }
+  }
+  model=createCirculation(state,{rotationHours:'parent' in body?body.periodHours:body.spin.periodHours,maxStepSeconds:10});
+  // Controlled initial temperature perturbation, not a cloud coverage mask.
+  const f=forcing();relaxRadiativeTemperature(model,1800,f.timescaleSeconds,f.target);
+  equilibrateCondensates(state,1);
+  rebuildGPU();draw();
+}
+$('build').onclick=()=>guard(build);
+$('draw').onclick=()=>guard(draw);
+$('advance').onclick=()=>guard(()=>{if(!model)throw Error('Generate atmosphere first');advanceCirculation(model,60,forcing());rebuildGPU();draw()});
+window.addEventListener('pagehide',()=>{release();releaseSurface();hdr?.dispose();three?.dispose()});
+guard(build);
+</script></body></html>

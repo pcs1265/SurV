@@ -10,7 +10,7 @@ import {createGpuExposureHistogram} from '/src/gpu-exposure-histogram.ts';
 import {width as meterWidth,height as meterHeight} from '/src/exposure-model.ts';
 import {createGlobeTexture} from '/src/terrain.ts';
 import {appearanceColumnKey,createAtmosphereColumnData} from '/src/atmosphere-column.ts';
-import {surfaceAssetKey} from '/src/startup-assets.ts';
+import { surfaceAssetKey, trimBaseSurfaces } from '/src/startup-assets.ts';
 import {planetAppearance,planets} from '/src/planets.ts';
 import {createStellarLight,star} from '/src/stellar-system.ts';
 import {blackHole,createBlackHoleScene} from '/src/black-hole.ts';
@@ -112,7 +112,7 @@ try{
   const appearances=planets.map(planetAppearance);
   const surfaces=new Map(appearances.map(a=>[surfaceAssetKey(a),createGlobeTexture(a,64)]));
   const columns=new Map();
-  const assets={surfaces,detailedSurfaces:new Map(),loadColumn:async key=>{
+  const assets={trimSurfaces(active){trimBaseSurfaces(this.surfaces,active)},surfaces,detailedSurfaces:new Map(),loadColumn:async key=>{
     if(!columns.has(key))columns.set(key,createAtmosphereColumnData(key));
     return columns.get(key);
   }};
