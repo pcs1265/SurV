@@ -1,0 +1,238 @@
+import type { Vec3 } from '../../space-scene';
+import type { OpticalVolumeAtlas } from './optical-atlas';
+
+const vertexSource=`#version 300 es
+void main(){
+  vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
+  gl_Position=vec4(p*2.0-1.0,0.0,1.0);
+}`;
+export const volumeFragmentSource=`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
+precision highp sampler2D;
+uniform sampler2DArray uExtinction,uScattering;
+uniform sampler2D uRadii;
+uniform ivec3 uSize;
+uniform float uTop,uFov,uAspect;
+uniform vec2 uViewport;
+uniform vec3 uOrigin,uForward,uRight,uUp,uSun,uIrradiance,uSurfaceAlbedo;
+uniform int uViewSteps,uLightSteps,uMode;
+out vec4 fragColor;
+const float PI=3.141592653589793;
+const int MAX_VIEW=128,MAX_LIGHT=48;
+
+float altitude(int k){return texelFetch(uRadii,ivec2(k,0),0).r;}
+struct Address {ivec2 lo;ivec2 hi;int k0;int k1;vec3 t;};
+Address addressOf(vec3 p){
+  float r=length(p),h=clamp((dot(p,p)-1.0)/(r+1.0),0.0,uTop);
+  float lon=dot(p.xz,p.xz)>0.0?atan(p.z,p.x):0.0;
+  float x=fract(lon/(2.0*PI)+1.0)*float(uSize.x);
+  float y=(asin(clamp(p.y/r,-1.0,1.0))/PI+0.5)*float(uSize.y-1);
+  ivec2 lo=ivec2(min(int(floor(x)),uSize.x-1),clamp(int(floor(y)),0,uSize.y-1));
+  ivec2 hi=ivec2((lo.x+1)%uSize.x,min(lo.y+1,uSize.y-1));
+  int a=0,b=uSize.z-1;
+  for(int j=0;j<10;j++){
+    if(b-a<=1)break;
+    int m=(a+b)/2;
+    if(altitude(m)<=h)a=m;else b=m;
+  }
+  float t=clamp((h-altitude(a))/(altitude(b)-altitude(a)),0.0,1.0);
+  return Address(lo,hi,a,b,vec3(fract(x),fract(y),t));
+}
+vec3 angularSample(sampler2DArray tex,Address a,int k){
+  vec3 p=texelFetch(tex,ivec3(a.lo,k),0).rgb;
+  vec3 q=texelFetch(tex,ivec3(a.hi.x,a.lo.y,k),0).rgb;
+  vec3 r=texelFetch(tex,ivec3(a.lo.x,a.hi.y,k),0).rgb;
+  vec3 s=texelFetch(tex,ivec3(a.hi,k),0).rgb;
+  return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
+}
+vec3 field(sampler2DArray tex,Address a){
+  return mix(angularSample(tex,a,a.k0),angularSample(tex,a,a.k1),a.t.z);
+}
+// Intersections relative to the closest point, avoiding subtraction of
+// large nearly equal quadratic roots. Distances use reference-radius units.
+bool clipRay(vec3 origin,vec3 dir,out float start,out float end,out float closest,out bool ground){
+  closest=-dot(origin,dir);
+  vec3 perpendicular=origin+closest*dir;
+  float b=length(perpendicular),outer=1.0+uTop;
+  ground=false;
+  if(b>=outer||length(origin)<1.0-2e-7)return false;
+  float halfChord=sqrt(max(0.0,(outer-b)*(outer+b)));
+  start=max(0.0,closest-halfChord);
+  end=closest+halfChord;
+  if(b<1.0){
+    float hit=closest-sqrt(max(0.0,(1.0-b)*(1.0+b)));
+    if(hit>=start-2e-7){end=min(end,max(start,hit));ground=true;}
+  }
+  return end>start||ground;
+}
+// Quadratic distance distribution clusters samples towards the ray's
+// minimum radius, where hydrostatic density usually changes most rapidly.
+float sampleBoundary(float a,float b,float pivot,float u){
+  if(b<=pivot)return b-(b-a)*(1.0-u)*(1.0-u);
+  return a+(b-a)*u*u;
+}
+vec3 lightInterval(vec3 origin,vec3 dir,float a,float b,float pivot){
+  vec3 tau=vec3(0.0);
+  if(b<=a)return tau;
+  for(int i=0;i<MAX_LIGHT;i++){
+    if(i>=uLightSteps)break;
+    float l=sampleBoundary(a,b,pivot,float(i)/float(uLightSteps));
+    float h=sampleBoundary(a,b,pivot,float(i+1)/float(uLightSteps));
+    vec3 p=origin+dir*(0.5*(l+h));
+    tau+=field(uExtinction,addressOf(p))*(h-l);
+    if(min(tau.r,min(tau.g,tau.b))>14.0)break;
+  }
+  return tau;
+}
+vec3 directLight(vec3 p){
+  float a,b,pivot;bool ground;
+  if(!clipRay(p,uSun,a,b,pivot,ground))return vec3(1.0);
+  if(ground)return vec3(0.0);
+  float split=clamp(pivot,a,b);
+  return exp(-lightInterval(p,uSun,a,split,pivot)-lightInterval(p,uSun,split,b,pivot));
+}
+void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
+  if(b<=a)return;
+  for(int i=0;i<MAX_VIEW;i++){
+    if(i>=uViewSteps)break;
+    float l=sampleBoundary(a,b,pivot,float(i)/float(uViewSteps));
+    float h=sampleBoundary(a,b,pivot,float(i+1)/float(uViewSteps));
+    float ds=h-l;
+    vec3 p=origin+dir*(0.5*(l+h));
+    Address addr=addressOf(p);
+    vec3 beta=field(uExtinction,addr),tau=beta*ds;
+    vec3 through=exp(-tau);
+    // Stable thin-segment evaluation of (1-exp(-tau))/tau.
+    vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-0.5*tau,lessThan(tau,vec3(1e-3)));
+    if(uMode!=1){
+      vec3 scatter=field(uScattering,addr);
+      vec3 source=scatter*uIrradiance*directLight(p)/(4.0*PI);
+      L+=tr*source*w*ds;
+    }
+    tr*=through;
+    if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
+  }
+}
+void main(){
+  vec2 uv=gl_FragCoord.xy/uViewport*2.0-1.0;
+  vec3 dir=normalize(uForward+uFov*(uv.x*uAspect*uRight+uv.y*uUp));
+  float a,b,pivot;bool ground;
+  vec3 tr=vec3(1.0),L=vec3(0.0);
+  if(clipRay(uOrigin,dir,a,b,pivot,ground)){
+    float split=clamp(pivot,a,b);
+    viewInterval(uOrigin,dir,a,split,pivot,tr,L);
+    viewInterval(uOrigin,dir,split,b,pivot,tr,L);
+    if(ground&&uMode==0){
+      vec3 n=normalize(uOrigin+dir*b);
+      float cosine=max(0.0,dot(n,uSun));
+      L+=tr*uSurfaceAlbedo*uIrradiance*cosine*directLight(n*(1.0+min(uTop*.01,2e-6)))/PI;
+    }
+  }
+  if(uMode==1)fragColor=vec4(tr,1.0);
+  else if(uMode==2)fragColor=vec4(L,1.0);
+  else fragColor=vec4(pow(1.0-exp(-max(L,vec3(0.0))),vec3(1.0/2.2)),1.0);
+}
+`;
+export interface VolumeView {
+  // All distances in units of the atlas reference radius, body-fixed.
+  origin:Vec3;
+  target:Vec3;
+  up?:Vec3;
+  verticalFovDegrees:number;
+  sunDirection:Vec3;
+  irradiance?:Vec3;
+  surfaceAlbedo?:Vec3;
+  viewSteps?:number;
+  lightSteps?:number;
+  mode?:'display'|'transmission'|'radiance';
+}
+const cross=(a:Vec3,b:Vec3):Vec3=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+function unit(v:Vec3):Vec3{
+  const l=Math.hypot(...v);
+  if(!Number.isFinite(l)||l<=0)throw new RangeError('Invalid camera/light vector');
+  return [v[0]/l,v[1]/l,v[2]/l];
+}
+export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolumeAtlas){
+  const top=atlas.radii[atlas.depth-1];
+  if(!(top>=2e-6)||!Number.isFinite(top))throw new RangeError('Atmosphere outside review GPU precision');
+  if(atlas.depth>gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)||
+    Math.max(atlas.width,atlas.height,atlas.depth)>gl.getParameter(gl.MAX_TEXTURE_SIZE))
+    throw new RangeError('Optical atlas exceeds WebGL2 limits');
+  const program=gl.createProgram();
+  if(!program)throw new Error('Cannot allocate volume program');
+  const shaders:WebGLShader[]=[],textures:WebGLTexture[]=[];
+  let vao:WebGLVertexArrayObject|null=null,disposed=false;
+  function dispose(){
+    if(disposed)return;
+    disposed=true;
+    for(const t of textures)gl.deleteTexture(t);
+    for(const s of shaders)gl.deleteShader(s);
+    if(vao)gl.deleteVertexArray(vao);
+    gl.deleteProgram(program);
+  }
+  try{
+    for(const [type,source] of [[gl.VERTEX_SHADER,vertexSource],[gl.FRAGMENT_SHADER,volumeFragmentSource]] as const){
+      const shader=gl.createShader(type);
+      if(!shader)throw new Error('Cannot allocate volume shader');
+      shaders.push(shader);gl.shaderSource(shader,source);gl.compileShader(shader);
+      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader)??'Volume shader compile failed');
+      gl.attachShader(program,shader);
+    }
+    gl.linkProgram(program);
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program)??'Volume program link failed');
+    vao=gl.createVertexArray();
+    if(!vao)throw new Error('Cannot allocate volume VAO');
+    const loc=(name:string)=>gl.getUniformLocation(program,name);
+    function texture(unitIndex:number,target:number){
+      const t=gl.createTexture();if(!t)throw new Error('Cannot allocate optical texture');
+      textures.push(t);gl.activeTexture(gl.TEXTURE0+unitIndex);gl.bindTexture(target,t);
+      gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(target,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(target,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      if(target===gl.TEXTURE_2D_ARRAY)gl.texParameteri(target,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    for(const [i,data] of [atlas.extinction,atlas.scattering].entries()){
+      texture(i,gl.TEXTURE_2D_ARRAY);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA32F,atlas.width,atlas.height,atlas.depth,0,gl.RGBA,gl.FLOAT,data);
+    }
+    texture(2,gl.TEXTURE_2D);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,atlas.depth,1,0,gl.RED,gl.FLOAT,atlas.radii);
+    const error=gl.getError();if(error!==gl.NO_ERROR)throw new Error('Optical texture upload error '+error);
+    gl.useProgram(program);
+    gl.uniform1i(loc('uExtinction'),0);gl.uniform1i(loc('uScattering'),1);gl.uniform1i(loc('uRadii'),2);
+    gl.uniform3i(loc('uSize'),atlas.width,atlas.height,atlas.depth);gl.uniform1f(loc('uTop'),top);
+    const vector=(name:string,v:Vec3)=>gl.uniform3f(loc(name),v[0],v[1],v[2]);
+    const stepCount=(v:number,max:number)=>{
+      if(!Number.isInteger(v)||v<1||v>max)throw new RangeError('Invalid volume sample count');return v;
+    };
+    return {
+      // Experimental standalone context; not a Three.js state-cache client.
+      render(view:VolumeView){
+        if(disposed)throw new Error('Volume renderer disposed');
+        if(!view.origin.every(Number.isFinite)||Math.hypot(...view.origin)<1||
+          !Number.isFinite(view.verticalFovDegrees)||view.verticalFovDegrees<=0||view.verticalFovDegrees>=179)
+          throw new RangeError('Invalid volume camera');
+        const forward=unit([view.target[0]-view.origin[0],view.target[1]-view.origin[1],view.target[2]-view.origin[2]]);
+        const right=unit(cross(forward,view.up??[0,1,0])),up=unit(cross(right,forward));
+        const sun=unit(view.sunDirection),irradiance=view.irradiance??[1,1,1],albedo=view.surfaceAlbedo??[.2,.2,.2];
+        if(!irradiance.every(x=>Number.isFinite(x)&&x>=0)||!albedo.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+          throw new RangeError('Invalid illumination');
+        const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
+        gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);
+        gl.useProgram(program);gl.bindVertexArray(vao);
+        for(let i=0;i<3;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(i===2?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,textures[i]);}
+        gl.uniform2f(loc('uViewport'),w,h);gl.uniform1f(loc('uAspect'),w/h);
+        gl.uniform1f(loc('uFov'),Math.tan(view.verticalFovDegrees*Math.PI/360));
+        vector('uOrigin',view.origin);vector('uForward',forward);vector('uRight',right);vector('uUp',up);
+        vector('uSun',sun);vector('uIrradiance',irradiance);vector('uSurfaceAlbedo',albedo);
+        gl.uniform1i(loc('uViewSteps'),stepCount(view.viewSteps??64,128));
+        gl.uniform1i(loc('uLightSteps'),stepCount(view.lightSteps??16,48));
+        gl.uniform1i(loc('uMode'),view.mode==='transmission'?1:view.mode==='radiance'?2:0);
+        gl.drawArrays(gl.TRIANGLES,0,3);
+        const e=gl.getError();if(e!==gl.NO_ERROR)throw new Error('Volume draw error '+e);
+      },dispose
+    };
+  }catch(error){dispose();throw error;}
+}
