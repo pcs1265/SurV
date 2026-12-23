@@ -54,30 +54,48 @@ export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalPr
   }
   return {width,height,depth,radiusM,radii,extinction,scattering,rayleighScattering,particleMoment};
 }
-// Independent CPU emulation of the GPU trilinear texture reconstruction.
-// Input position uses metres; output uses inverse metres like sampleMedium.
-export function sampleOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):MediumSample{
-  const r=Math.hypot(...p),h=(r-a.radiusM)/a.radiusM;
-  const extinction:[number,number,number]=[0,0,0],scattering:[number,number,number]=[0,0,0];
-  const rayleighScattering:[number,number,number]=[0,0,0],particleMoment:[number,number,number]=[0,0,0];
-  if(!Number.isFinite(h)||h<0||h>a.radii[a.depth-1]) return {extinction,scattering,emission:[0,0,0]};
+export interface RadialAtlasGrid {
+  width:number; height:number; depth:number; radiusM:number; radii:Float32Array;
+}
+export interface AtlasAddress { x0:number; x1:number; y0:number; y1:number; lo:number; hi:number; u:number; v:number; w:number; }
+// Body-fixed normalized position. A small tolerance covers roundoff at
+// radial boundaries, but not positions physically outside the domain.
+export function opticalAtlasAddress(a:RadialAtlasGrid,p:Vec3):AtlasAddress|undefined{
+  const r=Math.hypot(...p),raw=r-1,top=a.radii[a.depth-1];
+  if(!Number.isFinite(raw)||raw < -1e-12||raw > top+1e-12)return;
+  const h=Math.max(0,Math.min(top,raw));
   const lon=(Math.atan2(p[2],p[0])/(2*Math.PI)+1)%1*a.width;
   const lat=(Math.asin(Math.max(-1,Math.min(1,p[1]/r)))/Math.PI+.5)*(a.height-1);
   const x0=Math.floor(lon),x1=(x0+1)%a.width,y0=Math.floor(lat),y1=Math.min(y0+1,a.height-1);
-  const u=lon-x0,v=lat-y0;
   let lo=0,hi=a.depth-1;
   while(hi-lo>1){const mid=(lo+hi)>>1;if(a.radii[mid]<=h)lo=mid;else hi=mid;}
-  const w=(h-a.radii[lo])/(a.radii[hi]-a.radii[lo]);
+  return {x0,x1,y0,y1,lo,hi,u:lon-x0,v:lat-y0,w:(h-a.radii[lo])/(a.radii[hi]-a.radii[lo])};
+}
+export function sampleAtlasChannel(a:RadialAtlasGrid,data:Float32Array,b:AtlasAddress,c:number){
   const mix=(x:number,y:number,t:number)=>x+(y-x)*t;
-  function sample(data:Float32Array,c:number,k:number){
-    const at=(x:number,y:number)=>data[((k*a.height+y)*a.width+x)*4+c];
-    return mix(mix(at(x0,y0),at(x1,y0),u),mix(at(x0,y1),at(x1,y1),u),v);
-  }
-  for(let c=0;c<3;c++){
-    extinction[c]=mix(sample(a.extinction,c,lo),sample(a.extinction,c,hi),w)/a.radiusM;
-    scattering[c]=mix(sample(a.scattering,c,lo),sample(a.scattering,c,hi),w)/a.radiusM;
-    rayleighScattering[c]=mix(sample(a.rayleighScattering,c,lo),sample(a.rayleighScattering,c,hi),w)/a.radiusM;
-    particleMoment[c]=mix(sample(a.particleMoment,c,lo),sample(a.particleMoment,c,hi),w)/a.radiusM;
+  const layer=(k:number)=>{
+    const i=(k*a.height+b.y0)*a.width*4+c,j=(k*a.height+b.y1)*a.width*4+c;
+    return mix(mix(data[i+b.x0*4],data[i+b.x1*4],b.u),mix(data[j+b.x0*4],data[j+b.x1*4],b.u),b.v);
+  };
+  return mix(layer(b.lo),layer(b.hi),b.w);
+}
+// Independent CPU emulation of GPU texture reconstruction. Coefficients
+// returned by this normalized variant are per reference radius.
+export function sampleNormalizedOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):MediumSample{
+  const extinction:[number,number,number]=[0,0,0],scattering:[number,number,number]=[0,0,0];
+  const rayleighScattering:[number,number,number]=[0,0,0],particleMoment:[number,number,number]=[0,0,0];
+  const b=opticalAtlasAddress(a,p);
+  if(b)for(let c=0;c<3;c++){
+    extinction[c]=sampleAtlasChannel(a,a.extinction,b,c);
+    scattering[c]=sampleAtlasChannel(a,a.scattering,b,c);
+    rayleighScattering[c]=sampleAtlasChannel(a,a.rayleighScattering,b,c);
+    particleMoment[c]=sampleAtlasChannel(a,a.particleMoment,b,c);
   }
   return {extinction,scattering,rayleighScattering,particleMoment,emission:[0,0,0]};
+}
+export function sampleOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):MediumSample{
+  const m=sampleNormalizedOpticalAtlas(a,[p[0]/a.radiusM,p[1]/a.radiusM,p[2]/a.radiusM]);
+  const scale=(v:Vec3):Vec3=>[v[0]/a.radiusM,v[1]/a.radiusM,v[2]/a.radiusM];
+  return {extinction:scale(m.extinction),scattering:scale(m.scattering),
+    rayleighScattering:scale(m.rayleighScattering!),particleMoment:scale(m.particleMoment!),emission:[0,0,0]};
 }
