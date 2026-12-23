@@ -68,7 +68,7 @@ export function createAtmosphericState(volume:AtmosphereVolume, composition:Plan
       depositedKg:new Float64Array(volume.mesh.count),depositedSensibleJ:new Float64Array(volume.mesh.count)});
   }
   volume.gasComponents=fields.map(f=>({massKg:f.massKg,optical:gasOpticalProperties([{gas:f.species,percent:100}])}));
-  const sensibleJ=Float64Array.from(volume.gasMassKg,x=>x*heatCapacityJkgK*volume.profile.input.temperatureK);
+  const sensibleJ=Float64Array.from(volume.gasMassKg,(x,i)=>x*heatCapacityJkgK*volume.profile.cellTemperatureK[Math.floor(i/volume.mesh.count)]);
   const state={volume,gases:fields,condensates,sensibleJ,heatCapacityJkgK,timeSeconds:0};
   syncGasMass(state);
   return state;
