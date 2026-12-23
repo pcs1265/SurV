@@ -123,6 +123,8 @@ export interface ParticlePopulation {
   materialDensity: number;
   extinctionEfficiency: Vec3;
   singleScatteringAlbedo: Vec3;
+  // HG first moment, per wavelength; omitted means isotropic particles.
+  asymmetry?: Vec3;
 }
 export interface AtmosphereVolume {
   profile: HydrostaticProfile;
@@ -151,7 +153,8 @@ export function cellVolume(volume: AtmosphereVolume, index: number) {
 export function addParticlePopulation(volume: AtmosphereVolume, properties: Omit<ParticlePopulation,'massKg'>) {
   if(!finitePositive(properties.radiusM)||!finitePositive(properties.materialDensity)||
      !properties.extinctionEfficiency.every(x=>Number.isFinite(x)&&x>=0)||
-     !properties.singleScatteringAlbedo.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+     !properties.singleScatteringAlbedo.every(x=>Number.isFinite(x)&&x>=0&&x<=1)||
+     (properties.asymmetry!==undefined&&!properties.asymmetry.every(x=>Number.isFinite(x)&&Math.abs(x)<=.95)))
     throw new RangeError('Invalid particle optics');
   const population: ParticlePopulation={...properties,massKg:new Float64Array(volume.cellCount)};
   volume.particles.push(population);
@@ -194,6 +197,9 @@ export interface MediumSample {
   extinction: Vec3;
   scattering: Vec3;
   emission: Vec3;
+  // Molecular scattering and particle scattering times HG asymmetry.
+  rayleighScattering?: Vec3;
+  particleMoment?: Vec3;
 }
 const zero = (): MediumSample => ({extinction:[0,0,0],scattering:[0,0,0],emission:[0,0,0]});
 export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties, positionM: Vec3): MediumSample {
@@ -223,6 +229,7 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
   // not a conservative remap of the simulation fields.
   const baseDensity=referenceDensity(profile,r);
   const extinction:[number,number,number]=[0,0,0],scattering:[number,number,number]=[0,0,0];
+  const rayleighScattering:[number,number,number]=[0,0,0],particleMoment:[number,number,number]=[0,0,0];
   // Resolve gas optics by species after phase transfer, rather than leaving
   // condensed vapor's absorption in a fixed-composition carrier.
   const components=volume.gasComponents??[{massKg:volume.gasMassKg,optical:gas}];
@@ -231,6 +238,7 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
     for(let c=0;c<3;c++){
       const scatter=density*component.optical.scattering[c];
       scattering[c]+=scatter;
+      rayleighScattering[c]+=scatter;
       extinction[c]+=scatter+density*component.optical.absorption[c];
     }
   }
@@ -239,10 +247,12 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
     for(let c=0;c<3;c++){
       const beta=scale*p.extinctionEfficiency[c];
       extinction[c]+=beta;
-      scattering[c]+=beta*p.singleScatteringAlbedo[c];
+      const scatter=beta*p.singleScatteringAlbedo[c];
+      scattering[c]+=scatter;
+      particleMoment[c]+=scatter*(p.asymmetry?.[c]??0);
     }
   }
-  return {extinction,scattering,emission:[0,0,0]};
+  return {extinction,scattering,rayleighScattering,particleMoment,emission:[0,0,0]};
 }
 
 export interface RayIntegral { transmission: Vec3; radiance: Vec3; samples: number; }
