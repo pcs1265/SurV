@@ -1,4 +1,5 @@
 import type { Vec3 } from '../../space-scene';
+import { phaseWeightedScattering } from './phase-functions';
 import { integrateMediumRay, sampleMedium, visibleAtmosphereSegment,
   type AtmosphereVolume, type GasOpticalProperties, type RayIntegral } from './volume';
 
@@ -30,10 +31,9 @@ export interface ReferenceRayOptions {
   lightStepM:number;
   lights:readonly ReferenceLight[];
 }
-// Deliberately slow CPU reference: isotropic single scattering of the
-// combined medium, no multiple scattering, no thermal/auroral emission.
-// The output is linear radiance and RGB transmittance, not display color.
-// A physical phase function per species belongs in the next optics pass.
+// CPU single-scattering reference with separate molecular and particle
+// phase terms. No multiple scattering or thermal/auroral emission.
+// Output is linear radiance and RGB transmittance, not display color.
 export function traceReferenceAtmosphere(volume:AtmosphereVolume,gas:GasOpticalProperties,
   originM:Vec3,direction:Vec3,options:ReferenceRayOptions):RayIntegral {
   if(!Number.isFinite(options.viewStepM)||options.viewStepM<=0||
@@ -43,6 +43,7 @@ export function traceReferenceAtmosphere(volume:AtmosphereVolume,gas:GasOpticalP
     if(!l.irradiance.every(x=>Number.isFinite(x)&&x>=0)) throw new RangeError('Invalid irradiance');
     return {direction:unit(l.direction),irradiance:l.irradiance};
   });
+  const view=unit(direction);
   const segment=visibleAtmosphereSegment(volume,originM,direction);
   if(!segment) return {transmission:[1,1,1],radiance:[0,0,0],samples:0};
   return integrateMediumRay(originM,direction,segment[0],segment[1],options.viewStepM,
@@ -51,7 +52,8 @@ export function traceReferenceAtmosphere(volume:AtmosphereVolume,gas:GasOpticalP
       if(m.scattering.every(x=>x===0)) return source;
       for(const l of lights){
         const through=referenceLightTransmission(volume,gas,p,l.direction,options.lightStepM);
-        for(let c=0;c<3;c++) source[c]+=m.scattering[c]*l.irradiance[c]*through[c]/(4*Math.PI);
+        const scatter=phaseWeightedScattering(m,dot(view,l.direction));
+        for(let c=0;c<3;c++) source[c]+=scatter[c]*l.irradiance[c]*through[c];
       }
       return source;
     });
