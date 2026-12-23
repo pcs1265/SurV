@@ -1,4 +1,4 @@
-# Volumetric planetary atmosphere — foundation and reduced dynamics (phases 1–2)
+# Volumetric planetary atmosphere — foundation and reduced circulation (phases 1–3)
 
 Status: experimental reference implementation, not enabled in the production renderer.
 
@@ -8,7 +8,7 @@ a numerical oracle before replacing those paths, not to add another cloud shell.
 
 ## Implemented
 
-- `src/engine/atmosphere/volume.ts`: log-pressure interfaces, exact isothermal
+- `src/engine/atmosphere/volume.ts`: log-pressure interfaces, analytic isothermal or non-isothermal
   hydrostatic pressure in inverse-square gravity, cubed-sphere horizontal mesh,
   exact spherical cell volumes, quadrature of gas mass, and per-cell particle
   populations stored as extensive SI masses. Horizontal interpolation reuses
@@ -37,7 +37,8 @@ of manufacturing an atmosphere. Even for a mathematically admissible top,
 a real exobase/escape check remains necessary. The top-pressure boundary is
 a finite modeling domain, not a prediction of the physical exobase.
 
-The initial carrier composition and temperature are spatially constant.
+The initial carrier composition is spatially constant. The reference temperature
+can now vary radially; the isothermal profile remains the default.
 The lower radius is an opaque spherical reference, not terrain or a resolved
 gas-giant photosphere. No atmosphere is created for a zero-pressure body.
 The phase-1 volume initializes empty particle fields. The phase-2 state
@@ -71,6 +72,7 @@ Run the focused suite using the repository's existing TypeScript loader:
 ```sh
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-volume.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-dynamics.test.mjs
+node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-circulation.test.mjs
 npm run check
 npm run test:unit
 npm run test:render
@@ -111,13 +113,58 @@ There is no surface evaporation/resupply or atmospheric escape yet.
 The pressure-coordinate initialization is a fixed spherical geometry at
 runtime, not a moving pressure coordinate solver. Local density and
 temperature can change; hydrostatic balance is not re-established after
-transport. No momentum equation, convection closure, radiative heating
-solver or pressure work is implemented. The particle size, extinction
+transport. Phase 2 has no momentum equation or thermal forcing. Phase 3 adds a reduced
+pressure/buoyancy wind model and prescribed thermal relaxation, but not
+momentum advection, a convection closure, radiative transfer heating or pressure work. The particle size, extinction
 efficiency and settling speed are currently illustrative fixed properties.
-The next dynamics milestone is non-isothermal initialization and a
-prognostic, hydrostatically balanced circulation with explicit boundary
-exchange. The GPU atlas and opt-in visual review remain separate milestones.
+Phase 3 implements non-isothermal initialization and a reduced circulation
+with a balanced reference state; boundary exchange remains open. The GPU atlas and opt-in visual review remain separate milestones.
 
 The new dynamics tests exercise species budgets, latent warming, evaporation,
 horizontal and radial advection, CFL substeps, sedimentation, composition-
 dependent optical coefficients, deterministic integration and the dry limit.
+
+## Phase 3: non-isothermal reference and reduced autonomous circulation
+
+The optional reference temperature is T(x)=max(Tmin,T0 exp(-kappa x)),
+where x=log(P0/P). Integrating dPhi=Rs T(x) dx analytically determines
+the radial interfaces in inverse-square gravity. If the required potential
+exceeds GM/R, the domain is rejected. Cell temperatures are mass-weighted
+by the same quadrature as gas mass, so the initial sensible energy agrees
+with the reference profile. The default kappa=0 preserves the phase-1
+isothermal behavior. This prescribed lapse and isothermal cap are not a
+self-consistent radiative-convective equilibrium or exobase model.
+
+`circulation.ts` advances horizontal velocity using the existing analytic
+linear Coriolis/drag solver driven by the local horizontal pressure gradient.
+The radial interface velocities respond to the pressure-gradient anomaly
+and gravitational density-loading anomaly relative to the hydrostatic
+reference. Vertical drag and speed caps are explicit reduced-model
+parameters. The reference discrete pressure and density are subtracted
+so an unforced dry initial state stays at rest. All face velocities feed
+the existing conservative multi-species transport; no visual masks are
+introduced. A heuristic acoustic-scale outer substep and the inner donor
+CFL limit control the step size.
+
+Optional Newtonian relaxation to a caller-provided temperature target
+tracks signed externally supplied heat. This is a prescribed thermal
+forcing, not actual radiative heating. Horizontal momentum advection,
+vertical convective turbulence, kinetic/potential energy, pressure work,
+surface resupply and full compressible or primitive-equation dynamics
+are not yet implemented. Hydrostatic balance is exact for the reference
+profile only; evolved states are not hydrostatically reconstructed.
+The wind equations omit nontraditional Coriolis and metric terms.
+Speed limits are numerical closures, not a prediction of actual wind speed.
+No validation against planetary observations or climate simulations is
+claimed.
+
+The phase-3 tests check the analytic non-isothermal reference, hydrostatic
+gradient, initial heat, rest balance, pressure-forced winds, rotation
+response, external heat accounting and deterministic reduced circulation.
+The browser review fixtures also now provide the existing trimSurfaces
+startup-assets contract, fixing the missing-method error seen in phase 1/2
+CI; successful GPU review still requires the subsequent CI run.
+
+The next renderer milestone is a GPU optical atlas and opt-in volume
+review using this state, compared against the CPU reference. Keep live
+rendering unchanged until numerical and visual validation is complete.
