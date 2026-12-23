@@ -209,6 +209,11 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           url="http://127.0.0.1:4173/scripts/$PAGE.html"
+          case "$PAGE" in
+            atmosphere-scene-smoke) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=selene&volume=1&optics=review" ;;
+            atmosphere-gas-smoke) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=nereid&volume=1&optics=review" ;;
+            atmosphere-moon-smoke) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=nereid-moon-1&system=%EC%98%A4%EB%A6%AC%EC%98%A8&geology=1&volume=1&optics=review" ;;
+          esac
           for attempt in {1..30}; do
             if curl -fsS "$url" > /dev/null; then break; fi
             sleep 1
