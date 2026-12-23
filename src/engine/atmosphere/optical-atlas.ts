@@ -12,6 +12,8 @@ export interface OpticalVolumeAtlas {
   radii:Float32Array;
   extinction:Float32Array;
   scattering:Float32Array;
+  rayleighScattering:Float32Array;
+  particleMoment:Float32Array;
 }
 export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalProperties,
   width=96,height=49):OpticalVolumeAtlas {
@@ -21,6 +23,7 @@ export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalPr
   if(width*height*depth>8000000) throw new RangeError('Optical atlas memory budget exceeded');
   const radii=new Float32Array(depth);
   const extinction=new Float32Array(width*height*depth*4),scattering=new Float32Array(extinction.length);
+  const rayleighScattering=new Float32Array(extinction.length),particleMoment=new Float32Array(extinction.length);
   // Store altitude/radius, not absolute normalized radii, to retain precision
   // for thin atmospheres. Sample physical radii before Float32 conversion.
   for(let k=0;k<depth;k++){
@@ -41,19 +44,22 @@ export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalPr
         for(let c=0;c<3;c++){
           extinction[i+c]=m.extinction[c]*radiusM;
           scattering[i+c]=m.scattering[c]*radiusM;
+          rayleighScattering[i+c]=(m.rayleighScattering?.[c]??0)*radiusM;
+          particleMoment[i+c]=(m.particleMoment?.[c]??0)*radiusM;
           if(!Number.isFinite(extinction[i+c])||!Number.isFinite(scattering[i+c]))
             throw new RangeError('Optical coefficient exceeds GPU precision');
         }
       }
     }
   }
-  return {width,height,depth,radiusM,radii,extinction,scattering};
+  return {width,height,depth,radiusM,radii,extinction,scattering,rayleighScattering,particleMoment};
 }
 // Independent CPU emulation of the GPU trilinear texture reconstruction.
 // Input position uses metres; output uses inverse metres like sampleMedium.
 export function sampleOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):MediumSample{
   const r=Math.hypot(...p),h=(r-a.radiusM)/a.radiusM;
   const extinction:[number,number,number]=[0,0,0],scattering:[number,number,number]=[0,0,0];
+  const rayleighScattering:[number,number,number]=[0,0,0],particleMoment:[number,number,number]=[0,0,0];
   if(!Number.isFinite(h)||h<0||h>a.radii[a.depth-1]) return {extinction,scattering,emission:[0,0,0]};
   const lon=(Math.atan2(p[2],p[0])/(2*Math.PI)+1)%1*a.width;
   const lat=(Math.asin(Math.max(-1,Math.min(1,p[1]/r)))/Math.PI+.5)*(a.height-1);
@@ -70,6 +76,8 @@ export function sampleOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):MediumSample{
   for(let c=0;c<3;c++){
     extinction[c]=mix(sample(a.extinction,c,lo),sample(a.extinction,c,hi),w)/a.radiusM;
     scattering[c]=mix(sample(a.scattering,c,lo),sample(a.scattering,c,hi),w)/a.radiusM;
+    rayleighScattering[c]=mix(sample(a.rayleighScattering,c,lo),sample(a.rayleighScattering,c,hi),w)/a.radiusM;
+    particleMoment[c]=mix(sample(a.particleMoment,c,lo),sample(a.particleMoment,c,hi),w)/a.radiusM;
   }
-  return {extinction,scattering,emission:[0,0,0]};
+  return {extinction,scattering,rayleighScattering,particleMoment,emission:[0,0,0]};
 }
