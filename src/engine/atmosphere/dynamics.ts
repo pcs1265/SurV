@@ -63,7 +63,7 @@ export function createAtmosphericState(volume:AtmosphereVolume, composition:Plan
     if(!vapor) continue;
     condensates.push({species,vapor,particles:addParticlePopulation(volume,{
       radiusM:radius,materialDensity:materialDensity[species],
-      extinctionEfficiency:[2,2,2],singleScatteringAlbedo:[1,1,1]}),
+      extinctionEfficiency:[2,2,2],singleScatteringAlbedo:[1,1,1],asymmetry:[.75,.75,.75]}),
       latentJkg:latentHeatJkg(species,volume.profile.input.temperatureK),settlingMps:settling,
       depositedKg:new Float64Array(volume.mesh.count),depositedSensibleJ:new Float64Array(volume.mesh.count)});
   }
