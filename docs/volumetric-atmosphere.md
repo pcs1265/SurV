@@ -1,4 +1,4 @@
-# Volumetric planetary atmosphere — foundation and reduced circulation (phases 1–3)
+# Volumetric planetary atmosphere — foundation, reduced circulation and GPU review (phases 1–4)
 
 Status: experimental reference implementation, not enabled in the production renderer.
 
@@ -73,6 +73,7 @@ Run the focused suite using the repository's existing TypeScript loader:
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-volume.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-dynamics.test.mjs
 node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-circulation.test.mjs
+node --experimental-strip-types --import ./tests/register-typescript.mjs --test tests/unit/atmosphere-optical-atlas.test.mjs
 npm run check
 npm run test:unit
 npm run test:render
@@ -165,6 +166,63 @@ The browser review fixtures also now provide the existing trimSurfaces
 startup-assets contract, fixing the missing-method error seen in phase 1/2
 CI; successful GPU review still requires the subsequent CI run.
 
-The next renderer milestone is a GPU optical atlas and opt-in volume
-review using this state, compared against the CPU reference. Keep live
-rendering unchanged until numerical and visual validation is complete.
+Phase 4 adds an independent GPU optical atlas and opt-in volume review.
+Keep live rendering unchanged until numerical and visual validation is complete.
+
+## Phase 4: GPU volume and opt-in review
+
+`optical-atlas.ts` reconstructs the existing physical optical field at each
+radial interface and cell center onto periodic longitude/latitude samples.
+The two RGBA32F texture arrays carry RGB extinction and scattering per
+reference radius, not cloud opacity. The separate R32F altitude table
+preserves nonuniform radial spacing. Horizontal interpolation wraps the
+longitude seam, and radial interpolation brackets actual altitude. This is
+an optical reconstruction rather than a conservative mass remap. The
+default 96 x 49 x 49 atlas pair is about 7.03 MiB (two four-channel float
+arrays, excluding the altitude table and driver overhead).
+
+`gpu-renderer.ts` uses a standalone WebGL2 context and manual trilinear
+texture interpolation (no float-linear extension required). A full-screen
+triangle reconstructs perspective rays, clips against the finite atmosphere
+and opaque reference sphere, and integrates RGB extinction and isotropic
+single-scattered radiance front-to-back. Each ray is split at its closest
+approach and sampled more densely there. Stellar transmission is evaluated
+through the same extinction field, with solid-body shadowing. This supports
+outside, limb and inside viewpoints, and a diagnostic linear transmission
+or radiance output. The review output applies an illustrative exposure curve
+and diffuse reference-sphere illumination.
+
+This is a bounded quadrature review path, not the production adaptive
+renderer. The sample count is user-configurable through the renderer API,
+with a finite cap; no error-controlled adaptive marcher, cached stellar
+light volume, multiple scattering, species-specific phase functions, real
+terrain depth, gas-giant photosphere, existing aerosol/aurora integration,
+HDR production pipeline or temporal reprojection is included. Thin
+atmospheres below the explicit float precision guard are rejected rather
+than inflated. The radial texture depth must fit the device's layer limit.
+The render context is owned by this review path, not shared with Three.js.
+No mobile performance claim is made.
+
+Run `npm run dev` and open:
+
+- `/scripts/atmosphere-volume-review.html?planet=nereid-moon-1`
+  for the catalog body review, with selectable finite top pressure,
+  prescribed temperature perturbation, illumination phase, physical
+  advancement and orbit/limb/interior views.
+- `/scripts/atmosphere-volume-smoke.html` for actual GPU vs CPU numerical
+  regression of homogeneous and variable optical fields. This is registered
+  in the existing browser CI matrix. The smoke reads actual WebGL pixels,
+  not a CPU-only shader approximation. Its linear outputs are RGBA8, so
+  tolerances include quantization.
+
+The catalog review initializes from actual body gravity, radius, temperature,
+and gas composition. The lapse profile, temperature contrast, particle
+parameters and pressure cutoff are explicit experimental choices, not
+calibrated predictions. A requested unbound domain fails visibly. No
+legacy cloud shell is read. The page is a Vite development fixture, not a
+deployed observation route. The existing main renderer is not replaced.
+
+Next: validate actual GPU captures, improve particle phase functions and
+light integration, map terrain and gas-deck boundary conditions, integrate
+an opt-in production renderer, and establish performance and convergence
+gates before removing the legacy clouds.
