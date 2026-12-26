@@ -51,9 +51,11 @@ try{
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
   let weatherReady=false,volumeReady=false,lightBakes=0;
+  const volumeSurfaceMaterials=new Set();
   renderer.render=(scene,camera)=>{
     scene.traverseVisible(object=>{
       const u=object.material?.uniforms;
+      if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&object.material.fragmentShader.includes('vec3 surface = albedo * illumination'))volumeSurfaceMaterials.add(object.material);
       if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
       if(object.material?.fragmentShader?.includes('volumeLightOut=vec4(directLightFor'))lightBakes++;
       if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&object.material?.defines?.SURV_VOLUME_SCENE_CACHE===1&&u?.uSceneDirect?.value&&u?.uExtinction?.value&&u.uTop.value>0&&u.atmosphereLayerCount.value===0&&!u.scatteringAtlas.value)volumeReady=true;
@@ -97,7 +99,43 @@ try{
     const start=performance.now();
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
     if(lightBakes!==firstBakes)throw Error('Camera move invalidated stellar cache');
-    status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+(performance.now()-start).toFixed(1)+' ms');
+    const cameraCaptureMs=performance.now()-start;
+    if(id==='selene'){
+      // Causal image comparison: remove only solid surface radiance.
+      // Keep the same atmosphere, camera, exposure and illumination.
+      const pixels=()=>{
+        const data=new Uint8Array(w*h*4);
+        gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);
+        return data;
+      };
+      draw(view,true);
+      const normal=pixels(),originalShaders=new Map();
+      if(!volumeSurfaceMaterials.size)throw Error('No physical surface material submitted');
+      for(const m of volumeSurfaceMaterials){
+        originalShaders.set(m,m.fragmentShader);
+        m.fragmentShader=m.fragmentShader.replace('vec3 surface = albedo * illumination + reflected + thermalRadiance(textureDirection);','vec3 surface = vec3(0.0);');
+        if(m.fragmentShader===originalShaders.get(m))throw Error('Surface intervention failed');
+        m.needsUpdate=true;
+      }
+      try{
+        draw(view,true);
+        const atmosphereOnly=pixels();
+        captures[id+'-atmosphere-only']=renderer.domElement.toDataURL('image/png');
+        let disk=0,visible=0,totalDelta=0;
+        const radius=h*.5/(Math.tan(48*Math.PI/360)*Math.sqrt(3.15**2-1));
+        for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+          if(Math.hypot(x+.5-w/2,y+.5-h/2)>radius*.82)continue;
+          const i=(y*w+x)*4;
+          const delta=(Math.abs(normal[i]-atmosphereOnly[i])+Math.abs(normal[i+1]-atmosphereOnly[i+1])+Math.abs(normal[i+2]-atmosphereOnly[i+2]))/3;
+          disk++;totalDelta+=delta;if(delta>=8)visible++;
+        }
+        console.log('SELENE_SURFACE_CONTRIBUTION '+JSON.stringify({fraction:visible/disk,meanDelta:totalDelta/disk}));
+        if(visible/disk<.12)throw Error('Selene terrain has negligible contribution: '+visible/disk);
+      }finally{
+        for(const [m,source] of originalShaders){m.fragmentShader=source;m.needsUpdate=true;}
+      }
+    }
+    status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+cameraCaptureMs.toFixed(1)+' ms');
   }else if(geology){
     for(const [name,position] of Object.entries({
       front:[-2.14,.856,2.14],side:[2.2,0,2.2],back:[3.1,-.4,.2],
