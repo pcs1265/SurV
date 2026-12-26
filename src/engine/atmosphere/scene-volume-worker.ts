@@ -1,0 +1,14 @@
+import { createSceneVolume,type SceneVolumeInput } from './scene-volume';
+import type { OpticalVolumeAtlas } from './optical-atlas';
+export type SceneVolumeResult={atlas:OpticalVolumeAtlas}|{error:string};
+self.addEventListener('message',({data}:MessageEvent<SceneVolumeInput>)=>{
+  try{
+    const atlas=createSceneVolume(data);
+    const result:SceneVolumeResult={atlas};
+    self.postMessage(result,{transfer:[atlas.radii.buffer,atlas.extinction.buffer,atlas.scattering.buffer,
+      atlas.rayleighScattering.buffer,atlas.particleMoment.buffer]});
+  }catch(error){
+    const result:SceneVolumeResult={error:error instanceof Error?error.message:String(error)};
+    self.postMessage(result);
+  }
+});
