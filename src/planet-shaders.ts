@@ -788,8 +788,8 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
         vec3 sun=source<solarCount?normalize(viewToBody*sunDirection[source]):vec3(0.0,0.0,1.0);
         vec3 irradiance=source<solarCount?sunlight[source]*volumePI:vec3(0.0);
         tr=vec3(1.0);L=vec3(0.0);
-        viewIntervalFor(origin,dir,0.0,split,pivot,sun,irradiance,false,tr,L);
-        viewIntervalFor(origin,dir,split,end,pivot,sun,irradiance,false,tr,L);
+        viewIntervalFor(origin,dir,0.0,split,pivot,sun,irradiance,false,source,tr,L);
+        viewIntervalFor(origin,dir,split,end,pivot,sun,irradiance,false,source,tr,L);
         stellar[source]=L;
       }
       return AtmosphereSample(vec3(0.0),tr);
@@ -1068,7 +1068,11 @@ const surfaceMain = /* glsl */ `
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
       #ifdef SURV_VOLUME_TRANSPORT
-        vec3 transmitted=directLightFor(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],false);
+        #ifdef SURV_VOLUME_SCENE_CACHE
+          vec3 transmitted=sceneDirectLight(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],source);
+        #else
+          vec3 transmitted=directLightFor(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],false);
+        #endif
       #else
         vec3 transmitted = atmosphereRadius > 1.0
           ? sunTransmission(radiusSquared, inverseRadius, dot(point, sunDirection[source]), solarRow) : vec3(1.0);
