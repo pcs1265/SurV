@@ -63,6 +63,7 @@ float cloudDensityFactor(Address a){
 #endif
 #ifdef SURV_VOLUME_COLUMN_CLOSURE
 uniform highp sampler2DArray uSceneColumns;
+uniform float uSceneMeanCloudHeight;
 const float cloudForwardFraction=.5625; // delta-Eddington f=g² for g=.75
 vec4 verticalColumn(Address a){
   return mix(angularSample4(uSceneColumns,a,a.k0),angularSample4(uSceneColumns,a,a.k1),a.t.z);
