@@ -376,7 +376,8 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
     gl.deleteProgram(program);
   }
   try{
-    for(const [type,source] of [[gl.VERTEX_SHADER,volumeVertexSource],[gl.FRAGMENT_SHADER,volumeFragmentSource]] as const){
+    const fragment=atlas.cloudDetail?volumeFragmentSource.replace('#version 300 es','#version 300 es\n#define SURV_VOLUME_DENSITY_DETAIL 1'):volumeFragmentSource;
+    for(const [type,source] of [[gl.VERTEX_SHADER,volumeVertexSource],[gl.FRAGMENT_SHADER,fragment]] as const){
       const shader=gl.createShader(type);
       if(!shader)throw new Error('Cannot allocate volume shader');
       shaders.push(shader);gl.shaderSource(shader,source);gl.compileShader(shader);
@@ -406,11 +407,22 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
       texture(5+i,gl.TEXTURE_2D_ARRAY);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA32F,lighting.width,lighting.height,lighting.depth,0,gl.RGBA,gl.FLOAT,data);
     }
+    const detailUnit=atlas.cloudDetail?(lighting?7:5):-1;
+    if(atlas.cloudDetail){
+      texture(detailUnit,gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);
+      if(gl.getExtension('OES_texture_float_linear')){
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      }
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,atlas.cloudDetail.width,atlas.cloudDetail.height,0,gl.RED,gl.FLOAT,atlas.cloudDetail.data);
+    }
     const error=gl.getError();if(error!==gl.NO_ERROR)throw new Error('Optical texture upload error '+error);
     gl.useProgram(program);
     gl.uniform1i(loc('uExtinction'),0);gl.uniform1i(loc('uScattering'),1);gl.uniform1i(loc('uRayleigh'),2);gl.uniform1i(loc('uParticleMoment'),3);gl.uniform1i(loc('uRadii'),4);
     gl.uniform1i(loc('uDirectVolume'),lighting?5:0);gl.uniform1i(loc('uDiffuseVolume'),lighting?6:0);
     gl.uniform1i(loc('uCachedLight'),lighting?1:0);
+    if(detailUnit>=0)gl.uniform1i(loc('uSceneCloudDetail'),detailUnit);
     gl.uniform3i(loc('uLightSize'),lighting?.width??atlas.width,lighting?.height??atlas.height,atlas.depth);
     gl.uniform3i(loc('uSize'),atlas.width,atlas.height,atlas.depth);gl.uniform1f(loc('uTop'),top);
     const vector=(name:string,v:Vec3)=>gl.uniform3f(loc(name),v[0],v[1],v[2]);
@@ -433,7 +445,7 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
         const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
         gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);
         gl.useProgram(program);gl.bindVertexArray(vao);
-        for(let i=0;i<textures.length;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(i===4?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,textures[i]);}
+        for(let i=0;i<textures.length;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(i===4||i===detailUnit?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,textures[i]);}
         gl.uniform2f(loc('uViewport'),w,h);gl.uniform1f(loc('uAspect'),w/h);
         gl.uniform1f(loc('uFov'),Math.tan(view.verticalFovDegrees*Math.PI/360));
         vector('uOrigin',view.origin);vector('uForward',forward);vector('uRight',right);vector('uUp',up);
