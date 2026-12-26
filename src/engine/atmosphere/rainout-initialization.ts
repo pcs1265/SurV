@@ -1,4 +1,4 @@
-import { cloudPhaseStep,saturationMassFraction } from '../../cloud-physics';
+import { cloudPhaseStep,saturationMassFraction,boundaryVaporAvailable } from '../../cloud-physics';
 import { cellThermodynamics,syncGasMass,type AtmosphericState } from './dynamics';
 
 // Reduced initialization, not a time integration: prescribe the thermal
@@ -6,10 +6,14 @@ import { cellThermodynamics,syncGasMass,type AtmosphericState } from './dynamics
 // ambient vapor, suspended parcel condensate, and the rainout reservoir.
 // The closure is inherited from the existing lifted-cloud column, not an
 // opacity adjustment. Thermal energy is set by the imposed temperature.
-export function initializeRainoutColumns(state:AtmosphericState){
+export function initializeRainoutColumns(state:AtmosphericState,activity?:Float64Array){
   const {volume:v}=state,{profile:p,mesh}=v,n=mesh.count,nz=p.input.levels;
   if(state.timeSeconds!==0||state.condensates.some(c=>c.particles.massKg.some(x=>x!==0)||c.depositedKg.some(x=>x!==0)))
     throw new RangeError('Rainout initialization requires a fresh atmosphere');
+  if(activity&&(activity.length!==n||activity.some(x=>!Number.isFinite(x)||x<0||x>1)))
+    throw new RangeError('Invalid column ascent activity');
+  // Snapshot all initial cell pressures before removing any species.
+  const initialPressure=Float64Array.from(state.sensibleJ,(_,i)=>cellThermodynamics(state,i).pressurePa/1e5);
   const temperature=Float64Array.from(state.sensibleJ,(_,i)=>cellThermodynamics(state,i).temperatureK);
   const scaleHeight=p.gasConstant*p.input.temperatureK/p.input.gravity;
   // Fraction of air occupied by ascending saturated parcels; same reduced
@@ -18,11 +22,13 @@ export function initializeRainoutColumns(state:AtmosphericState){
   const plumeFraction=.035;
   for(const c of state.condensates){
     for(let j=0;j<n;j++){
-      const boundary=c.vapor.massKg[j]/v.gasMassKg[j];
+      const referenceVapor=c.vapor.massKg[j]/v.gasMassKg[j];
+      const boundary=activity?boundaryVaporAvailable(c.species,temperature[j],initialPressure[j],p.input.molarMassKg*1000,referenceVapor,0):referenceVapor;
+      const fraction=plumeFraction*(activity?.[j]??1);
       let vapor=boundary,cloud=0;
       for(let k=0;k<nz;k++){
         const i=k*n+j,referenceMass=v.gasMassKg[i],inventory=c.vapor.massKg[i];
-        const pressure=cellThermodynamics(state,i).pressurePa/1e5;
+        const pressure=initialPressure[i];
         const saturation=saturationMassFraction(c.species,temperature[i],pressure,p.input.molarMassKg*1000);
         const dz=(p.boundaryRadiusM[k+1]-p.boundaryRadiusM[k])/scaleHeight;
         const ambient=Math.min(boundary,.60*saturation);
@@ -38,8 +44,8 @@ export function initializeRainoutColumns(state:AtmosphericState){
           vapor=next.vapor;cloud=next.condensed;
           meanVapor+=vapor/steps;meanCloud+=cloud/steps;
         }
-        const retainedVapor=Math.min(inventory,referenceMass*((1-plumeFraction)*ambient+plumeFraction*meanVapor));
-        const suspended=Math.min(inventory-retainedVapor,referenceMass*plumeFraction*meanCloud);
+        const retainedVapor=Math.min(inventory,referenceMass*((1-fraction)*ambient+fraction*meanVapor));
+        const suspended=Math.min(inventory-retainedVapor,referenceMass*fraction*meanCloud);
         const rainout=inventory-retainedVapor-suspended;
         c.vapor.massKg[i]=retainedVapor;c.particles.massKg[i]=suspended;
         c.depositedKg[j]+=rainout;
