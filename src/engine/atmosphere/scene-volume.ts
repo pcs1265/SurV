@@ -17,8 +17,8 @@ export interface SceneVolumeInput {
   temperatureContrastK?:number;
   seed?:number;
 }
-// A frozen optical snapshot for catalog scene integration. Time evolution
-// and worker publication are deliberately separate from rendering.
+// Frozen optical snapshot built in a scene worker. Time evolution is
+// deliberately separate from this initialization.
 export function createSceneVolume(input:SceneVolumeInput){
   const ratio=input.topPressureRatio??.001,t=input.temperatureC+273.15;
   const contrast=input.temperatureContrastK??8;
@@ -43,12 +43,12 @@ export function createSceneVolume(input:SceneVolumeInput){
   }else lo=hi;
   const topPressure=pressure*Math.exp(-lo);
   const {volume,optical}=volumeFromAtmosphere(input.atmosphere,input.radiusKm,input.gravity,input.temperatureC,
-    topPressure,8,16,{lapseExponent:k,minimumTemperatureK:floor});
+    topPressure,16,16,{lapseExponent:k,minimumTemperatureK:floor});
   const state=createAtmosphericState(volume,input.atmosphere.composition);
   const circulation=createCirculation(state,{rotationHours:input.rotationHours});
   relaxRadiativeTemperature(circulation,1800,1800,(d,_r,ref)=>Math.max(1,ref+contrast*d[2]));
   const activity=initialAscentActivity(volume.mesh,volume.profile.input.radiusM,input.rotationHours,
     thermo.gasConstant,contrast,input.seed??Math.round(input.radiusKm*1000));
   initializeRainoutColumns(state,activity);
-  return buildOpticalVolumeAtlas(volume,optical,32,17);
+  return buildOpticalVolumeAtlas(volume,optical,64,33);
 }
