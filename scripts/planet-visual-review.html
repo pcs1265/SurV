@@ -60,7 +60,7 @@ try{
     });
     return original(scene,camera);
   };
-  const volumeAtmosphere=volumeReview?{atmosphere:p.atmosphere,radiusKm:p.radiusKm,gravity:surfaceGravity(p),temperatureC:p.temperatureC,rotationHours:'parent' in p?p.periodHours:p.spin.periodHours}:undefined;
+  const volumeAtmosphere=volumeReview?{atmosphere:p.atmosphere,radiusKm:p.radiusKm,gravity:surfaceGravity(p),temperatureC:p.temperatureC,seed:appearance.seed,rotationHours:'parent' in p?p.periodHours:p.spin.periodHours}:undefined;
   const scene={planets:[{id:p.id,position:[0,0,0],radius:1,appearance,volumeAtmosphere}],lights:[lighting]};
   status('preparing optical tables ('+opticalResolution+')');
   await system.setScene(scene,p.id);
