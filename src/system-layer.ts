@@ -1281,7 +1281,7 @@ export function createSystemLayer(
       // Keep only one expensive physical build in flight and abandon stale scenes.
       for(const planet of world.planets){
         if(!planet.volumeAtmosphere||!(planet.volumeAtmosphere.atmosphere.pressureBar>0))continue;
-        try{volumeAtlases.set(planet.id,await prepareSceneVolume(planet.volumeAtmosphere,volumeController.signal));}
+        try{volumeAtlases.set(planet.id,await prepareSceneVolume({...planet.volumeAtmosphere,appearance:planet.appearance},volumeController.signal));}
         catch(error){if(!volumeController.signal.aborted)console.warn('Volume build unavailable; using stable renderer for '+planet.id,error);}
         if(revision!==sceneRevision)return;
       }
