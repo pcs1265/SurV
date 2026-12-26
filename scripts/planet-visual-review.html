@@ -138,16 +138,29 @@ try{
       }
     }
     if(compareReview){
-      const frameTimes=()=>{
+      // Use the same complete camera sweep to warm every program/target
+      // variant. Synchronize with a readback after each measured draw,
+      // not just submission; report spikes separately from the median.
+      const frameTimes=async()=>{
         const poses=[0,.08,.16,.24,.32,.40].map(a=>({...view,position:[3.15*Math.sin(a),0,3.15*Math.cos(a)]}));
-        draw(poses[0],true);draw(poses[1],true);
-        const times=poses.slice(2).map(p=>{const start=performance.now();draw(p,true);return performance.now()-start;});
-        const sorted=[...times].sort((a,b)=>a-b);
-        return {times,median:(sorted[1]+sorted[2])*.5};
+        const pixel=new Uint8Array(4);
+        const completedDraw=p=>{
+          draw(p,true);
+          gl.readPixels(w>>1,h>>1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+          if(gl.getError()!==gl.NO_ERROR)throw Error('Frame timing readback failed');
+        };
+        for(const p of poses){completedDraw(p);await pause(0);}
+        const times=[];
+        for(let pass=0;pass<2;pass++)for(const p of poses){
+          const start=performance.now();completedDraw(p);times.push(performance.now()-start);
+          await pause(0);
+        }
+        const sorted=[...times].sort((a,b)=>a-b),median=(sorted[5]+sorted[6])*.5;
+        return {times,median,p90:sorted[10],maximum:sorted[11]};
       };
       // Render a fresh normal frame after restoring the diagnostic shader.
       draw(view,true);
-      const volumeTiming=frameTimes();
+      const volumeTiming=await frameTimes();
       const volumeBakes=lightBakes;
       status('preparing stable comparison');
       await system.setScene({...scene,planets:scene.planets.map(p=>({...p,volumeAtmosphere:undefined}))},id);
@@ -165,10 +178,13 @@ try{
         values.sort((a,b)=>a-b);return values[Math.floor(.9*(values.length-1))];
       };
       const brightnessRatio=volumeDayPixels?brightQuantile(volumeDayPixels)/brightQuantile(stablePixels):1;
-      const stableTiming=frameTimes(),ratio=volumeTiming.median/stableTiming.median;
+      const stableTiming=await frameTimes(),ratio=volumeTiming.median/stableTiming.median;
       const metrics={mobilePolicy:mobileReview,volumeTiming,stableTiming,ratio,surfaceFraction,volumeBakes,diffuseBakes,brightnessRatio};
       window.planetVisualMetrics=metrics;
       console.log('ATMOSPHERE_COMPARISON '+JSON.stringify(metrics));
+      // Never accept a comparison if the baseline is dominated by cold
+      // compilation or background stalls. Such a run is inconclusive.
+      if(stableTiming.p90>Math.max(250,stableTiming.median*8))throw Error('Unstable baseline timing; comparison inconclusive');
       if(!Number.isFinite(ratio)||ratio>1.5)throw Error('Volume frame time exceeds 150% of stable: '+ratio.toFixed(3));
       if(!Number.isFinite(brightnessRatio)||brightnessRatio<.75)throw Error('Bright disk regions are too dark relative to stable: '+brightnessRatio.toFixed(3));
     }
