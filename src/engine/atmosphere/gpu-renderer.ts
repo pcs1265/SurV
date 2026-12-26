@@ -92,6 +92,24 @@ vec3 directLightFor(vec3 p,vec3 sun,bool cached){
   return exp(-lightInterval(p,sun,a,split,pivot)-lightInterval(p,sun,split,b,pivot));
 }
 vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
+#ifdef SURV_VOLUME_SCENE_CACHE
+uniform highp sampler2D uSceneDirect;
+vec3 packedLightLayer(Address a,int layer,int source){
+  int offset=(source*uSize.z+layer)*uSize.y;
+  vec3 p=texelFetch(uSceneDirect,ivec2(a.lo.x,a.lo.y+offset),0).rgb;
+  vec3 q=texelFetch(uSceneDirect,ivec2(a.hi.x,a.lo.y+offset),0).rgb;
+  vec3 r=texelFetch(uSceneDirect,ivec2(a.lo.x,a.hi.y+offset),0).rgb;
+  vec3 s=texelFetch(uSceneDirect,ivec2(a.hi.x,a.hi.y+offset),0).rgb;
+  return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
+}
+vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
+  float a,b,pivot;bool ground;
+  if(!clipRay(p,sun,a,b,pivot,ground))return vec3(1.0);
+  if(ground)return vec3(0.0);
+  Address addr=addressOf(p);
+  return clamp(mix(packedLightLayer(addr,addr.k0,source),packedLightLayer(addr,addr.k1,source),addr.t.z),vec3(0.0),vec3(1.0));
+}
+#endif
 vec3 directionalScatter(Address a,float mu){
   vec3 scatter=field(uScattering,a);
   vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
@@ -100,7 +118,7 @@ vec3 directionalScatter(Address a,float mu){
   vec3 hg=(1.0-g*g)/(4.0*volumePI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
   return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
-void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,inout vec3 tr,inout vec3 L){
+void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,int sourceIndex,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
     if(i>=uViewSteps)break;
@@ -117,7 +135,11 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
       vec3 scatter=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0));
       vec3 source=vec3(0.0);
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
-        source=scatter*directLightFor(p,sun,cached);
+        #ifdef SURV_VOLUME_SCENE_CACHE
+          source=scatter*sceneDirectLight(p,sun,sourceIndex);
+        #else
+          source=scatter*directLightFor(p,sun,cached);
+        #endif
         if(cached)source+=field(uDiffuseVolume,addressFor(p,uLightSize));
       }
       L+=tr*source*irradiance*w*ds;
@@ -127,7 +149,26 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
   }
 }
 void viewInterval(vec3 origin,vec3 dir,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
-  viewIntervalFor(origin,dir,a,b,pivot,uSun,uIrradiance,uCachedLight,tr,L);
+  viewIntervalFor(origin,dir,a,b,pivot,uSun,uIrradiance,uCachedLight,0,tr,L);
+}
+`;
+// Bake stellar transmission once per volume texel, not per view sample.
+// Rows pack latitude, radial layer, and the independent stellar source.
+export const volumeSceneLightBakeGLSL=`
+${volumeTransportGLSL}
+uniform vec3 uSceneSun[2];
+uniform int uSceneSunCount;
+out vec4 volumeLightOut;
+void main(){
+  int x=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
+  int source=row/(uSize.y*uSize.z);
+  int k=(row/uSize.y)%uSize.z,y=row%uSize.y;
+  if(source>=uSceneSunCount){volumeLightOut=vec4(0.0);return;}
+  float lat=(float(y)/float(uSize.y-1)-0.5)*volumePI;
+  float lon=float(x)/float(uSize.x)*2.0*volumePI;
+  float cy=(y==0||y==uSize.y-1)?0.0:cos(lat);
+  vec3 p=(1.0+altitude(k))*vec3(cy*cos(lon),sin(lat),cy*sin(lon));
+  volumeLightOut=vec4(directLightFor(p,uSceneSun[source],false),1.0);
 }
 `;
 export const volumeFragmentSource=`#version 300 es
