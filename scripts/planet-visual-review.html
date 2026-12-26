@@ -50,12 +50,13 @@ try{
   const light=createStellarLight(star,[-100,40,100]);
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
-  let weatherReady=false,volumeReady=false;
+  let weatherReady=false,volumeReady=false,lightBakes=0;
   renderer.render=(scene,camera)=>{
     scene.traverseVisible(object=>{
       const u=object.material?.uniforms;
       if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
-      if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&u?.uExtinction?.value&&u.uTop.value>0&&u.atmosphereLayerCount.value===0&&!u.scatteringAtlas.value)volumeReady=true;
+      if(object.material?.fragmentShader?.includes('volumeLightOut=vec4(directLightFor'))lightBakes++;
+      if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&object.material?.defines?.SURV_VOLUME_SCENE_CACHE===1&&u?.uSceneDirect?.value&&u?.uExtinction?.value&&u.uTop.value>0&&u.atmosphereLayerCount.value===0&&!u.scatteringAtlas.value)volumeReady=true;
     });
     return original(scene,camera);
   };
@@ -91,8 +92,12 @@ try{
   }
   if(volumeReview){
     capture(id+'-volume-day',view,true);
+    const firstBakes=lightBakes;
+    if(firstBakes!==1)throw Error('Expected one stellar cache bake, got '+firstBakes);
+    const start=performance.now();
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
-    status('PASS: physical volume system-layer + HDR');
+    if(lightBakes!==firstBakes)throw Error('Camera move invalidated stellar cache');
+    status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+(performance.now()-start).toFixed(1)+' ms');
   }else if(geology){
     for(const [name,position] of Object.entries({
       front:[-2.14,.856,2.14],side:[2.2,0,2.2],back:[3.1,-.4,.2],
