@@ -196,6 +196,8 @@ function createPlanetMesh(
   drawAtlas: (material: ShaderMaterial, target: WebGLRenderTarget) => void,
 ) {
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  const linearVolume=renderer.extensions.has('OES_texture_float_linear');
+  const volumeFilterDefines:Record<string,number>={SURV_VOLUME_LINEAR_PACKED:1,...(linearVolume?{SURV_VOLUME_LINEAR_OPTICAL:1}:{})};
   const targets = targetRegistryFor(renderer);
   const eclipses = createEclipseFrame();
   const optics = {
@@ -259,11 +261,11 @@ function createPlanetMesh(
     glslVersion: GLSL3, depthTest: false, depthWrite: false,
   });
   const volumeLightMaterial=new ShaderMaterial({
-    uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneLightBakeGLSL,
+    defines:volumeFilterDefines,uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneLightBakeGLSL,
     glslVersion:GLSL3,depthTest:false,depthWrite:false,
   });
   const volumeDiffuseMaterial=new ShaderMaterial({
-    uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneDiffuseBakeGLSL,
+    defines:volumeFilterDefines,uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneDiffuseBakeGLSL,
     glslVersion:GLSL3,depthTest:false,depthWrite:false,
   });
   let volumeDiffuseTarget:WebGLRenderTarget|undefined;
@@ -354,7 +356,8 @@ function createPlanetMesh(
       Math.max(a.width,a.height,2*Math.min(a.height,25)*a.depth)>renderer.capabilities.maxTextureSize)throw new RangeError('Volume exceeds GPU limits');
     const array=(data:Float32Array)=>{
       const t=new DataArrayTexture(data,a.width,a.height,a.depth);
-      t.type=FloatType;t.format=RGBAFormat;t.minFilter=t.magFilter=NearestFilter;
+      t.type=FloatType;t.format=RGBAFormat;t.minFilter=t.magFilter=linearVolume?LinearFilter:NearestFilter;
+      t.wrapS=RepeatWrapping;
       t.generateMipmaps=false;t.needsUpdate=true;return t;
     };
     optics.uExtinction.value=array(a.extinction);optics.uScattering.value=array(a.scattering);
@@ -639,7 +642,8 @@ function createPlanetMesh(
       const defines = planetPassDefines(layers, gasGiant, !volumeSnapshot && optics.atmosphereRadius.value > 1, !volumeSnapshot && Boolean(magnetic?.diffuseEmission));
       if(volumeSnapshot){defines.surface.SURV_VOLUME_TRANSPORT=1;defines.bake.SURV_VOLUME_TRANSPORT=1;
         defines.surface.SURV_VOLUME_SCENE_CACHE=1;defines.bake.SURV_VOLUME_SCENE_CACHE=1;
-        defines.surface.SURV_VOLUME_SCENE_DIFFUSE=1;defines.bake.SURV_VOLUME_SCENE_DIFFUSE=1;}
+        defines.surface.SURV_VOLUME_SCENE_DIFFUSE=1;defines.bake.SURV_VOLUME_SCENE_DIFFUSE=1;
+        Object.assign(defines.surface,volumeFilterDefines);Object.assign(defines.bake,volumeFilterDefines);}
       if(gasBoundary)defines.surface.SURV_VOLUME_GAS_BOUNDARY=1;
       function updateDefines(material: ShaderMaterial, next: Record<string, number>) {
         if (JSON.stringify(material.defines) === JSON.stringify(next)) return;
@@ -663,7 +667,7 @@ function createPlanetMesh(
       elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
-      version: number, bodies: Iterable<{ group: Group }>,
+      version: number, bodies: Iterable<{ group: Group }>,volumeConstrained=constrained,
     ) {
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -733,10 +737,10 @@ function createPlanetMesh(
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
       if(volumeSnapshot){
-        optics.uLightSize.value.set([Math.min(volumeSnapshot.width,constrained?32:48),Math.min(volumeSnapshot.height,constrained?17:25),volumeSnapshot.depth]);
-        optics.uSceneDiffuseSize.value.set([constrained?16:24,constrained?9:13,volumeSnapshot.depth]);
-        optics.uViewSteps.value=constrained?16:24;optics.uLightSteps.value=constrained?12:16;
-        lightAngleTolerance=constrained?.5:.25;
+        optics.uLightSize.value.set([Math.min(volumeSnapshot.width,volumeConstrained?32:48),Math.min(volumeSnapshot.height,volumeConstrained?17:25),volumeSnapshot.depth]);
+        optics.uSceneDiffuseSize.value.set([volumeConstrained?16:24,volumeConstrained?9:13,volumeSnapshot.depth]);
+        optics.uViewSteps.value=volumeConstrained?12:24;optics.uLightSteps.value=volumeConstrained?12:16;
+        lightAngleTolerance=volumeConstrained?.5:.25;
         optics.uSceneSunCount.value=Math.min(2,lights.length);
         for(let source=0;source<optics.uSceneSunCount.value;source++)optics.uSceneSun.value[source].copy(optics.bodySunDirection.value[source]);
         optics.uSun.value.copy(optics.bodySunDirection.value[0]);
@@ -744,7 +748,7 @@ function createPlanetMesh(
         optics.uIrradiance.value.copy(optics.sunlight.value[0]).multiplyScalar(Math.PI);
       }
       if (optics.scatteringShellCount.value > 0) {
-        const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value,volumeSnapshot?(constrained?512:768):1536);
+        const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value,volumeSnapshot?(volumeConstrained?384:768):1536);
         atlas ??= new WebGLRenderTarget(1, 1, {
           count: 4, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
@@ -781,7 +785,7 @@ function createPlanetMesh(
         const [lightWidth,lightHeight,depth]=optics.uLightSize.value;
         const height=lightHeight*depth*2;
         volumeLightTarget??=new WebGLRenderTarget(lightWidth,height,{
-          depthBuffer:false,minFilter:NearestFilter,magFilter:NearestFilter,
+          depthBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,wrapS:RepeatWrapping,
           ...(halfFloat?{type:HalfFloatType}:{})
         });
         if(volumeLightTarget.width!==lightWidth||volumeLightTarget.height!==height){
@@ -790,7 +794,7 @@ function createPlanetMesh(
         const [diffuseWidth,diffuseHeight,diffuseDepth]=optics.uSceneDiffuseSize.value;
         const diffuseRows=diffuseHeight*diffuseDepth*2;
         volumeDiffuseTarget??=new WebGLRenderTarget(diffuseWidth,diffuseRows,{
-          depthBuffer:false,minFilter:NearestFilter,magFilter:NearestFilter,
+          depthBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,wrapS:RepeatWrapping,
           ...(halfFloat?{type:HalfFloatType}:{})
         });
         if(volumeDiffuseTarget.width!==diffuseWidth||volumeDiffuseTarget.height!==diffuseRows){
@@ -1550,7 +1554,7 @@ export function createSystemLayer(
                   : screenRadius < 128 ? largeGeometry : geometry, proxy);
                 body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
                   screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
-                  eclipseVersion, bodies.values());
+                  eclipseVersion, bodies.values(),constrained||coarsePointer.matches);
                 if(priorityDemand&&priorityDemand.terrain!=='gas'){
                   priorityDemand.view=body.textureViewDirection(perspective);
                   if (virtualTerrain) {
