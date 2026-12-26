@@ -1,3 +1,5 @@
+import { createCloudColumn } from '../../cloud-field';
+import type { PlanetAppearance } from '../../space-scene';
 import { gasThermodynamics,type PlanetAtmosphere } from '../../atmosphere';
 import { volumeFromAtmosphere } from './volume';
 import { createAtmosphericState } from './dynamics';
@@ -16,6 +18,7 @@ export interface SceneVolumeInput {
   // Explicit experimental initial temperature perturbation. No cloud mask.
   temperatureContrastK?:number;
   seed?:number;
+  appearance?:PlanetAppearance;
 }
 // Frozen optical snapshot built in a scene worker. Time evolution is
 // deliberately separate from this initialization.
@@ -42,13 +45,20 @@ export function createSceneVolume(input:SceneVolumeInput){
     for(let i=0;i<64;i++){const mid=(lo+hi)/2;if(required(mid)>binding*.5)hi=mid;else lo=mid;}
   }else lo=hi;
   const topPressure=pressure*Math.exp(-lo);
+  const resolution=input.appearance?24:16;
   const {volume,optical}=volumeFromAtmosphere(input.atmosphere,input.radiusKm,input.gravity,input.temperatureC,
-    topPressure,16,16,{lapseExponent:k,minimumTemperatureK:floor});
+    topPressure,resolution,16,{lapseExponent:k,minimumTemperatureK:floor});
   const state=createAtmosphericState(volume,input.atmosphere.composition);
   const circulation=createCirculation(state,{rotationHours:input.rotationHours});
   relaxRadiativeTemperature(circulation,1800,1800,(d,_r,ref)=>Math.max(1,ref+contrast*d[2]));
   const activity=initialAscentActivity(volume.mesh,volume.profile.input.radiusM,input.rotationHours,
     thermo.gasConstant,contrast,input.seed??Math.round(input.radiusKm*1000));
-  initializeRainoutColumns(state,activity);
-  return buildOpticalVolumeAtlas(volume,optical,64,33);
+  if(input.appearance){
+    const layers=input.appearance.atmosphere?.layers?.filter(layer=>layer.kind==='cloud')??[];
+    const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing():undefined;
+    if(column&&column.mesh!==volume.mesh)throw new Error('Physical cloud forcing grid mismatch');
+    const forcing=new Map(column?.species.map(driver=>[driver.species,driver])??[]);
+    initializeRainoutColumns(state,activity,forcing);
+  }else initializeRainoutColumns(state,activity);
+  return buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
 }
