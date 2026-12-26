@@ -1060,8 +1060,14 @@ const surfaceMain = /* glsl */ `
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
       float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source, shadowPixelSize);
       if (lit <= 0.) continue;
-      #ifndef SURV_VOLUME_TRANSPORT
-      if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
+      #ifdef SURV_VOLUME_SCENE_DIFFUSE
+        // First-order sky mean is over the full sphere; at the opaque lower
+        // boundary only the upper hemisphere contributes. Isotropic upper
+        // hemisphere closure gives E ~= 2*pi*J.
+        vec3 skyPoint=normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6));
+        illumination+=lit*sunlight[source]*(2.0*volumePI)*sceneDiffuseMean(skyPoint,source);
+      #elif !defined(SURV_VOLUME_TRANSPORT)
+        if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
       #endif
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = lit * sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
