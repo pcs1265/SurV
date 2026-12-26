@@ -38,11 +38,16 @@ Address addressFor(vec3 p,ivec3 size){
 }
 Address addressOf(vec3 p){return addressFor(p,uSize);}
 vec3 angularSample(sampler2DArray tex,Address a,int k){
+  #ifdef SURV_VOLUME_LINEAR_OPTICAL
+    vec2 uv=(vec2(a.lo)+a.t.xy+.5)/vec2(textureSize(tex,0).xy);
+    return textureLod(tex,vec3(uv,float(k)),0.0).rgb;
+  #else
   vec3 p=texelFetch(tex,ivec3(a.lo,k),0).rgb;
   vec3 q=texelFetch(tex,ivec3(a.hi.x,a.lo.y,k),0).rgb;
   vec3 r=texelFetch(tex,ivec3(a.lo.x,a.hi.y,k),0).rgb;
   vec3 s=texelFetch(tex,ivec3(a.hi,k),0).rgb;
   return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
+  #endif
 }
 vec3 field(sampler2DArray tex,Address a){
   return mix(angularSample(tex,a,a.k0),angularSample(tex,a,a.k1),a.t.z);
@@ -96,39 +101,56 @@ vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
 uniform highp sampler2D uSceneDirect;
 vec3 packedSceneLayer(sampler2D tex,ivec3 size,Address a,int layer,int source){
   int offset=(source*size.z+layer)*size.y;
+  #ifdef SURV_VOLUME_LINEAR_PACKED
+    vec2 uv=(vec2(a.lo)+a.t.xy+vec2(.5,float(offset)+.5))/vec2(textureSize(tex,0));
+    return textureLod(tex,uv,0.0).rgb;
+  #else
   vec3 p=texelFetch(tex,ivec2(a.lo.x,a.lo.y+offset),0).rgb;
   vec3 q=texelFetch(tex,ivec2(a.hi.x,a.lo.y+offset),0).rgb;
   vec3 r=texelFetch(tex,ivec2(a.lo.x,a.hi.y+offset),0).rgb;
   vec3 s=texelFetch(tex,ivec2(a.hi.x,a.hi.y+offset),0).rgb;
   return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
+  #endif
 }
-vec3 packedSceneField(sampler2D tex,ivec3 size,vec3 p,int source){
-  Address a=addressFor(p,size);
+// All packed grids share the same radial table. Reconstruct angular
+// indices from the optical address, avoiding repeated atan/asin and search.
+Address remapSceneAddress(Address a,ivec3 size){
+  vec2 xy=(vec2(a.lo)+a.t.xy)*vec2(float(size.x)/float(uSize.x),float(size.y-1)/float(uSize.y-1));
+  xy.y=clamp(xy.y,0.0,float(size.y-1));
+  ivec2 lo=ivec2(min(int(floor(xy.x)),size.x-1),int(floor(xy.y)));
+  ivec2 hi=ivec2((lo.x+1)%size.x,min(lo.y+1,size.y-1));
+  return Address(lo,hi,a.k0,a.k1,vec3(fract(xy),a.t.z));
+}
+vec3 packedSceneField(sampler2D tex,ivec3 size,Address opticalAddress,int source){
+  Address a=remapSceneAddress(opticalAddress,size);
   return mix(packedSceneLayer(tex,size,a,a.k0,source),packedSceneLayer(tex,size,a,a.k1,source),a.t.z);
 }
+vec3 sceneDirectLightAddress(vec3 p,vec3 sun,int source,Address a){
+  float along=dot(p,sun);
+  if(along<0.0&&dot(p,p)-along*along<1.0)return vec3(0.0);
+  return clamp(packedSceneField(uSceneDirect,uLightSize,a,source),vec3(0.0),vec3(1.0));
+}
 vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
-  float a,b,pivot;bool ground;
-  if(!clipRay(p,sun,a,b,pivot,ground))return vec3(1.0);
-  if(ground)return vec3(0.0);
-  return clamp(packedSceneField(uSceneDirect,uLightSize,p,source),vec3(0.0),vec3(1.0));
+  return sceneDirectLightAddress(p,sun,source,addressOf(p));
 }
 #endif
 #ifdef SURV_VOLUME_SCENE_DIFFUSE
 uniform highp sampler2D uSceneDiffuse;
 uniform ivec3 uSceneDiffuseSize;
-vec3 sceneDiffuseMean(vec3 p,int source){
-  vec3 encoded=clamp(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,p,source),vec3(0.0),vec3(.9999));
+vec3 sceneDiffuseMeanAddress(Address a,int source){
+  vec3 encoded=clamp(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,a,source),vec3(0.0),vec3(.9999));
   return encoded/(1.0-encoded);
 }
+vec3 sceneDiffuseMean(vec3 p,int source){return sceneDiffuseMeanAddress(addressOf(p),source);}
 #endif
-vec3 directionalScatter(Address a,float mu){
-  vec3 scatter=field(uScattering,a);
+vec3 directionalScatterFrom(Address a,float mu,vec3 scatter){
   vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
   vec3 particles=max(vec3(0.0),scatter-molecular);
   vec3 g=clamp(field(uParticleMoment,a)/max(particles,vec3(1e-30)),vec3(-0.95),vec3(0.95));
   vec3 hg=(1.0-g*g)/(4.0*volumePI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
   return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
+vec3 directionalScatter(Address a,float mu){return directionalScatterFrom(a,mu,field(uScattering,a));}
 void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,int sourceIndex,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
@@ -143,13 +165,14 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
     // Stable thin-segment evaluation of (1-exp(-tau))/tau.
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-0.5*tau,lessThan(tau,vec3(1e-3)));
     if(uMode!=1){
-      vec3 scatter=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0));
+      vec3 localScatter=field(uScattering,addr);
+      vec3 scatter=directionalScatterFrom(addr,clamp(dot(dir,sun),-1.0,1.0),localScatter);
       vec3 source=vec3(0.0);
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
         #ifdef SURV_VOLUME_SCENE_CACHE
-          source=scatter*sceneDirectLight(p,sun,sourceIndex);
+          source=scatter*sceneDirectLightAddress(p,sun,sourceIndex,addr);
           #ifdef SURV_VOLUME_SCENE_DIFFUSE
-            source+=field(uScattering,addr)*sceneDiffuseMean(p,sourceIndex);
+            source+=localScatter*sceneDiffuseMeanAddress(addr,sourceIndex);
           #endif
         #else
           source=scatter*directLightFor(p,sun,cached);
@@ -204,7 +227,7 @@ void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,fl
     Address addr=addressOf(p);
     vec3 tau=field(uExtinction,addr)*ds,through=exp(-tau);
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
-    vec3 sourceRadiance=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLight(p,sun,source);
+    vec3 sourceRadiance=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
     L+=tr*sourceRadiance*w*ds;tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
   }
