@@ -1,6 +1,7 @@
 import { gasThermodynamics,type PlanetAtmosphere } from '../../atmosphere';
 import { volumeFromAtmosphere } from './volume';
 import { createAtmosphericState } from './dynamics';
+import { initialAscentActivity } from './initial-ascent';
 import { initializeRainoutColumns } from './rainout-initialization';
 import { createCirculation,relaxRadiativeTemperature } from './circulation';
 import { buildOpticalVolumeAtlas } from './optical-atlas';
@@ -14,6 +15,7 @@ export interface SceneVolumeInput {
   topPressureRatio?:number;
   // Explicit experimental initial temperature perturbation. No cloud mask.
   temperatureContrastK?:number;
+  seed?:number;
 }
 // A frozen optical snapshot for catalog scene integration. Time evolution
 // and worker publication are deliberately separate from rendering.
@@ -45,6 +47,8 @@ export function createSceneVolume(input:SceneVolumeInput){
   const state=createAtmosphericState(volume,input.atmosphere.composition);
   const circulation=createCirculation(state,{rotationHours:input.rotationHours});
   relaxRadiativeTemperature(circulation,1800,1800,(d,_r,ref)=>Math.max(1,ref+contrast*d[2]));
-  initializeRainoutColumns(state);
+  const activity=initialAscentActivity(volume.mesh,volume.profile.input.radiusM,input.rotationHours,
+    thermo.gasConstant,contrast,input.seed??Math.round(input.radiusKm*1000));
+  initializeRainoutColumns(state,activity);
   return buildOpticalVolumeAtlas(volume,optical,32,17);
 }
