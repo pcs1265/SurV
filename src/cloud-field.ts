@@ -47,6 +47,11 @@ export function createCloudColumn(layers: readonly Layer[], seed: number, planet
   }
   let age = 0;
   return {
+    // Export physical initialization inputs, never the rendered opacity atlas.
+    initialVolumeForcing(){
+      updateWind(true,0);
+      return {mesh:circulation.mesh,species:fields.map(field=>field.volumeForcing())};
+    },
     step(tick: number) {
       if (age % windInterval === 0) updateWind(age === 0,tick);
       age++;
@@ -284,6 +289,11 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
   let lastTick=0;
   return {
     addPotential, stream, eddyScale, updateSupply,
+    volumeForcing(){
+      return {species:p.species,
+        activity:Float64Array.from(ascentField,(lift,i)=>clamp(lift*humidityField[i]*clamp(.72+.14*surfaceSupply[i]))),
+        boundaryVapor:Float64Array.from(boundaryVapor,x=>x*qScale)};
+    },
     massBudget(){const airborne=vapor.reduce((sum,v,i)=>sum+(v+cloud[i])*mesh.area[i],0);return {initialMass,suppliedMass,precipitatedMass,airborne,residual:initialMass+suppliedMass-precipitatedMass-airborne};},
     step(tick:number){
       lastTick=tick;
