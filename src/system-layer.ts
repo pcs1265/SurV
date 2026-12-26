@@ -1,4 +1,4 @@
-import { volumeSceneLightBakeGLSL } from './engine/atmosphere/gpu-renderer';
+import { volumeSceneLightBakeGLSL,volumeSceneDiffuseBakeGLSL } from './engine/atmosphere/gpu-renderer';
 import { prepareSceneVolume } from './engine/atmosphere/scene-volume-client';
 import type { OpticalVolumeAtlas } from './engine/atmosphere/optical-atlas';
 import { deckReflectance } from './cloud-climate';
@@ -205,6 +205,7 @@ function createPlanetMesh(
     uRayleigh:{value:null as DataArrayTexture|null},uParticleMoment:{value:null as DataArrayTexture|null},
     uDirectVolume:{value:null as DataArrayTexture|null},uDiffuseVolume:{value:null as DataArrayTexture|null},
     uRadii:{value:null as DataTexture|null},uSize:{value:new Int32Array(3)},uLightSize:{value:new Int32Array(3)},
+    uSceneDiffuse:{value:null as Texture|null},uSceneDiffuseSize:{value:new Int32Array(3)},
     uSceneDirect:{value:null as Texture|null},uSceneSun:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},uSceneSunCount:{value:0},
     uCachedLight:{value:false},uTop:{value:0},uSun:{value:new Vector3(0,0,1)},uIrradiance:{value:new Vector3()},
     uViewSteps:{value:24},uLightSteps:{value:12},uMode:{value:0},
@@ -261,6 +262,11 @@ function createPlanetMesh(
     uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneLightBakeGLSL,
     glslVersion:GLSL3,depthTest:false,depthWrite:false,
   });
+  const volumeDiffuseMaterial=new ShaderMaterial({
+    uniforms:optics,vertexShader:atmosphereBakeVertex,fragmentShader:volumeSceneDiffuseBakeGLSL,
+    glslVersion:GLSL3,depthTest:false,depthWrite:false,
+  });
+  let volumeDiffuseTarget:WebGLRenderTarget|undefined;
   let volumeLightTarget:WebGLRenderTarget|undefined;
   let volumeLightKey:string|undefined;
   let bakedVolumeSun:Vector3[]=[];
@@ -333,6 +339,8 @@ function createPlanetMesh(
   let volumeSnapshot:OpticalVolumeAtlas|undefined;
   function releaseVolume(){
     if(volumeLightTarget)targets.release(volumeLightTarget);
+    if(volumeDiffuseTarget)targets.release(volumeDiffuseTarget);
+    volumeDiffuseTarget=undefined;optics.uSceneDiffuse.value=null;
     volumeLightTarget=undefined;volumeLightKey=undefined;bakedVolumeSun=[];optics.uSceneDirect.value=null;
     for(const u of [optics.uExtinction,optics.uScattering,optics.uRayleigh,optics.uParticleMoment,optics.uRadii]){
       u.value?.dispose();u.value=null;
@@ -389,6 +397,7 @@ function createPlanetMesh(
     proxyAtmosphere.dispose();
     atlasMaterial.dispose();
     volumeLightMaterial.dispose();
+    volumeDiffuseMaterial.dispose();
     releaseAtlas();
   }
 
@@ -629,7 +638,8 @@ function createPlanetMesh(
       }
       const defines = planetPassDefines(layers, gasGiant, !volumeSnapshot && optics.atmosphereRadius.value > 1, !volumeSnapshot && Boolean(magnetic?.diffuseEmission));
       if(volumeSnapshot){defines.surface.SURV_VOLUME_TRANSPORT=1;defines.bake.SURV_VOLUME_TRANSPORT=1;
-        defines.surface.SURV_VOLUME_SCENE_CACHE=1;defines.bake.SURV_VOLUME_SCENE_CACHE=1;}
+        defines.surface.SURV_VOLUME_SCENE_CACHE=1;defines.bake.SURV_VOLUME_SCENE_CACHE=1;
+        defines.surface.SURV_VOLUME_SCENE_DIFFUSE=1;defines.bake.SURV_VOLUME_SCENE_DIFFUSE=1;}
       if(gasBoundary)defines.surface.SURV_VOLUME_GAS_BOUNDARY=1;
       function updateDefines(material: ShaderMaterial, next: Record<string, number>) {
         if (JSON.stringify(material.defines) === JSON.stringify(next)) return;
@@ -724,6 +734,7 @@ function createPlanetMesh(
       }
       if(volumeSnapshot){
         optics.uLightSize.value.set([Math.min(volumeSnapshot.width,constrained?32:48),Math.min(volumeSnapshot.height,constrained?17:25),volumeSnapshot.depth]);
+        optics.uSceneDiffuseSize.value.set([constrained?16:24,constrained?9:13,volumeSnapshot.depth]);
         optics.uViewSteps.value=constrained?16:24;optics.uLightSteps.value=constrained?12:16;
         lightAngleTolerance=constrained?.5:.25;
         optics.uSceneSunCount.value=Math.min(2,lights.length);
@@ -776,16 +787,28 @@ function createPlanetMesh(
         if(volumeLightTarget.width!==lightWidth||volumeLightTarget.height!==height){
           volumeLightTarget.setSize(lightWidth,height);volumeLightKey=undefined;
         }
+        const [diffuseWidth,diffuseHeight,diffuseDepth]=optics.uSceneDiffuseSize.value;
+        const diffuseRows=diffuseHeight*diffuseDepth*2;
+        volumeDiffuseTarget??=new WebGLRenderTarget(diffuseWidth,diffuseRows,{
+          depthBuffer:false,minFilter:NearestFilter,magFilter:NearestFilter,
+          ...(halfFloat?{type:HalfFloatType}:{})
+        });
+        if(volumeDiffuseTarget.width!==diffuseWidth||volumeDiffuseTarget.height!==diffuseRows){
+          volumeDiffuseTarget.setSize(diffuseWidth,diffuseRows);volumeLightKey=undefined;
+        }
         const currentSun=optics.uSceneSun.value.slice(0,optics.uSceneSunCount.value);
-        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,optics.uLightSteps.value,currentSun.length]);
+        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,diffuseWidth,diffuseRows,optics.uLightSteps.value,currentSun.length]);
         const minDot=Math.cos(lightAngleTolerance*Math.PI/180);
         const moved=currentSun.some((v,i)=>!bakedVolumeSun[i]||v.dot(bakedVolumeSun[i])<minDot);
-        if(lightKey!==volumeLightKey||moved||targets.version(volumeLightTarget)===undefined){
+        if(lightKey!==volumeLightKey||moved||targets.version(volumeLightTarget)===undefined||targets.version(volumeDiffuseTarget)===undefined){
           drawAtlas(volumeLightMaterial,volumeLightTarget);
+          optics.uSceneDirect.value=volumeLightTarget.texture;
+          drawAtlas(volumeDiffuseMaterial,volumeDiffuseTarget);
           volumeLightKey=lightKey;bakedVolumeSun=currentSun.map(v=>v.clone());
           atlasKey=undefined;
         }
         optics.uSceneDirect.value=volumeLightTarget.texture;
+        optics.uSceneDiffuse.value=volumeDiffuseTarget.texture;
       }
       const key = transportInputKey(atlasMaterial.uniforms, atlasMaterial.defines);
       if (key === undefined || key !== atlasKey || targets.version(atlas) === undefined) {
