@@ -50,7 +50,10 @@ function exactDirect(a:OpticalVolumeAtlas,p:Vec3,sun:Vec3,steps:number):RGB{
   if(exitDistance(p,sun,top).ground)return tau;
   traverse(p,sun,top,steps,(q,ds)=>{
     const b=opticalAtlasAddress(a,q);
-    if(b)for(let c=0;c<3;c++)tau[c]+=sampleAtlasChannel(a,a.extinction,b,c)*ds;
+    if(b){
+      const detail=a.cloudDetail?sampleNormalizedOpticalAtlas(a,q).extinction:undefined;
+      for(let c=0;c<3;c++)tau[c]+=(detail?.[c]??sampleAtlasChannel(a,a.extinction,b,c))*ds;
+    }
     if(Math.min(...tau)>20)return false;
   });
   return tau.map(x=>Math.exp(-x)) as RGB;
