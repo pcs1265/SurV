@@ -208,6 +208,7 @@ function createPlanetMesh(
     uDirectVolume:{value:null as DataArrayTexture|null},uDiffuseVolume:{value:null as DataArrayTexture|null},
     uRadii:{value:null as DataTexture|null},uSize:{value:new Int32Array(3)},uLightSize:{value:new Int32Array(3)},
     uSceneCloudDetail:{value:null as DataTexture|null},
+    uSceneDiffuseBase:{value:null as Texture|null},uSceneDiffusePrevious:{value:null as Texture|null},uSceneDiffuseHigherOrder:{value:false},
     uSceneDiffuse:{value:null as Texture|null},uSceneDiffuseSize:{value:new Int32Array(3)},
     uSceneDirect:{value:null as Texture|null},uSceneSun:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},uSceneSunCount:{value:0},
     uCachedLight:{value:false},uTop:{value:0},uSun:{value:new Vector3(0,0,1)},uIrradiance:{value:new Vector3()},
@@ -270,6 +271,8 @@ function createPlanetMesh(
     glslVersion:GLSL3,depthTest:false,depthWrite:false,
   });
   let volumeDiffuseTarget:WebGLRenderTarget|undefined;
+  let volumeDiffuseScratch:WebGLRenderTarget|undefined,volumeDiffuseExtra:WebGLRenderTarget|undefined;
+  let volumeDiffuseOrders=3;
   let volumeLightTarget:WebGLRenderTarget|undefined;
   let volumeLightKey:string|undefined;
   let bakedVolumeSun:Vector3[]=[];
@@ -343,8 +346,10 @@ function createPlanetMesh(
   function releaseVolume(){
     optics.uSceneCloudDetail.value?.dispose();optics.uSceneCloudDetail.value=null;
     if(volumeLightTarget)targets.release(volumeLightTarget);
-    if(volumeDiffuseTarget)targets.release(volumeDiffuseTarget);
-    volumeDiffuseTarget=undefined;optics.uSceneDiffuse.value=null;
+    for(const target of [volumeDiffuseTarget,volumeDiffuseScratch,volumeDiffuseExtra])if(target)targets.release(target);
+    volumeDiffuseTarget=volumeDiffuseScratch=volumeDiffuseExtra=undefined;
+    optics.uSceneDiffuse.value=optics.uSceneDiffuseBase.value=optics.uSceneDiffusePrevious.value=null;
+    optics.uSceneDiffuseHigherOrder.value=false;
     volumeLightTarget=undefined;volumeLightKey=undefined;bakedVolumeSun=[];optics.uSceneDirect.value=null;
     for(const u of [optics.uExtinction,optics.uScattering,optics.uRayleigh,optics.uParticleMoment,optics.uRadii]){
       u.value?.dispose();u.value=null;
@@ -750,6 +755,7 @@ function createPlanetMesh(
       if(volumeSnapshot){
         optics.uLightSize.value.set([Math.min(volumeSnapshot.width,volumeConstrained?32:48),Math.min(volumeSnapshot.height,volumeConstrained?17:25),volumeSnapshot.depth]);
         optics.uSceneDiffuseSize.value.set([volumeConstrained?16:24,volumeConstrained?9:13,volumeSnapshot.depth]);
+        volumeDiffuseOrders=volumeConstrained?2:3;
         optics.uViewSteps.value=volumeConstrained?12:24;optics.uLightSteps.value=volumeConstrained?12:16;
         lightAngleTolerance=volumeConstrained?.5:.25;
         optics.uSceneSunCount.value=Math.min(2,lights.length);
@@ -804,26 +810,43 @@ function createPlanetMesh(
         }
         const [diffuseWidth,diffuseHeight,diffuseDepth]=optics.uSceneDiffuseSize.value;
         const diffuseRows=diffuseHeight*diffuseDepth*2;
-        volumeDiffuseTarget??=new WebGLRenderTarget(diffuseWidth,diffuseRows,{
+        const diffuseTarget=()=>new WebGLRenderTarget(diffuseWidth,diffuseRows,{
           depthBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,wrapS:RepeatWrapping,
           ...(halfFloat?{type:HalfFloatType}:{})
         });
-        if(volumeDiffuseTarget.width!==diffuseWidth||volumeDiffuseTarget.height!==diffuseRows){
-          volumeDiffuseTarget.setSize(diffuseWidth,diffuseRows);volumeLightKey=undefined;
+        volumeDiffuseTarget??=diffuseTarget();volumeDiffuseScratch??=diffuseTarget();
+        if(volumeDiffuseOrders>2)volumeDiffuseExtra??=diffuseTarget();
+        else if(volumeDiffuseExtra){targets.release(volumeDiffuseExtra);volumeDiffuseExtra=undefined;volumeLightKey=undefined;}
+        for(const target of [volumeDiffuseTarget,volumeDiffuseScratch,volumeDiffuseExtra]){
+          if(target&&(target.width!==diffuseWidth||target.height!==diffuseRows)){
+            target.setSize(diffuseWidth,diffuseRows);volumeLightKey=undefined;
+          }
         }
+        const diffuseFinal=volumeDiffuseExtra??volumeDiffuseScratch;
         const currentSun=optics.uSceneSun.value.slice(0,optics.uSceneSunCount.value);
-        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,diffuseWidth,diffuseRows,optics.uLightSteps.value,currentSun.length]);
+        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,diffuseWidth,diffuseRows,volumeDiffuseOrders,optics.uLightSteps.value,currentSun.length]);
         const minDot=Math.cos(lightAngleTolerance*Math.PI/180);
         const moved=currentSun.some((v,i)=>!bakedVolumeSun[i]||v.dot(bakedVolumeSun[i])<minDot);
-        if(lightKey!==volumeLightKey||moved||targets.version(volumeLightTarget)===undefined||targets.version(volumeDiffuseTarget)===undefined){
+        if(lightKey!==volumeLightKey||moved||targets.version(volumeLightTarget)===undefined||targets.version(diffuseFinal)===undefined){
           drawAtlas(volumeLightMaterial,volumeLightTarget);
           optics.uSceneDirect.value=volumeLightTarget.texture;
+          optics.uSceneDiffuseHigherOrder.value=false;
+          optics.uSceneDiffuseBase.value=optics.uSceneDiffusePrevious.value=null;
           drawAtlas(volumeDiffuseMaterial,volumeDiffuseTarget);
+          optics.uSceneDiffuseBase.value=optics.uSceneDiffusePrevious.value=volumeDiffuseTarget.texture;
+          optics.uSceneDiffuseHigherOrder.value=true;
+          drawAtlas(volumeDiffuseMaterial,volumeDiffuseScratch);
+          if(volumeDiffuseExtra){
+            optics.uSceneDiffusePrevious.value=volumeDiffuseScratch.texture;
+            drawAtlas(volumeDiffuseMaterial,volumeDiffuseExtra);
+          }
+          optics.uSceneDiffuseHigherOrder.value=false;
+          optics.uSceneDiffusePrevious.value=optics.uSceneDiffuseBase.value=null;
           volumeLightKey=lightKey;bakedVolumeSun=currentSun.map(v=>v.clone());
           atlasKey=undefined;
         }
         optics.uSceneDirect.value=volumeLightTarget.texture;
-        optics.uSceneDiffuse.value=volumeDiffuseTarget.texture;
+        optics.uSceneDiffuse.value=diffuseFinal.texture;
       }
       const key = transportInputKey(atlasMaterial.uniforms, atlasMaterial.defines);
       if (key === undefined || key !== atlasKey || targets.version(atlas) === undefined) {
