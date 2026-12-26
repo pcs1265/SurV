@@ -190,7 +190,7 @@ export function mountViewport(
       radius: planet.radius,
       volumeAtmosphere: experimentalVolumeId===planet.id?{
         atmosphere:planet.atmosphere,radiusKm:planet.radiusKm,gravity:surfaceGravity(planet),
-        temperatureC:planet.temperatureC,rotationHours:'parent' in planet?planet.periodHours:planet.spin.periodHours,
+        temperatureC:planet.temperatureC,seed:('parent' in planet?planet.appearance:planetAppearance(planet)).seed,rotationHours:'parent' in planet?planet.periodHours:planet.spin.periodHours,
       }:undefined,
       ring: 'parent' in planet ? undefined : planet.ring,
       spin: 'parent' in planet ? {

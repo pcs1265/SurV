@@ -1,3 +1,4 @@
+import { sampleCloudDensityFactor,type CloudDensityDetail } from './cloud-density-detail';
 import type { Vec3 } from '../../space-scene';
 import { sampleMedium, type AtmosphereVolume, type GasOpticalProperties, type MediumSample } from './volume';
 
@@ -14,6 +15,10 @@ export interface OpticalVolumeAtlas {
   scattering:Float32Array;
   rayleighScattering:Float32Array;
   particleMoment:Float32Array;
+  // Optional factorized, mass-normalized fine angular condensate density.
+  cloudDetail?:CloudDensityDetail;
+  verticalColumns?:Float32Array;
+  meanCloudHeight?:number;
 }
 export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalProperties,
   width=96,height=49):OpticalVolumeAtlas {
@@ -90,6 +95,15 @@ export function sampleNormalizedOpticalAtlas(a:OpticalVolumeAtlas,p:Vec3):Medium
     scattering[c]=sampleAtlasChannel(a,a.scattering,b,c);
     rayleighScattering[c]=sampleAtlasChannel(a,a.rayleighScattering,b,c);
     particleMoment[c]=sampleAtlasChannel(a,a.particleMoment,b,c);
+  }
+  if(b&&a.cloudDetail){
+    const factor=sampleCloudDensityFactor(a.cloudDetail,(b.x0+b.u)/a.width,(b.y0+b.v)/(a.height-1));
+    for(let c=0;c<3;c++){
+      const particles=Math.max(0,scattering[c]-rayleighScattering[c]);
+      extinction[c]=Math.max(0,extinction[c]+(factor-1)*particles);
+      scattering[c]=rayleighScattering[c]+factor*particles;
+      particleMoment[c]*=factor;
+    }
   }
   return {extinction,scattering,rayleighScattering,particleMoment,emission:[0,0,0]};
 }

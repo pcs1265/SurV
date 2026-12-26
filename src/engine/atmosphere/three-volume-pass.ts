@@ -1,5 +1,5 @@
 import { BufferGeometry, Float32BufferAttribute, DataArrayTexture, DataTexture,
-  FloatType, RGBAFormat, RedFormat, NearestFilter, RawShaderMaterial, GLSL3,
+  FloatType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, RepeatWrapping, RawShaderMaterial, GLSL3,
   Mesh, Scene, OrthographicCamera, Vector2, Vector3, NoBlending,
   type CubeTexture, type WebGLRenderer } from 'three';
 import type { Vec3 } from '../../space-scene';
@@ -42,7 +42,10 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
   const diffuse=lighting?arrayTexture(lighting,lighting.diffuseSource):extinction;
   const radii=new DataTexture(atlas.radii,atlas.depth,1,RedFormat,FloatType);
   radii.minFilter=radii.magFilter=NearestFilter;radii.generateMipmaps=false;radii.needsUpdate=true;
+  const detail=atlas.cloudDetail?new DataTexture(atlas.cloudDetail.data,atlas.cloudDetail.width,atlas.cloudDetail.height,RedFormat,FloatType):null;
+  if(detail){detail.minFilter=detail.magFilter=renderer.extensions.has('OES_texture_float_linear')?LinearFilter:NearestFilter;detail.wrapS=RepeatWrapping;detail.needsUpdate=true;}
   const uniforms={
+    uSceneCloudDetail:{value:detail},
     uExtinction:{value:extinction},uScattering:{value:scattering},uRayleigh:{value:rayleigh},
     uParticleMoment:{value:moment},uRadii:{value:radii},uSize:{value:new Int32Array([atlas.width,atlas.height,atlas.depth])},
     uCachedLight:{value:!!lighting},uDirectVolume:{value:direct},uDiffuseVolume:{value:diffuse},
@@ -58,7 +61,7 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
   geometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
   const material=new RawShaderMaterial({glslVersion:GLSL3,uniforms,
     vertexShader:withoutVersion(volumeVertexSource),
-    fragmentShader:'#define SURV_VOLUME_HDR\n'+(surface?'#define SURV_VOLUME_TERRAIN\n':'')+withoutVersion(volumeFragmentSource),
+    fragmentShader:'#define SURV_VOLUME_HDR\n'+(detail?'#define SURV_VOLUME_DENSITY_DETAIL 1\n':'')+(surface?'#define SURV_VOLUME_TERRAIN\n':'')+withoutVersion(volumeFragmentSource),
     depthTest:false,depthWrite:false,toneMapped:false,blending:NoBlending});
   const scene=new Scene(),camera=new OrthographicCamera();
   const quad=new Mesh(geometry,material);quad.frustumCulled=false;scene.add(quad);
@@ -96,6 +99,7 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
       if(disposed)return;disposed=true;
       scene.clear();geometry.dispose();material.dispose();
       for(const t of new Set([extinction,scattering,rayleigh,moment,radii,direct,diffuse]))t.dispose();
+      detail?.dispose();
     }
   };
 }

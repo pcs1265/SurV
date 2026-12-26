@@ -22,6 +22,15 @@ try {
   assert.ok(result?.startsWith('PASS:'), result ?? 'Smoke test did not complete');
 } finally {
   try {
+    // Preserve actual renders even if the visual acceptance gate failed.
+    const captures=await browser.evaluate('window.planetVisualCaptures ?? {}');
+    for(const [name,url] of Object.entries(captures??{})){
+      if(!/^[a-zA-Z0-9_-]+$/.test(name)||typeof url!=='string')continue;
+      const match=url.match(/^data:image\/(png|jpeg);base64,(.+)$/);
+      if(match)await writeFile(out+'/'+name+'.'+(match[1]==='jpeg'?'jpg':'png'),Buffer.from(match[2],'base64'));
+    }
+    const metrics=await browser.evaluate('window.planetVisualMetrics ?? null');
+    if(metrics)await writeFile(out+'/atmosphere-comparison.json',JSON.stringify(metrics,null,2));
     const dom = await browser.evaluate('document.documentElement.outerHTML');
     await writeFile(out+'/result.html',dom??'');
     await writeFile(out+'/browser-events.json',JSON.stringify(browser.events,null,2));

@@ -788,8 +788,8 @@ export const atmosphereAtlasBakeShader = /* glsl */ `
         vec3 sun=source<solarCount?normalize(viewToBody*sunDirection[source]):vec3(0.0,0.0,1.0);
         vec3 irradiance=source<solarCount?sunlight[source]*volumePI:vec3(0.0);
         tr=vec3(1.0);L=vec3(0.0);
-        viewIntervalFor(origin,dir,0.0,split,pivot,sun,irradiance,false,tr,L);
-        viewIntervalFor(origin,dir,split,end,pivot,sun,irradiance,false,tr,L);
+        viewIntervalFor(origin,dir,0.0,split,pivot,sun,irradiance,false,source,tr,L);
+        viewIntervalFor(origin,dir,split,end,pivot,sun,irradiance,false,source,tr,L);
         stellar[source]=L;
       }
       return AtmosphereSample(vec3(0.0),tr);
@@ -1060,15 +1060,25 @@ const surfaceMain = /* glsl */ `
       if (!any(greaterThan(sunlight[source], vec3(0.0)))) continue;
       float lit = eclipseVisibility(viewToBody * point, bodySunDirection[source], source, shadowPixelSize);
       if (lit <= 0.) continue;
-      #ifndef SURV_VOLUME_TRANSPORT
-      if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
+      #ifdef SURV_VOLUME_SCENE_DIFFUSE
+        // First-order sky mean is over the full sphere; at the opaque lower
+        // boundary only the upper hemisphere contributes. Isotropic upper
+        // hemisphere closure gives E ~= 2*pi*J.
+        vec3 skyPoint=normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6));
+        illumination+=lit*sunlight[source]*(2.0*volumePI)*sceneDiffuseMean(skyPoint,source);
+      #elif !defined(SURV_VOLUME_TRANSPORT)
+        if(atmosphereRadius>1.0)illumination+=lit*sunlight[source]*diffuseIrradiance(clamp(length(point),1.0,atmosphereRadius),dot(radialNormal,sunDirection[source]));
       #endif
       float direct = max(0.0, dot(normal, sunDirection[source]));
       float visibility = lit * sunVisibility(dot(radialNormal, sunDirection[source]), visibilityRadius, horizonDip, source);
       float liquidDirect = liquid > 0.0 ? max(0.0, dot(radialNormal, sunDirection[source])) : 0.0;
       if (max(direct, liquidDirect) <= 0.0 || visibility <= 0.0) continue;
       #ifdef SURV_VOLUME_TRANSPORT
-        vec3 transmitted=directLightFor(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],false);
+        #ifdef SURV_VOLUME_SCENE_CACHE
+          vec3 transmitted=sceneDirectLight(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],source);
+        #else
+          vec3 transmitted=directLightFor(normalize(viewToBody*point)*(1.0+min(uTop*.01,2e-6)),bodySunDirection[source],false);
+        #endif
       #else
         vec3 transmitted = atmosphereRadius > 1.0
           ? sunTransmission(radiusSquared, inverseRadius, dot(point, sunDirection[source]), solarRow) : vec3(1.0);
@@ -1114,6 +1124,26 @@ const surfaceMain = /* glsl */ `
     vec3 surface = albedo * illumination + reflected + thermalRadiance(textureDirection);
     if (atmosphereRadius > 1.0) {
       AtmosphereSample atmosphere = sampleAtmosphere(ray, sqrt(max(0.0, 1.0 - ray.radialSquared)));
+      #ifdef SURV_VOLUME_COLUMN_CLOSURE
+        // For a thin atmosphere and non-grazing view, recover the fine
+        // column at native screen resolution rather than upsampling a
+        // coarse disk atlas. Curved rays still handle the limb.
+        if(solarCount==1){
+          vec3 viewOut=normalize(viewToBody*ray.towardCamera);
+          float cloudRadius=1.0+uSceneMeanCloudHeight;
+          vec3 columnPoint=normalize(viewToBody*(ray.closestPoint+sqrt(max(0.0,cloudRadius*cloudRadius-ray.radialSquared))*ray.towardCamera));
+          vec3 sun=normalize(bodySunDirection[0]);
+          float weight=(1.0-smoothstep(.025,.06,uTop))*smoothstep(.35,.65,dot(columnPoint,viewOut))*smoothstep(.18,.38,dot(columnPoint,sun));
+          if(weight>0.0){
+            vec3 columnTr,columnLight;
+            thinColumnTransport(columnPoint,viewOut,sun,columnTr,columnLight);
+            vec3 ground=normalize(viewToBody*point);
+            float visible=eclipseVisibility(ground,sun,0,shadowPixelSize)*mix(.10,1.0,ringTransmission(ground,0));
+            atmosphere.transmission=mix(atmosphere.transmission,columnTr,weight);
+            atmosphere.light=mix(atmosphere.light,columnLight*sunlight[0]*volumePI*visible,weight);
+          }
+        }
+      #endif
       surface = surface * atmosphere.transmission + atmosphere.light;
     }
     gl_FragColor = vec4(safeCapturedRadiance(surface * planetGain * radianceScale), 0.0);
