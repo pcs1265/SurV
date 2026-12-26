@@ -207,7 +207,7 @@ function createPlanetMesh(
     uRayleigh:{value:null as DataArrayTexture|null},uParticleMoment:{value:null as DataArrayTexture|null},
     uDirectVolume:{value:null as DataArrayTexture|null},uDiffuseVolume:{value:null as DataArrayTexture|null},
     uRadii:{value:null as DataTexture|null},uSize:{value:new Int32Array(3)},uLightSize:{value:new Int32Array(3)},
-    uSceneCloudDetail:{value:null as DataTexture|null},uSceneColumns:{value:null as DataArrayTexture|null},
+    uSceneCloudDetail:{value:null as DataTexture|null},uSceneColumns:{value:null as DataArrayTexture|null},uSceneMeanCloudHeight:{value:0},
     uSceneDiffuseBase:{value:null as Texture|null},uSceneDiffusePrevious:{value:null as Texture|null},uSceneDiffuseHigherOrder:{value:false},
     uSceneDiffuse:{value:null as Texture|null},uSceneDiffuseSize:{value:new Int32Array(3)},
     uSceneDirect:{value:null as Texture|null},uSceneSun:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},uSceneSunCount:{value:0},
@@ -381,6 +381,7 @@ function createPlanetMesh(
     }
     const columnClosure=!!a.cloudDetail&&!!a.verticalColumns&&a.radii[a.depth-1]<.06;
     if(columnClosure)optics.uSceneColumns.value=array(a.verticalColumns!);
+    optics.uSceneMeanCloudHeight.value=a.meanCloudHeight??0;
     const filterDefines={...volumeFilterDefines,...(a.cloudDetail?{SURV_VOLUME_DENSITY_DETAIL:1}:{}),...(columnClosure?{SURV_VOLUME_COLUMN_CLOSURE:1}:{})};
     volumeLightMaterial.defines=filterDefines;volumeLightMaterial.needsUpdate=true;
     volumeDiffuseMaterial.defines=filterDefines;volumeDiffuseMaterial.needsUpdate=true;
