@@ -1,3 +1,4 @@
+import { buildVerticalOpticalColumns } from './vertical-columns';
 import { buildCloudDensityDetail } from './cloud-density-detail';
 import { createCloudColumn } from '../../cloud-field';
 import type { PlanetAppearance } from '../../space-scene';
@@ -65,5 +66,6 @@ export function createSceneVolume(input:SceneVolumeInput){
   }else initializeRainoutColumns(state,activity);
   const atlas=buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
   if(detail)atlas.cloudDetail=buildCloudDensityDetail(atlas,256,129,detail);
+  if(detail)atlas.verticalColumns=buildVerticalOpticalColumns(atlas);
   return atlas;
 }
