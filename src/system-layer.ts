@@ -207,7 +207,7 @@ function createPlanetMesh(
     uRayleigh:{value:null as DataArrayTexture|null},uParticleMoment:{value:null as DataArrayTexture|null},
     uDirectVolume:{value:null as DataArrayTexture|null},uDiffuseVolume:{value:null as DataArrayTexture|null},
     uRadii:{value:null as DataTexture|null},uSize:{value:new Int32Array(3)},uLightSize:{value:new Int32Array(3)},
-    uSceneCloudDetail:{value:null as DataTexture|null},
+    uSceneCloudDetail:{value:null as DataTexture|null},uSceneColumns:{value:null as DataArrayTexture|null},
     uSceneDiffuseBase:{value:null as Texture|null},uSceneDiffusePrevious:{value:null as Texture|null},uSceneDiffuseHigherOrder:{value:false},
     uSceneDiffuse:{value:null as Texture|null},uSceneDiffuseSize:{value:new Int32Array(3)},
     uSceneDirect:{value:null as Texture|null},uSceneSun:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},uSceneSunCount:{value:0},
@@ -345,6 +345,7 @@ function createPlanetMesh(
   let volumeSnapshot:OpticalVolumeAtlas|undefined;
   function releaseVolume(){
     optics.uSceneCloudDetail.value?.dispose();optics.uSceneCloudDetail.value=null;
+    optics.uSceneColumns.value?.dispose();optics.uSceneColumns.value=null;
     if(volumeLightTarget)targets.release(volumeLightTarget);
     for(const target of [volumeDiffuseTarget,volumeDiffuseScratch,volumeDiffuseExtra])if(target)targets.release(target);
     volumeDiffuseTarget=volumeDiffuseScratch=volumeDiffuseExtra=undefined;
@@ -378,7 +379,9 @@ function createPlanetMesh(
       detail.minFilter=detail.magFilter=linearVolume?LinearFilter:NearestFilter;
       detail.wrapS=RepeatWrapping;detail.needsUpdate=true;optics.uSceneCloudDetail.value=detail;
     }
-    const filterDefines={...volumeFilterDefines,...(a.cloudDetail?{SURV_VOLUME_DENSITY_DETAIL:1}:{})};
+    const columnClosure=!!a.cloudDetail&&!!a.verticalColumns&&a.radii[a.depth-1]<.06;
+    if(columnClosure)optics.uSceneColumns.value=array(a.verticalColumns!);
+    const filterDefines={...volumeFilterDefines,...(a.cloudDetail?{SURV_VOLUME_DENSITY_DETAIL:1}:{}),...(columnClosure?{SURV_VOLUME_COLUMN_CLOSURE:1}:{})};
     volumeLightMaterial.defines=filterDefines;volumeLightMaterial.needsUpdate=true;
     volumeDiffuseMaterial.defines=filterDefines;volumeDiffuseMaterial.needsUpdate=true;
     optics.uTop.value=a.radii[a.depth-1];volumeSnapshot=a;
@@ -424,7 +427,7 @@ function createPlanetMesh(
       // The atlas consumer only requires a nonzero transport-ready flag.
       // No legacy scattering/solar/column tables are used by this variant.
       optics.scatteringShellCount.value=1;
-      for(const t of [optics.uExtinction.value,optics.uScattering.value,optics.uRayleigh.value,optics.uParticleMoment.value,optics.uRadii.value,optics.uSceneCloudDetail.value,optics.surfaceTerrain.value,optics.liquidMask.value])if(t)renderer.initTexture(t);
+      for(const t of [optics.uExtinction.value,optics.uScattering.value,optics.uRayleigh.value,optics.uParticleMoment.value,optics.uRadii.value,optics.uSceneCloudDetail.value,optics.uSceneColumns.value,optics.surfaceTerrain.value,optics.liquidMask.value])if(t)renderer.initTexture(t);
       return;
     }
     if (optics.atmosphereRadius.value > 1 && !solarTable) {
@@ -659,7 +662,8 @@ function createPlanetMesh(
         defines.surface.SURV_VOLUME_SCENE_CACHE=1;defines.bake.SURV_VOLUME_SCENE_CACHE=1;
         defines.surface.SURV_VOLUME_SCENE_DIFFUSE=1;defines.bake.SURV_VOLUME_SCENE_DIFFUSE=1;
         Object.assign(defines.surface,volumeFilterDefines);Object.assign(defines.bake,volumeFilterDefines);
-        if(volumeSnapshot.cloudDetail){defines.surface.SURV_VOLUME_DENSITY_DETAIL=1;defines.bake.SURV_VOLUME_DENSITY_DETAIL=1;}}
+        if(volumeSnapshot.cloudDetail){defines.surface.SURV_VOLUME_DENSITY_DETAIL=1;defines.bake.SURV_VOLUME_DENSITY_DETAIL=1;}
+        if(optics.uSceneColumns.value){defines.surface.SURV_VOLUME_COLUMN_CLOSURE=1;defines.bake.SURV_VOLUME_COLUMN_CLOSURE=1;}}
       if(gasBoundary)defines.surface.SURV_VOLUME_GAS_BOUNDARY=1;
       function updateDefines(material: ShaderMaterial, next: Record<string, number>) {
         if (JSON.stringify(material.defines) === JSON.stringify(next)) return;
