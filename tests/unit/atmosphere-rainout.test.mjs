@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planets,surfaceGravity } from '../../src/planets.ts';
+import { planets,surfaceGravity,planetAppearance } from '../../src/planets.ts';
 import { volumeFromAtmosphere,cellVolume } from '../../src/engine/atmosphere/volume.ts';
 import { createAtmosphericState,equilibrateCondensates,atmosphericBudget,cellThermodynamics } from '../../src/engine/atmosphere/dynamics.ts';
 import { initializeRainoutColumns } from '../../src/engine/atmosphere/rainout-initialization.ts';
@@ -42,7 +42,7 @@ test('Selene: quantify the whole-column condensate regression before and after r
 test('Selene scene atlas preserves clear paths as well as optically thick clouds',async()=>{
   const {createSceneVolume}=await import('../../src/engine/atmosphere/scene-volume.ts');
   const a=createSceneVolume({atmosphere:selene.atmosphere,radiusKm:selene.radiusKm,gravity:surfaceGravity(selene),
-    temperatureC:selene.temperatureC,rotationHours:selene.spin.periodHours,seed:selene.seed});
+    temperatureC:selene.temperatureC,rotationHours:selene.spin.periodHours,seed:selene.seed,appearance:planetAppearance(selene)});
   let clear=0,cloudy=0,area=0,min=Infinity,max=0;
   // Integrate the actual reconstructed texture along radial rays, not the
   // raw particle masses. This includes gas extinction and interpolation.
