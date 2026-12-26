@@ -1,6 +1,7 @@
 import { gasThermodynamics,type PlanetAtmosphere } from '../../atmosphere';
 import { volumeFromAtmosphere } from './volume';
-import { createAtmosphericState,equilibrateCondensates } from './dynamics';
+import { createAtmosphericState } from './dynamics';
+import { initializeRainoutColumns } from './rainout-initialization';
 import { createCirculation,relaxRadiativeTemperature } from './circulation';
 import { buildOpticalVolumeAtlas } from './optical-atlas';
 
@@ -44,6 +45,6 @@ export function createSceneVolume(input:SceneVolumeInput){
   const state=createAtmosphericState(volume,input.atmosphere.composition);
   const circulation=createCirculation(state,{rotationHours:input.rotationHours});
   relaxRadiativeTemperature(circulation,1800,1800,(d,_r,ref)=>Math.max(1,ref+contrast*d[2]));
-  equilibrateCondensates(state,1);
+  initializeRainoutColumns(state);
   return buildOpticalVolumeAtlas(volume,optical,32,17);
 }
