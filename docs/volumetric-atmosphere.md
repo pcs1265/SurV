@@ -414,3 +414,28 @@ scattering and approximate boundaries remain. Aurora/aerosol migration,
 runtime evolution, cached multiple scattering in the scene, local mesh
 transport, and mobile performance are still incomplete. Noncatalog scene
 fixtures without physical inputs retain their legacy rendering.
+
+## Recovery: rainout and GPU direct-light prepass
+
+The default catalog renderer was restored after visible opaque-cloud and
+mobile performance regressions. This branch does not change the default.
+The Selene unit comparison measured mean radial condensate optical depth
+3508.283 before rainout and 26.657 after rainout (prescribed reference
+thermal profile). The latter remains optically thick: a reduction is not
+a visual acceptance criterion. Spatially varying updraft coverage and
+particle size/residence need independent validation. The reduced rainout
+initializer preserves species inventories including deposits; thermal
+initialization is prescribed, not a closed latent-energy evolution.
+
+The experimental system-layer now bakes direct stellar transmission into
+a packed 2D GPU target, with one latitude/radial stack per star. Disk
+transport and surface lighting interpolate this target instead of marching
+each stellar ray inside every view step. Geometric solid-body shadow is
+still evaluated at the actual point. The prepass is invalidated by the
+optical snapshot or body-fixed stellar direction (quantized at 1e-5
+for cache identity), not by camera motion. The target is about 0.27 MiB
+for two stars at 32 x 17 x 33 in RGBA16F; RGBA8 fallback is less precise.
+This cache can still blur terminator and cloud shadows; no convergence
+or mobile speedup has been measured. No worker migration, higher-order
+scattering integration, or default switch is included. The scene smoke
+requires actual cache submission and reuse across a camera move.
