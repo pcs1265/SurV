@@ -57,7 +57,7 @@ export function createSceneVolume(input:SceneVolumeInput){
     const layers=input.appearance.atmosphere?.layers?.filter(layer=>layer.kind==='cloud')??[];
     const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing():undefined;
     if(column&&column.mesh!==volume.mesh)throw new Error('Physical cloud forcing grid mismatch');
-    const forcing=new Map(column?.species.map(driver=>[driver.species,driver])??[]);
+    const forcing=new Map(column?.species.map(driver=>[driver.species,driver] as const)??[]);
     initializeRainoutColumns(state,activity,forcing);
   }else initializeRainoutColumns(state,activity);
   return buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
