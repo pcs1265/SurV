@@ -227,6 +227,49 @@ vec3 directionalScatterFrom(VolumeOptics m,float mu){
   return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
 vec3 directionalScatter(Address a,float mu){return directionalScatterFrom(volumeOptics(a),mu);}
+#ifdef SURV_VOLUME_COLUMN_CLOSURE
+// Native-resolution oblique column reconstruction. Integrate the same
+// conservative delta-scaled cloud optical field in optical-depth space;
+// use the full curved-ray atlas near the limb and the terminator.
+void thinColumnTransport(vec3 p,vec3 viewOut,vec3 sun,out vec3 tr,out vec3 radiance){
+  Address a=addressOf(p);a.k0=0;a.k1=0;a.t.z=0.0;
+  vec4 col=verticalColumn(a);
+  float mu=max(.12,dot(normalize(p),sun)),mv=max(.12,dot(normalize(p),viewOut));
+  float cloud=col.a*cloudDensityFactor(a)*(1.0-cloudForwardFraction);
+  vec3 beta=col.rgb+cloud;
+  tr=exp(-beta/mv);
+  float cosine=clamp(dot(-viewOut,sun),-1.0,1.0);
+  float g=(.75-cloudForwardFraction)/(1.0-cloudForwardFraction);
+  float phase=(1.0-g*g)/(4.0*volumePI*pow(max(1e-6,1.0+g*g-2.0*g*cosine),1.5));
+  // Molecular scattering-to-extinction ratio from the actual local gas
+  // profile. Gas and cloud are uniformly mixed only for this thin closure.
+  vec3 gasScatter=field(uRayleigh,a);
+  vec3 gasBeta=max(vec3(1e-9),field(uExtinction,a)-max(vec3(0.0),field(uScattering,a)-gasScatter));
+  vec3 molecular=col.rgb*clamp(gasScatter/gasBeta,vec3(0.0),vec3(1.0));
+  float rayleighPhase=3.0*(1.0+cosine*cosine)/(16.0*volumePI);
+  vec3 source=molecular*rayleighPhase+cloud*phase;
+  vec3 denom=beta*(1.0/mv+1.0/mu);
+  radiance=source/mv*(1.0-exp(-denom))/max(denom,vec3(1e-8));
+  // Integrate the diffuse slab mean at four equal optical-depth
+  // transmission intervals. This is stable even for very thick clouds.
+  float m=.57735026919,b=.5/m;
+  float loss=1.0-exp(-cloud/mu),q=mu*(1.0-(.5-b*mu)*loss)/(1.0+b*cloud);
+  vec3 diffuse=vec3(0.0);
+  for(int i=0;i<4;i++){
+    // Integrate in exp(-tau/mu_view), not geometrical height.
+    float t=(float(i)+.5)*.25;
+    vec3 e=mix(vec3(1.0),tr,t);
+    vec3 fraction=clamp(-log(max(e,vec3(1e-20)))*mv/max(beta,vec3(1e-8)),vec3(0.0),vec3(1.0));
+    vec3 depth=cloud*fraction;
+    vec3 down=max(vec3(0.0),-b*q*depth+(b*mu*mu+.5*mu)*(1.0-exp(-depth/mu)));
+    vec3 up=max(vec3(0.0),down-q+mu*exp(-depth/mu));
+    vec3 mean=(down+up)/(4.0*volumePI*m)*exp(-col.rgb*fraction/mu);
+    diffuse+=mean*.25;
+  }
+  radiance+=diffuse*(1.0-tr)*(molecular+cloud)/max(beta,vec3(1e-8));
+}
+#endif
+
 void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,int sourceIndex,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
