@@ -165,12 +165,14 @@ vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
   return sceneDirectLightAddress(p,sun,source,addressOf(p));
 }
 #endif
+vec3 decodeVolumeMean(vec3 value){
+  vec3 encoded=clamp(value,vec3(0.0),vec3(.9999));return encoded/(1.0-encoded);
+}
 #ifdef SURV_VOLUME_SCENE_DIFFUSE
 uniform highp sampler2D uSceneDiffuse;
 uniform ivec3 uSceneDiffuseSize;
 vec3 sceneDiffuseMeanAddress(Address a,int source){
-  vec3 encoded=clamp(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,a,source),vec3(0.0),vec3(.9999));
-  return encoded/(1.0-encoded);
+  return decodeVolumeMean(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,a,source));
 }
 vec3 sceneDiffuseMean(vec3 p,int source){return sceneDiffuseMeanAddress(addressOf(p),source);}
 #endif
@@ -249,6 +251,8 @@ ${volumeTransportGLSL}
 uniform vec3 uSceneSun[2];
 uniform int uSceneSunCount;
 uniform ivec3 uSceneDiffuseSize;
+uniform highp sampler2D uSceneDiffuseBase,uSceneDiffusePrevious;
+uniform bool uSceneDiffuseHigherOrder;
 out vec4 volumeDiffuseOut;
 void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
@@ -260,7 +264,12 @@ void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,fl
     VolumeOptics m=volumeOptics(addr);
     vec3 tau=m.beta*ds,through=exp(-tau);
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
-    vec3 sourceRadiance=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
+    vec3 sourceRadiance;
+    if(uSceneDiffuseHigherOrder){
+      sourceRadiance=m.scattering*decodeVolumeMean(packedSceneField(uSceneDiffusePrevious,uSceneDiffuseSize,addr,source));
+    }else{
+      sourceRadiance=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
+    }
     L+=tr*sourceRadiance*w*ds;tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
   }
@@ -288,6 +297,9 @@ void main(){
     diffuseInterval(p,dir,sun,source,split,b,pivot,tr,L);
     mean+=L*.125;
   }
+  // Fixed-point iteration J = J_direct + K[J_previous]. Each additional
+  // pass adds one scattering order; no direct-light integration is repeated.
+  if(uSceneDiffuseHigherOrder)mean+=decodeVolumeMean(texelFetch(uSceneDiffuseBase,ivec2(x,row),0).rgb);
   // Bounded rational encoding also works in RGBA8 fallback targets.
   volumeDiffuseOut=vec4(mean/(1.0+mean),1.0);
 }
