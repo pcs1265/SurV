@@ -9,7 +9,8 @@ import { createRadiancePolicy } from '/src/radiance-policy.ts';
 import { createGlobeTexture } from '/src/terrain.ts';
 import { createAtmosphereColumnData } from '/src/atmosphere-column.ts';
 import { surfaceAssetKey, trimBaseSurfaces } from '/src/startup-assets.ts';
-import { planetAppearance,planets,surfaceGravity } from '/src/planets.ts';
+import { planets } from '/src/planets.ts';
+import { catalogAtmosphere } from '/src/engine/atmosphere/catalog-atmosphere.ts';
 import { createStellarLight,star } from '/src/stellar-system.ts';
 import { defaultGraphicsSettings } from '/src/graphics-settings.ts';
 const result=document.querySelector('#result'),w=384,h=384;
@@ -40,7 +41,7 @@ try{
     const system=systems.find(s=>s.name===new URLSearchParams(location.search).get('system'));
     p=system.planets.flatMap(parent=>companionsOf(system,parent).moons).find(m=>m.id===id);
   }
-  const appearance='parent' in p?p.appearance:planetAppearance(p),key=surfaceAssetKey(appearance);
+  const {appearance,environment}=catalogAtmosphere(p),key=surfaceAssetKey(appearance);
   status('generating real surface');
   const assets={trimSurfaces(active){trimBaseSurfaces(this.surfaces,active)},surfaces:new Map([[key,createGlobeTexture(appearance,64)]]),detailedSurfaces:new Map([[key,createGlobeTexture(appearance,geology?1024:512)]]),
     async loadBase(appearance){this.surfaces.set(surfaceAssetKey(appearance),createGlobeTexture(appearance,64))},
@@ -70,8 +71,7 @@ try{
     });
     return original(scene,camera);
   };
-  const volumeAtmosphere=volumeReview?{atmosphere:p.atmosphere,radiusKm:p.radiusKm,gravity:surfaceGravity(p),temperatureC:p.temperatureC,seed:appearance.seed,rotationHours:'parent' in p?p.periodHours:p.spin.periodHours}:undefined;
-  const scene={planets:[{id:p.id,position:[0,0,0],radius:1,appearance,volumeAtmosphere}],lights:[lighting]};
+  const scene={planets:[{id:p.id,position:[0,0,0],radius:1,appearance,environment:volumeReview?environment:undefined}],lights:[lighting]};
   status('preparing optical tables ('+opticalResolution+')');
   await system.setScene(scene,p.id);
   const view={projection:'perspective',position:[0,0,3.15],target:[0,0,0],near:.01,far:1000,verticalFov:48,center:[.5,.5]};
@@ -198,7 +198,7 @@ try{
       const volumeTiming=await frameTimes();
       const volumeBakes=lightBakes;
       status('preparing stable comparison');
-      await system.setScene({...scene,planets:scene.planets.map(p=>({...p,volumeAtmosphere:undefined}))},id);
+      await system.setScene({...scene,planets:scene.planets.map(p=>({...p,environment:undefined}))},id);
       const deadline=performance.now()+45000;
       do{draw(view,true);if(!weatherReady)await pause(150);}while(!weatherReady&&performance.now()<deadline);
       if(!weatherReady||volumeReady)throw Error('Stable comparison scene unavailable');

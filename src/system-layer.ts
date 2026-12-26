@@ -1,5 +1,5 @@
 import { volumeSceneLightBakeGLSL,volumeSceneDiffuseBakeGLSL } from './engine/atmosphere/gpu-renderer';
-import { prepareSceneVolume } from './engine/atmosphere/scene-volume-client';
+import { createVolumeResidency } from './engine/atmosphere/volume-residency';
 import type { OpticalVolumeAtlas } from './engine/atmosphere/optical-atlas';
 import { deckReflectance } from './cloud-climate';
 import { hasDeepAtmosphere } from './air-column';
@@ -542,7 +542,7 @@ function createPlanetMesh(
       optics.terrainPagesHaveLiquid.value=Boolean(pages?.liquidAtlas);
       optics.terrainPageTable.value=pages?.pages??null;
     },
-    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false,preparedVolume?:OpticalVolumeAtlas) {
+    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false,preparedVolume?:OpticalVolumeAtlas, pending=false) {
       atlasKey = undefined;
       const previouslyVolume=!!volumeSnapshot;
       releaseVolume();
@@ -551,8 +551,9 @@ function createPlanetMesh(
         try{installVolume(preparedVolume);}
         catch(error){releaseVolume();console.warn('Volume GPU unavailable; using stable renderer for '+planet.id,error);}
       }
-      const physicalVolume=volumeSnapshot!==undefined;
-      // Do not resurrect detached legacy cloud shells for an unbound column.
+      // Display the lower boundary during preparation without starting a
+      // second weather simulation or allocating unrelated optical tables.
+      const physicalVolume=pending||volumeSnapshot!==undefined;
       if(physicalVolume)layers=[];
       patchLayer.clear();
       patchEligible=virtualTerrain&&planet.appearance.terrain!=='gas'&&planet.appearance.terrain!=='ocean'&&!planet.ring&&!planet.appearance.atmosphere;
@@ -647,7 +648,7 @@ function createPlanetMesh(
         solarKey = '';
         optics.solarTransmissionTable.value = null;
       }
-      const nextColumnKey = volumeSnapshot?'experimental-volume':columnTables.key(optics);
+      const nextColumnKey = volumeSnapshot?'physical-volume':columnTables.key(optics);
       if (nextColumnKey !== columnKey) {
         viewColumn?.release();
         viewColumn = !volumeSnapshot && optics.atmosphereRadius.value > 1 ? columnTables.acquire(optics) : undefined;
@@ -978,6 +979,33 @@ export function createSystemLayer(
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
   let volumePreparation:AbortController|undefined;
+  let volumes:ReturnType<typeof createVolumeResidency>|undefined;
+  function refreshAtmosphere(planet: ScenePlanet, atlas?: OpticalVolumeAtlas) {
+    const body = bodies.get(planet.id);
+    const key = bodyTextures.get(planet.id);
+    const entry = key === undefined ? undefined : textures.get(key);
+    if (!body || !entry) return;
+    // The worker input holds the initial orbit pose. Keep the latest pose
+    // and any terrain upgrade installed while the worker was running.
+    const { x, y, z } = body.group.position;
+    const visible = body.group.visible;
+    body.update({ ...planet, position: [x, y, z] }, entry.globe, orderedAtmosphereLayers(planet.appearance.atmosphere),
+      virtualTerrain, atlas, volumes?.pending(planet.id));
+    body.group.visible = visible;
+    if (!atlas) body.releaseAtlas();
+    eclipseVersion++;
+    // A hardware or physical-domain fallback may need asynchronous column
+    // data. Never publish it into a new system that happens to reuse the ID.
+    const revision = sceneRevision;
+    const ready = body.columnReady;
+    void ready.then(() => {
+      if (revision !== sceneRevision || body.columnReady !== ready) return;
+      body.prepareOpticalResources();
+      invalidate();
+    }).catch(error => {
+      if (revision === sceneRevision) console.warn('Atmosphere preparation failed for ' + planet.id, error);
+    });
+  }
   let resourceFrame = 0;
   const resourceLastUsed = new WeakMap<ReturnType<typeof createPlanetMesh>,number>();
 
@@ -1257,7 +1285,7 @@ export function createSystemLayer(
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
-      volumePreparation?.abort();volumePreparation=undefined;
+      volumePreparation?.abort();volumePreparation=undefined;volumes=undefined;
       suspendTextureWork();
       resourceTasks.reset();
       stopTextureUpgrade();
@@ -1320,15 +1348,10 @@ export function createSystemLayer(
         await Promise.all(cold.slice(offset, offset + 4).map(appearance => startupAssets.loadBase(appearance)));
         if (revision !== sceneRevision) return;
       }
-      const volumeAtlases=new Map<string,OpticalVolumeAtlas>();
-      // Keep only one expensive physical build in flight and abandon stale scenes.
-      for(const planet of world.planets){
-        if(!planet.volumeAtmosphere||!(planet.volumeAtmosphere.atmosphere.pressureBar>0))continue;
-        try{volumeAtlases.set(planet.id,await prepareSceneVolume({...planet.volumeAtmosphere,appearance:planet.appearance},volumeController.signal));}
-        catch(error){if(!volumeController.signal.aborted)console.warn('Volume build unavailable; using stable renderer for '+planet.id,error);}
-        if(revision!==sceneRevision)return;
-      }
+      const residency=createVolumeResidency(world.planets,volumeController.signal);
+      const initialVolume=initialPlanetId ? await residency.load(initialPlanetId) : undefined;
       if(revision!==sceneRevision)return;
+      volumes=residency;
       suspendTextureWork();
       desiredWidths.clear();
       failedWidths.clear();
@@ -1370,7 +1393,8 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, entry.globe, layers,virtualTerrain,volumeAtlases.get(planet.id));
+        body.update(planet, entry.globe, layers, virtualTerrain,
+          planet.id === initialPlanetId ? initialVolume : undefined, residency.pending(planet.id));
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
@@ -1518,6 +1542,7 @@ export function createSystemLayer(
       let celestialNear = -Infinity, stellarNear = -Infinity;
       let localAtmosphere: LocalAtmosphere | undefined;
       const demands = new Map<string, TextureDemand>();
+      const volumeDemand = new Map<string, number>();
       const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, constrained);
       transportBodies.length = 0;
       graph.execute({
@@ -1554,7 +1579,9 @@ export function createSystemLayer(
               const { position, scale } = body.group;
               const radius = scale.x * body.atmosphereRadius;
               const geometryRadius=displacedTerrain&&body.patchEligible?scale.x*(1+terrainRelief.heightScale):scale.x;
-              const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(radius,geometryRadius,scale.x * body.ringRadius)));
+              // A pending hydrostatic column can extend to two reference radii.
+              const extent = volumes?.pending(id) ? 2*scale.x : radius;
+              const visible = viewFrustum.intersectsSphere(bodyBounds.set(position, Math.max(extent,geometryRadius,scale.x * body.ringRadius)));
               body.group.visible = visible;
               body.setDeckBatched(false);
               if (visible) {
@@ -1562,6 +1589,7 @@ export function createSystemLayer(
                 resourceLastUsed.set(body,resourceFrame);
                 const depth = -projection.toView(camera, position, body.centerInView).z;
                 const screenRadius = projection.radiusPixels(radius, depth);
+                if (projection.radiusPixels(scale.x, depth) >= .5) volumeDemand.set(id, screenRadius);
                 // Evaluate every visible solid surface independently of mesh LOD,
                 // atmosphere size and the presence of a larger parent planet.
                 const key = bodyTextures.get(id);
@@ -1688,6 +1716,7 @@ export function createSystemLayer(
         },
         geometry() { localMeshes.renderGeometry(renderer,camera,celestialNear,localAtmosphere,stellarNear); },
         resourcePlan() {
+          volumes?.service(volumeDemand, focusedBody, refreshAtmosphere);
           updateTexturePlan([...demands.values()], maxWidth);
           // Standalone visual consumers retain their existing explicit service.
           if (!deferBackground) serviceBackground(allowBackground);
@@ -1709,7 +1738,7 @@ export function createSystemLayer(
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
-      volumePreparation?.abort();volumePreparation=undefined;
+      volumePreparation?.abort();volumePreparation=undefined;volumes=undefined;
       suspendTextureWork();
       resourceTasks.reset();
       stopTextureUpgrade();

@@ -1,9 +1,10 @@
+import { catalogAtmosphere } from './engine/atmosphere/catalog-atmosphere';
 import { minorScene, type MinorBody } from './minor-bodies';
 import type { SimulationClock } from './simulation-clock';
 import { moonBasis, type Moon } from './satellites';
 import type { SpaceRenderer } from './space-renderer';
 import type { Vec3 } from './space-scene';
-import { clamp, maxZoom, minZoom, planetAppearance, surfaceGravity, type Planet } from './planets';
+import { clamp, maxZoom, minZoom, type Planet } from './planets';
 import { auInSceneUnits, createStellarLight, earthRadiusKm } from './stellar-system';
 import { companionsOf, createSystemSimulation } from './system-simulation';
 import { approach, approachMap, approachOrbit, cameraBlend, cameraEasing, nearestAngle, orbitLatitudeLimit, orbitSensitivity, orbitStep, smoothStep } from './camera-motion';
@@ -181,17 +182,10 @@ export function mountViewport(
   let lastBlackHolePose: BlackHolePose | undefined;
   let mapOpacity = 0;
 
-  // Roll back default volume activation until appearance and frame-time gates pass.
-  // Only an explicit body ID enables the experimental renderer.
-  const experimentalVolumeId=new URLSearchParams(window.location.search).get('volumeAtmosphere');
   renderer.setSystem(system, {
     planets: orbiters.map(planet => ({
-      id: planet.id, appearance: 'parent' in planet ? planet.appearance : planetAppearance(planet), position: planet.positionAt(elapsedHours),
+      id: planet.id, ...catalogAtmosphere(planet), position: planet.positionAt(elapsedHours),
       radius: planet.radius,
-      volumeAtmosphere: experimentalVolumeId===planet.id?{
-        atmosphere:planet.atmosphere,radiusKm:planet.radiusKm,gravity:surfaceGravity(planet),
-        temperatureC:planet.temperatureC,seed:('parent' in planet?planet.appearance:planetAppearance(planet)).seed,rotationHours:'parent' in planet?planet.periodHours:planet.spin.periodHours,
-      }:undefined,
       ring: 'parent' in planet ? undefined : planet.ring,
       spin: 'parent' in planet ? {
         ...planet.parent.spin, referencePlane: planet.parent.orbit,

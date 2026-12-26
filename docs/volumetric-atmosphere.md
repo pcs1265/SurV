@@ -1,12 +1,22 @@
-# Volumetric planetary atmosphere — foundation, reduced circulation and experimental scene transport (phases 1–7)
+# Volumetric planetary atmospheres
 
-The catalog uses the stable renderer by default. Select one body with
-`?volumeAtmosphere=selene-moon-1#system/orion/moon/selene-moon-1` for
-experimental transport. The phases below record earlier development stages.
+Catalog planets and moons with positive surface pressure use the physical
+atmosphere renderer on ordinary routes, including generated systems.
+There is no URL selector. A direct observation loads its atmosphere first.
+After startup, a single worker prepares the current focus and visible disks
+at least one pixel across, largest first. During preparation the lower
+boundary is visible. The renderer keeps visible volumes and up to three
+total when the camera moves away. A scene change cancels outstanding work.
 
-The existing cloud layers, weather replay, Bruneton LUT and WebGL atmosphere
-passes are unchanged. This parallel implementation is intended to establish
-a numerical oracle before replacing those paths, not to add another cloud shell.
+The volume is a frozen atmospheric snapshot. It does not advance weather
+or include the former aurora and airglow layers. If the hydrostatic model
+cannot represent a body or GPU preparation fails, the renderer logs a
+warning and retains the earlier optical model. The standalone visual
+review fixture can still compare the two implementations.
+
+## Development history
+
+The following notes describe earlier stages and their then-current limits.
 
 ## Implemented
 
@@ -340,10 +350,7 @@ catalog-body/mobile visual review before replacing production layers.
 
 ## Phase 7: opt-in system-layer integration
 
-The live scene can request a physical volume for one catalog body by
-appending `?volumeAtmosphere=nereid-moon-1` (or another body ID) to the app
-URL on the development branch and navigating to that body. No option is
-enabled by default. `ScenePlanet.volumeAtmosphere` carries the body's
+The initial implementation selected one body and supplied its
 physical atmosphere, radius, gravity, temperature and rotation period,
 not a legacy cloud-layer description. The adapter creates one frozen
 8 x 8 x 6 x 16 physical grid and a 48 x 25 x 33 RGB optical texture set
@@ -396,8 +403,7 @@ composition and mobile performance. Keep the opt-in until those gates pass.
 
 Catalog planets and moons now supply their actual atmosphere, mass-derived
 gravity, radius and temperature to the physical volume renderer without a
-URL selector. `?volumeAtmosphere=legacy` explicitly restores the former
-catalog rendering for comparisons. The gas giant's catalog pressure radius
+URL selector. The gas giant's catalog pressure radius
 is treated as an opaque approximate lower boundary with its existing deep
 colour map as albedo, not as a resolved photosphere. The upper volume uses
 the same species and condensate solver as solid bodies. Rings retain the
