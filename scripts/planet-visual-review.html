@@ -27,6 +27,8 @@ try{
   const id=new URLSearchParams(location.search).get('planet')??'selene';
   const geology=new URLSearchParams(location.search).has('geology');
   const volumeReview=new URLSearchParams(location.search).get('volume')==='1';
+  const mobileReview=new URLSearchParams(location.search).get('mobile')==='1';
+  const compareReview=volumeReview&&new URLSearchParams(location.search).get('compare')==='1';
   let p=planets.find(p=>p.id===id);
   if(geology && !p){
     const {systems}=await import('/src/galaxy.ts');
@@ -44,6 +46,7 @@ try{
   hdr.configure({...defaultGraphicsSettings,exposureMode:'hdr'},0);
   system=createSystemLayer(renderer,hdr.radianceScale,policy,()=>{},()=>{},assets,undefined,opticalResolution);
   system.resize(w,h);
+  if(mobileReview)system.reduceResourceUse();
   // Keep the single physical scene bounded, not the shader itself. Do not
   // initialize unrelated stars, galaxy volumes, or additional planet scenes.
   // Keep normal resource policy and preload a genuine detailed texture.
@@ -100,6 +103,7 @@ try{
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
     if(lightBakes!==firstBakes)throw Error('Camera move invalidated stellar cache');
     const cameraCaptureMs=performance.now()-start;
+    let surfaceFraction=1;
     if(id==='selene'){
       // Causal image comparison: remove only solid surface radiance.
       // Keep the same atmosphere, camera, exposure and illumination.
@@ -130,11 +134,36 @@ try{
           disk++;totalDelta+=delta;if(delta>=8)visible++;
         }
         console.log('SELENE_SURFACE_CONTRIBUTION '+JSON.stringify({fraction:visible/disk,meanDelta:totalDelta/disk}));
-        if(visible/disk<.12)throw Error('Selene terrain has negligible contribution: '+visible/disk);
+        surfaceFraction=visible/disk;
       }finally{
         for(const [m,source] of originalShaders){m.fragmentShader=source;m.needsUpdate=true;}
       }
     }
+    if(compareReview){
+      const frameTimes=()=>{
+        const poses=[0,.08,.16,.24,.32,.40].map(a=>({...view,position:[3.15*Math.sin(a),0,3.15*Math.cos(a)]}));
+        draw(poses[0],true);draw(poses[1],true);
+        const times=poses.slice(2).map(p=>{const start=performance.now();draw(p,true);return performance.now()-start;});
+        const sorted=[...times].sort((a,b)=>a-b);
+        return {times,median:(sorted[1]+sorted[2])*.5};
+      };
+      // Render a fresh normal frame after restoring the diagnostic shader.
+      draw(view,true);
+      const volumeTiming=frameTimes();
+      const volumeBakes=lightBakes;
+      status('preparing stable comparison');
+      await system.setScene({...scene,planets:scene.planets.map(p=>({...p,volumeAtmosphere:undefined}))},id);
+      const deadline=performance.now()+45000;
+      do{draw(view,true);if(!weatherReady)await pause(150);}while(!weatherReady&&performance.now()<deadline);
+      if(!weatherReady||volumeReady)throw Error('Stable comparison scene unavailable');
+      captures[id+'-legacy-day']=renderer.domElement.toDataURL('image/png');
+      const stableTiming=frameTimes(),ratio=volumeTiming.median/stableTiming.median;
+      const metrics={mobilePolicy:mobileReview,volumeTiming,stableTiming,ratio,surfaceFraction,volumeBakes};
+      window.planetVisualMetrics=metrics;
+      console.log('ATMOSPHERE_COMPARISON '+JSON.stringify(metrics));
+      if(!Number.isFinite(ratio)||ratio>1.5)throw Error('Volume frame time exceeds 150% of stable: '+ratio.toFixed(3));
+    }
+    if(id==='selene'&&surfaceFraction<.12)throw Error('Selene terrain has negligible contribution: '+surfaceFraction);
     status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+cameraCaptureMs.toFixed(1)+' ms');
   }else if(geology){
     for(const [name,position] of Object.entries({
