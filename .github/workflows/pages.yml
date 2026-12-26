@@ -39,7 +39,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@v4
         with:
-          ref: 7cba639e41cd140ba581ee14010ee7315aaeed10
+          ref: 519dd1dc5073def72745353992f06aac2c444ad8
           path: .preview-source
           persist-credentials: false
       - name: Build isolated atmosphere preview
