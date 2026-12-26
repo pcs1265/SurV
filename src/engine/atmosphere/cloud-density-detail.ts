@@ -43,3 +43,10 @@ export function buildCloudDensityDetail(a:OpticalVolumeAtlas,width:number,height
   else data.fill(1);
   return {width,height,data};
 }
+
+export function sampleCloudDensityFactor(detail:CloudDensityDetail,u:number,v:number){
+  const x=((u%1+1)%1)*detail.width,y=Math.max(0,Math.min(1,v))*(detail.height-1);
+  const i=Math.floor(x)%detail.width,j=Math.floor(y),i1=(i+1)%detail.width,j1=Math.min(j+1,detail.height-1),f=x-Math.floor(x),g=y-j;
+  const a=detail.data[j*detail.width+i],b=detail.data[j*detail.width+i1],c=detail.data[j1*detail.width+i],d=detail.data[j1*detail.width+i1];
+  return (1-g)*((1-f)*a+f*b)+g*((1-f)*c+f*d);
+}
