@@ -18,6 +18,7 @@ export interface OpticalVolumeAtlas {
   // Optional factorized, mass-normalized fine angular condensate density.
   cloudDetail?:CloudDensityDetail;
   verticalColumns?:Float32Array;
+  meanCloudHeight?:number;
 }
 export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalProperties,
   width=96,height=49):OpticalVolumeAtlas {
