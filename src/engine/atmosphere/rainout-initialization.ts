@@ -1,4 +1,4 @@
-import { cloudPhaseStep,saturationMassFraction,boundaryVaporAvailable } from '../../cloud-physics';
+import { cloudPhaseStep,saturationMassFraction,boundaryVaporAvailable,particleOptics } from '../../cloud-physics';
 import { cellThermodynamics,syncGasMass,type AtmosphericState } from './dynamics';
 
 // Reduced initialization, not a time integration: prescribe the thermal
@@ -21,6 +21,7 @@ export function initializeRainoutColumns(state:AtmosphericState,activity?:Float6
   // to observations; must be validated before this path becomes default.
   const plumeFraction=.035;
   for(const c of state.condensates){
+    let suspendedMass=0,areaMoment=0;
     for(let j=0;j<n;j++){
       const referenceVapor=c.vapor.massKg[j]/v.gasMassKg[j];
       const boundary=activity?boundaryVaporAvailable(c.species,temperature[j],initialPressure[j],p.input.molarMassKg*1000,referenceVapor,0):referenceVapor;
@@ -48,11 +49,24 @@ export function initializeRainoutColumns(state:AtmosphericState,activity?:Float6
         const suspended=Math.min(inventory-retainedVapor,referenceMass*fraction*meanCloud);
         const rainout=inventory-retainedVapor-suspended;
         c.vapor.massKg[i]=retainedVapor;c.particles.massKg[i]=suspended;
+        if(activity&&suspended>0){
+          // Nuclei grow inside the moist parcel, not in the dilute grid-cell
+          // average. The mass-weighted inverse radius preserves integrated
+          // geometric particle cross section for this frozen species field.
+          const optics=particleOptics(c.species,temperature[i],pressure,p.input.molarMassKg*1000,p.input.gravity,meanCloud,
+            p.boundaryRadiusM[k+1]-p.boundaryRadiusM[k]);
+          suspendedMass+=suspended;areaMoment+=suspended/optics.particleRadiusM;
+        }
         c.depositedKg[j]+=rainout;
         const sensible=rainout*state.heatCapacityJkgK*temperature[i];
         c.depositedSensibleJ[j]+=sensible;
         state.sensibleJ[i]-=sensible;
       }
+    }
+    if(areaMoment>0){
+      c.particles.radiusM=suspendedMass/areaMoment;
+      const viscosity=1.7e-5*(Math.max(20,p.input.temperatureK)/280)**.7;
+      c.settlingMps=2*c.particles.materialDensity*p.input.gravity*c.particles.radiusM**2/(9*viscosity);
     }
   }
   syncGasMass(state);
