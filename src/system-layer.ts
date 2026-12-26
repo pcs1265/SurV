@@ -210,6 +210,7 @@ function createPlanetMesh(
     uSceneCloudDetail:{value:null as DataTexture|null},uSceneColumns:{value:null as DataArrayTexture|null},uSceneMeanCloudHeight:{value:0},
     uSceneDiffuseBase:{value:null as Texture|null},uSceneDiffusePrevious:{value:null as Texture|null},uSceneDiffuseHigherOrder:{value:false},
     uSceneDiffuse:{value:null as Texture|null},uSceneDiffuseSize:{value:new Int32Array(3)},
+    uSolarFrame:{value:[new Matrix3(),new Matrix3()]},
     uSceneDirect:{value:null as Texture|null},uSceneSun:{value:[new Vector3(0,0,1),new Vector3(0,0,1)]},uSceneSunCount:{value:0},
     uCachedLight:{value:false},uTop:{value:0},uSun:{value:new Vector3(0,0,1)},uIrradiance:{value:new Vector3()},
     uViewSteps:{value:24},uLightSteps:{value:12},uMode:{value:0},
@@ -272,11 +273,10 @@ function createPlanetMesh(
   });
   let volumeDiffuseTarget:WebGLRenderTarget|undefined;
   let volumeDiffuseScratch:WebGLRenderTarget|undefined,volumeDiffuseExtra:WebGLRenderTarget|undefined;
-  let volumeDiffuseOrders=3;
   let volumeLightTarget:WebGLRenderTarget|undefined;
   let volumeLightKey:string|undefined;
   let bakedVolumeSun:Vector3[]=[];
-  let lightAngleTolerance=.25;
+  const lightAngleTolerance=.25;
   let atlas: WebGLRenderTarget | undefined;
   let atlasKey: string | undefined;
   const atlasForward = new Vector3(), atlasRight = new Vector3(), atlasUp = new Vector3();
@@ -688,7 +688,7 @@ function createPlanetMesh(
       elapsedHours: number, quality: number, screenRadius: number, cloudDetail: boolean,
       constrained: boolean,
       cameraToWorld: Matrix3, viewport: Vector2,
-      version: number, bodies: Iterable<{ group: Group }>,volumeConstrained=constrained,
+      version: number, bodies: Iterable<{ group: Group }>,
     ) {
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
@@ -758,11 +758,11 @@ function createPlanetMesh(
           .applyMatrix3(optics.viewToBody.value).normalize();
       }
       if(volumeSnapshot){
-        optics.uLightSize.value.set([Math.min(volumeSnapshot.width,volumeConstrained?32:48),Math.min(volumeSnapshot.height,volumeConstrained?17:25),volumeSnapshot.depth]);
-        optics.uSceneDiffuseSize.value.set([volumeConstrained?16:24,volumeConstrained?9:13,volumeSnapshot.depth]);
-        volumeDiffuseOrders=volumeConstrained?2:3;
-        optics.uViewSteps.value=volumeConstrained?12:24;optics.uLightSteps.value=volumeConstrained?12:16;
-        lightAngleTolerance=volumeConstrained?.5:.25;
+        // The same solar grid and integration accuracy for all input devices.
+        optics.uLightSize.value.set([48,25,volumeSnapshot.depth]);
+        optics.uSceneDiffuseSize.value.set([24,13,volumeSnapshot.depth]);
+        optics.uViewSteps.value=24;
+        optics.uLightSteps.value=16;
         optics.uSceneSunCount.value=Math.min(2,lights.length);
         for(let source=0;source<optics.uSceneSunCount.value;source++)optics.uSceneSun.value[source].copy(optics.bodySunDirection.value[source]);
         optics.uSun.value.copy(optics.bodySunDirection.value[0]);
@@ -770,7 +770,7 @@ function createPlanetMesh(
         optics.uIrradiance.value.copy(optics.sunlight.value[0]).multiplyScalar(Math.PI);
       }
       if (optics.scatteringShellCount.value > 0) {
-        const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value,volumeSnapshot?(volumeConstrained?384:768):1536);
+        const { angular, disk, limb } = atmosphereGrid(screenRadius, optics.sampleQuality.value,volumeSnapshot?768:1536);
         atlas ??= new WebGLRenderTarget(1, 1, {
           count: 4, depthBuffer: false, wrapS: RepeatWrapping, minFilter: LinearFilter, magFilter: LinearFilter,
           ...(halfFloat ? { type: HalfFloatType } : {}),
@@ -823,19 +823,25 @@ function createPlanetMesh(
           ...(halfFloat?{type:HalfFloatType}:{})
         });
         volumeDiffuseTarget??=diffuseTarget();volumeDiffuseScratch??=diffuseTarget();
-        if(volumeDiffuseOrders>2)volumeDiffuseExtra??=diffuseTarget();
-        else if(volumeDiffuseExtra){targets.release(volumeDiffuseExtra);volumeDiffuseExtra=undefined;volumeLightKey=undefined;}
+        volumeDiffuseExtra??=diffuseTarget();
         for(const target of [volumeDiffuseTarget,volumeDiffuseScratch,volumeDiffuseExtra]){
           if(target&&(target.width!==diffuseWidth||target.height!==diffuseRows)){
             target.setSize(diffuseWidth,diffuseRows);volumeLightKey=undefined;
           }
         }
-        const diffuseFinal=volumeDiffuseExtra??volumeDiffuseScratch;
+        const diffuseFinal=volumeDiffuseExtra;
         const currentSun=optics.uSceneSun.value.slice(0,optics.uSceneSunCount.value);
-        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,diffuseWidth,diffuseRows,volumeDiffuseOrders,optics.uLightSteps.value,currentSun.length]);
+        const lightKey=JSON.stringify([lightWidth,lightHeight,depth,diffuseWidth,diffuseRows,optics.uLightSteps.value,currentSun.length]);
         const minDot=Math.cos(lightAngleTolerance*Math.PI/180);
         const moved=currentSun.some((v,i)=>!bakedVolumeSun[i]||v.dot(bakedVolumeSun[i])<minDot);
         if(lightKey!==volumeLightKey||moved||targets.version(volumeLightTarget)===undefined||targets.version(diffuseFinal)===undefined){
+          // Store the exact frame used at bake time, even when a small
+          // change of sun direction stays inside the cache tolerance.
+          currentSun.forEach((sun,i)=>{
+            const axis=Math.abs(sun.y)<.99?new Vector3(0,1,0):new Vector3(1,0,0);
+            const x=axis.cross(sun).normalize(),z=new Vector3().crossVectors(x,sun);
+            optics.uSolarFrame.value[i].set(x.x,sun.x,z.x,x.y,sun.y,z.y,x.z,sun.z,z.z);
+          });
           drawAtlas(volumeLightMaterial,volumeLightTarget);
           optics.uSceneDirect.value=volumeLightTarget.texture;
           optics.uSceneDiffuseHigherOrder.value=false;
@@ -844,10 +850,8 @@ function createPlanetMesh(
           optics.uSceneDiffuseBase.value=optics.uSceneDiffusePrevious.value=volumeDiffuseTarget.texture;
           optics.uSceneDiffuseHigherOrder.value=true;
           drawAtlas(volumeDiffuseMaterial,volumeDiffuseScratch);
-          if(volumeDiffuseExtra){
-            optics.uSceneDiffusePrevious.value=volumeDiffuseScratch.texture;
-            drawAtlas(volumeDiffuseMaterial,volumeDiffuseExtra);
-          }
+          optics.uSceneDiffusePrevious.value=volumeDiffuseScratch.texture;
+          drawAtlas(volumeDiffuseMaterial,volumeDiffuseExtra);
           optics.uSceneDiffuseHigherOrder.value=false;
           optics.uSceneDiffusePrevious.value=optics.uSceneDiffuseBase.value=null;
           volumeLightKey=lightKey;bakedVolumeSun=currentSun.map(v=>v.clone());
@@ -962,9 +966,6 @@ export function createSystemLayer(
   let textureMaximum: number = baseTextureWidth;
   let stellarMapNeeded = false;
   const horizonCandidates: ReturnType<typeof createPlanetMesh>[] = [];
-  const coarsePointer = window.matchMedia('(pointer: coarse)');
-  const onDeviceChange = () => { suspendTextureWork(); invalidate(); };
-  coarsePointer.addEventListener('change', onDeviceChange);
   let lights: readonly SceneLight[] = [];
   let eclipseVersion = 0;
   let lightHours = NaN;
@@ -984,7 +985,7 @@ export function createSystemLayer(
     return [...textures].map(([key, entry]) => ({ key, terrain: entry.appearance.terrain, width: entry.width }));
   }
 
-  function detailBudget() { return textureLodBudget(coarsePointer.matches, constrained); }
+  function detailBudget() { return textureLodBudget(constrained); }
 
   function replaceTexture(key: string, globe: GlobeTextures, width: number) {
     const entry = textures.get(key)!;
@@ -1175,7 +1176,7 @@ export function createSystemLayer(
     // A shared optional-residency budget includes terrain detail and
     // all per-body transport/horizon caches. Visible resources are pinned;
     // a budget never reduces the requested optical resolution.
-    const budget = (constrained ? 12 : coarsePointer.matches ? 24 : 64) * 1024 * 1024;
+    const budget = (constrained ? 12 : 64) * 1024 * 1024;
     const entries: GpuCacheEntry[] = [];
     for (const [id,body] of bodies) {
       const active = body.group.visible;
@@ -1517,7 +1518,7 @@ export function createSystemLayer(
       let celestialNear = -Infinity, stellarNear = -Infinity;
       let localAtmosphere: LocalAtmosphere | undefined;
       const demands = new Map<string, TextureDemand>();
-      const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, coarsePointer.matches, constrained);
+      const maxWidth = maximumTextureLod(renderer.capabilities.maxTextureSize, renderer.capabilities.maxCubemapSize, constrained);
       transportBodies.length = 0;
       graph.execute({
         prepare() {
@@ -1596,7 +1597,7 @@ export function createSystemLayer(
                   : screenRadius < 128 ? largeGeometry : geometry, proxy);
                 body.prepareView(camera, frameLights, perspective, elapsedHours, atmosphereQuality,
                   screenRadius, cloudDetail, constrained, cameraToWorld, deckViewport,
-                  eclipseVersion, bodies.values(),constrained||coarsePointer.matches);
+                  eclipseVersion, bodies.values());
                 if(priorityDemand&&priorityDemand.terrain!=='gas'){
                   priorityDemand.view=body.textureViewDirection(perspective);
                   if (virtualTerrain) {
@@ -1618,7 +1619,7 @@ export function createSystemLayer(
           }
           if(virtualTerrain){
             let best:TextureDemand|undefined;
-            if(!constrained&&!coarsePointer.matches&&!blackHoleModel)for(const d of demands.values()){
+            if(!constrained&&!blackHoleModel)for(const d of demands.values()){
               if(d.localDetail&&d.view&&d.radius>=128&&(!best||d.radius>best.radius))best=d;
             }
             const selected=best?.localBodyId?bodies.get(best.localBodyId):undefined;
@@ -1709,7 +1710,6 @@ export function createSystemLayer(
       transportBodies.length = 0;
       sceneRevision++;
       volumePreparation?.abort();volumePreparation=undefined;
-      coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();
       resourceTasks.reset();
       stopTextureUpgrade();

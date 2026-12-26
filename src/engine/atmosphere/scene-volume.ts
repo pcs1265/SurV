@@ -56,7 +56,9 @@ export function createSceneVolume(input:SceneVolumeInput){
   const activity=initialAscentActivity(volume.mesh,volume.profile.input.radiusM,input.rotationHours,
     thermo.gasConstant,contrast,input.seed??Math.round(input.radiusKm*1000));
   let detail:{anomaly:Float32Array;sourceDirections:Float32Array}|undefined;
-  const detailWidth=512,detailHeight=257;
+  // The shortest density eddies span ~1/94 radian. Resolve them before
+  // converting the anomaly to optical thickness in the worker.
+  const detailWidth=1024,detailHeight=detailWidth/2+1;
   if(input.appearance){
     const layers=input.appearance.atmosphere?.layers?.filter(layer=>layer.kind==='cloud')??[];
     const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing(detailWidth,detailHeight):undefined;

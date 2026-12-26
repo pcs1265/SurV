@@ -57,8 +57,20 @@ uniform highp sampler2D uSceneCloudDetail;
 float cloudDensityFactor(Address a){
   vec2 angular=(vec2(a.lo)+a.t.xy)/vec2(float(uSize.x),float(uSize.y-1));
   ivec2 size=textureSize(uSceneCloudDetail,0);
-  vec2 uv=(angular*vec2(float(size.x),float(size.y-1))+.5)/vec2(size);
-  return max(0.0,textureLod(uSceneCloudDetail,uv,0.0).r);
+  vec2 xy=angular*vec2(float(size.x),float(size.y-1));
+  #ifdef SURV_VOLUME_LINEAR_OPTICAL
+    return max(0.0,textureLod(uSceneCloudDetail,(xy+.5)/vec2(size),0.0).r);
+  #else
+    // R32F need not be filterable in WebGL2. Match the CPU sampler,
+    // including the cyclic longitude and the duplicated pole endpoints.
+    ivec2 lo=ivec2(floor(xy));
+    lo.x%=size.x;
+    ivec2 hi=ivec2((lo.x+1)%size.x,min(lo.y+1,size.y-1));
+    vec2 f=fract(xy);
+    float bottom=mix(texelFetch(uSceneCloudDetail,lo,0).r,texelFetch(uSceneCloudDetail,ivec2(hi.x,lo.y),0).r,f.x);
+    float top=mix(texelFetch(uSceneCloudDetail,ivec2(lo.x,hi.y),0).r,texelFetch(uSceneCloudDetail,hi,0).r,f.x);
+    return max(0.0,mix(bottom,top,f.y));
+  #endif
 }
 #endif
 #ifdef SURV_VOLUME_COLUMN_CLOSURE
@@ -76,11 +88,10 @@ vec3 columnDirect(vec3 p,vec3 sun,Address a){
   float cloud=col.a*cloudDensityFactor(a)*(1.0-cloudForwardFraction);
   return exp(-(col.rgb+cloud)/max(.12,dot(normalize(p),sun)));
 }
-vec3 columnDiffuse(vec3 p,vec3 sun,Address a){
-  Address bottom=a;bottom.k0=0;bottom.k1=0;bottom.t.z=0.0;
-  vec4 col=verticalColumn(a),all=verticalColumn(bottom);
-  float scale=cloudDensityFactor(a)*(1.0-cloudForwardFraction);
-  float T=max(0.0,all.a*scale),t=clamp(col.a*scale,0.0,T);
+vec3 columnDiffuse(vec3 p,vec3 sun,Address a,float density,float total){
+  vec4 col=verticalColumn(a);
+  float T=max(0.0,total*(1.0-cloudForwardFraction));
+  float t=clamp(col.a*density*(1.0-cloudForwardFraction),0.0,T);
   float mu=max(.12,dot(normalize(p),sun)),m=.57735026919,b=.5/m;
   float loss=1.0-exp(-T/mu),local=1.0-exp(-t/mu);
   float q=mu*(1.0-(.5-b*mu)*loss)/(1.0+b*T);
@@ -170,6 +181,17 @@ vec3 directLightFor(vec3 p,vec3 sun,bool cached){
   return exp(-lightInterval(p,sun,a,split,pivot)-lightInterval(p,sun,split,b,pivot));
 }
 vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
+// Put the terminator on a complete row of both lighting grids. Signed
+// quadratic spacing concentrates samples at twilight without increasing
+// the number of angular rays. Optical data remains in body coordinates.
+uniform mat3 uSolarFrame[2];
+vec3 solarGridNormal(int x,int y,ivec3 size,int source){
+  float t=2.0*float(y)/float(size.y-1)-1.0;
+  float lat=t*abs(t)*(.5*volumePI);
+  float lon=float(x)*(2.0*volumePI)/float(size.x);
+  float c=(y==0||y==size.y-1)?0.0:cos(lat);
+  return uSolarFrame[source]*vec3(c*cos(lon),sin(lat),c*sin(lon));
+}
 #ifdef SURV_VOLUME_SCENE_CACHE
 uniform highp sampler2D uSceneDirect;
 vec3 packedSceneLayer(sampler2D tex,ivec3 size,Address a,int layer,int source){
@@ -185,30 +207,38 @@ vec3 packedSceneLayer(sampler2D tex,ivec3 size,Address a,int layer,int source){
   return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
   #endif
 }
-// All packed grids share the same radial table. Reconstruct angular
-// indices from the optical address, avoiding repeated atan/asin and search.
-Address remapSceneAddress(Address a,ivec3 size){
-  vec2 xy=(vec2(a.lo)+a.t.xy)*vec2(float(size.x)/float(uSize.x),float(size.y-1)/float(uSize.y-1));
+vec2 solarCoordinates(vec3 p,int source){
+  vec3 n=transpose(uSolarFrame[source])*normalize(p);
+  float lon=dot(n.xz,n.xz)>0.0?atan(n.z,n.x):0.0;
+  float t=asin(clamp(n.y,-1.0,1.0))*(2.0/volumePI);
+  return vec2(fract(lon/(2.0*volumePI)+1.0),.5+.5*sign(t)*sqrt(abs(t)));
+}
+Address remapSceneAddress(Address a,ivec3 size,vec2 solar){
+  vec2 xy=solar*vec2(float(size.x),float(size.y-1));
   xy.y=clamp(xy.y,0.0,float(size.y-1));
   ivec2 lo=ivec2(min(int(floor(xy.x)),size.x-1),int(floor(xy.y)));
   ivec2 hi=ivec2((lo.x+1)%size.x,min(lo.y+1,size.y-1));
   return Address(lo,hi,a.k0,a.k1,vec3(fract(xy),a.t.z));
 }
-vec3 packedSceneField(sampler2D tex,ivec3 size,Address opticalAddress,int source){
-  Address a=remapSceneAddress(opticalAddress,size);
+vec3 packedSceneField(sampler2D tex,ivec3 size,Address opticalAddress,int source,vec2 solar){
+  Address a=remapSceneAddress(opticalAddress,size,solar);
   return mix(packedSceneLayer(tex,size,a,a.k0,source),packedSceneLayer(tex,size,a,a.k1,source),a.t.z);
 }
-vec3 sceneDirectLightAddress(vec3 p,vec3 sun,int source,Address a){
+vec3 sceneDirectLightAddress(vec3 p,vec3 sun,int source,Address a,vec2 solar){
   float along=dot(p,sun);
   if(along<0.0&&dot(p,p)-along*along<1.0)return vec3(0.0);
-  vec3 direct=clamp(packedSceneField(uSceneDirect,uLightSize,a,source),vec3(0.0),vec3(1.0));
   #ifdef SURV_VOLUME_COLUMN_CLOSURE
-    direct=mix(direct,columnDirect(p,sun,a),columnWeight(p,sun));
+    float weight=columnWeight(p,sun);
+    if(weight>=1.0)return columnDirect(p,sun,a);
+  #endif
+  vec3 direct=clamp(packedSceneField(uSceneDirect,uLightSize,a,source,solar),vec3(0.0),vec3(1.0));
+  #ifdef SURV_VOLUME_COLUMN_CLOSURE
+    if(weight>0.0)direct=mix(direct,columnDirect(p,sun,a),weight);
   #endif
   return direct;
 }
 vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
-  return sceneDirectLightAddress(p,sun,source,addressOf(p));
+  return sceneDirectLightAddress(p,sun,source,addressOf(p),solarCoordinates(p,source));
 }
 #endif
 vec3 decodeVolumeMean(vec3 value){
@@ -217,10 +247,10 @@ vec3 decodeVolumeMean(vec3 value){
 #ifdef SURV_VOLUME_SCENE_DIFFUSE
 uniform highp sampler2D uSceneDiffuse;
 uniform ivec3 uSceneDiffuseSize;
-vec3 sceneDiffuseMeanAddress(Address a,int source){
-  return decodeVolumeMean(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,a,source));
+vec3 sceneDiffuseMeanAddress(Address a,int source,vec2 solar){
+  return decodeVolumeMean(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,a,source,solar));
 }
-vec3 sceneDiffuseMean(vec3 p,int source){return sceneDiffuseMeanAddress(addressOf(p),source);}
+vec3 sceneDiffuseMean(vec3 p,int source){return sceneDiffuseMeanAddress(addressOf(p),source,solarCoordinates(p,source));}
 #endif
 vec3 directionalScatterFrom(VolumeOptics m,float mu){
   vec3 molecular=m.molecular;
@@ -294,13 +324,17 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
       vec3 source=vec3(0.0);
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
         #ifdef SURV_VOLUME_SCENE_CACHE
-          source=scatter*sceneDirectLightAddress(p,sun,sourceIndex,addr);
+          vec2 solar=solarCoordinates(p,sourceIndex);
+          source=scatter*sceneDirectLightAddress(p,sun,sourceIndex,addr,solar);
           #ifdef SURV_VOLUME_SCENE_DIFFUSE
-            vec3 mean=sceneDiffuseMeanAddress(addr,sourceIndex);
+            vec3 mean=sceneDiffuseMeanAddress(addr,sourceIndex,solar);
             #ifdef SURV_VOLUME_COLUMN_CLOSURE
-              vec3 cloudMean=columnDiffuse(p,sun,addr);
-              float cloudWeight=columnWeight(p,sun)*smoothstep(.2,2.0,verticalColumn(Address(addr.lo,addr.hi,0,0,vec3(addr.t.xy,0.0))).a*cloudDensityFactor(addr));
-              mean=mix(mean,cloudMean,cloudWeight);
+              float weight=columnWeight(p,sun);
+              if(weight>0.0){
+                float density=cloudDensityFactor(addr);
+                float total=angularSample4(uSceneColumns,addr,0).a*density;
+                if(total>.2)mean=mix(mean,columnDiffuse(p,sun,addr,density,total),weight*smoothstep(.2,2.0,total));
+              }
             #endif
             source+=localScatter*mean;
           #endif
@@ -331,10 +365,7 @@ void main(){
   int source=row/(uLightSize.y*uLightSize.z);
   int k=(row/uLightSize.y)%uLightSize.z,y=row%uLightSize.y;
   if(source>=uSceneSunCount){volumeLightOut=vec4(0.0);return;}
-  float lat=(float(y)/float(uLightSize.y-1)-0.5)*volumePI;
-  float lon=float(x)/float(uLightSize.x)*2.0*volumePI;
-  float cy=(y==0||y==uLightSize.y-1)?0.0:cos(lat);
-  vec3 p=(1.0+altitude(k))*vec3(cy*cos(lon),sin(lat),cy*sin(lon));
+  vec3 p=(1.0+altitude(k))*solarGridNormal(x,y,uLightSize,source);
   volumeLightOut=vec4(directLightFor(p,uSceneSun[source],false),1.0);
 }
 `;
@@ -363,9 +394,9 @@ void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,fl
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
     vec3 sourceRadiance;
     if(uSceneDiffuseHigherOrder){
-      sourceRadiance=m.scattering*decodeVolumeMean(packedSceneField(uSceneDiffusePrevious,uSceneDiffuseSize,addr,source));
+      sourceRadiance=m.scattering*decodeVolumeMean(packedSceneField(uSceneDiffusePrevious,uSceneDiffuseSize,addr,source,solarCoordinates(p,source)));
     }else{
-      sourceRadiance=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
+      sourceRadiance=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr,solarCoordinates(p,source));
     }
     L+=tr*sourceRadiance*w*ds;tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
@@ -376,10 +407,7 @@ void main(){
   int source=row/(uSceneDiffuseSize.y*uSceneDiffuseSize.z);
   int k=(row/uSceneDiffuseSize.y)%uSceneDiffuseSize.z,y=row%uSceneDiffuseSize.y;
   if(source>=uSceneSunCount){volumeDiffuseOut=vec4(0.0);return;}
-  float lat=(float(y)/float(uSceneDiffuseSize.y-1)-.5)*volumePI;
-  float lon=float(x)/float(uSceneDiffuseSize.x)*2.0*volumePI;
-  float cy=(y==0||y==uSceneDiffuseSize.y-1)?0.0:cos(lat);
-  vec3 n=vec3(cy*cos(lon),sin(lat),cy*sin(lon));
+  vec3 n=solarGridNormal(x,y,uSceneDiffuseSize,source);
   // Small positive offset at the solid boundary prevents a numerical
   // self-hit, while downward rays still terminate at the lower boundary.
   float h=clamp(altitude(k),min(uTop*.001,2e-7),uTop);
@@ -519,11 +547,6 @@ export function createVolumeRenderer(gl:WebGL2RenderingContext,atlas:OpticalVolu
     const detailUnit=atlas.cloudDetail?(lighting?7:5):-1;
     if(atlas.cloudDetail){
       texture(detailUnit,gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);
-      if(gl.getExtension('OES_texture_float_linear')){
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-      }
       gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,atlas.cloudDetail.width,atlas.cloudDetail.height,0,gl.RED,gl.FLOAT,atlas.cloudDetail.data);
     }
     const error=gl.getError();if(error!==gl.NO_ERROR)throw new Error('Optical texture upload error '+error);

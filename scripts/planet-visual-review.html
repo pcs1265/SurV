@@ -28,6 +28,10 @@ try{
   const geology=new URLSearchParams(location.search).has('geology');
   const volumeReview=new URLSearchParams(location.search).get('volume')==='1';
   const mobileReview=new URLSearchParams(location.search).get('mobile')==='1';
+  if(new URLSearchParams(location.search).has('manualFilter')){
+    const has=renderer.extensions.has.bind(renderer.extensions);
+    renderer.extensions.has=name=>name!=='OES_texture_float_linear'&&has(name);
+  }
   const compareReview=volumeReview&&new URLSearchParams(location.search).get('compare')==='1';
   let p=planets.find(p=>p.id===id);
   if(geology && !p){
@@ -118,12 +122,18 @@ try{
   if(volumeReview){
     capture(id+'-volume-day',view,true);
     checkMoonLimb();
-    const firstBakes=lightBakes,expectedDiffuse=mobileReview?2:3;
+    const firstBakes=lightBakes,expectedDiffuse=3;
     if(firstBakes!==1||diffuseBakes!==expectedDiffuse)throw Error('Expected one direct and diffuse cache bake, got '+firstBakes+'/'+diffuseBakes);
     const start=performance.now();
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
     if(lightBakes!==firstBakes||diffuseBakes!==expectedDiffuse)throw Error('Camera move invalidated stellar cache');
     const cameraCaptureMs=performance.now()-start;
+    if(id==='selene'){
+      hdr.configure({...defaultGraphicsSettings,exposureMode:'manual',exposureEV:12},0);
+      capture(id+'-volume-night',{...view,position:[12,-4.8,-12],verticalFov:9},true);
+      hdr.configure({...defaultGraphicsSettings,exposureMode:'hdr'},0);
+      capture(id+'-volume-close',{...view,position:[0,0,2.25]},true);
+    }
     if(id==='selene-moon-1'){
       const crescent={...view,position:[3.1,-.4,.2]};
       capture(id+'-volume-crescent',crescent,true);

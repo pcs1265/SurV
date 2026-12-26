@@ -5,7 +5,7 @@ import { baseTextureWidth, desiredTextureLod, extraTextureBytes, maximumTextureL
 
 const demand = (key, radius, extra = {}) => ({ key, radius, terrain:'rock', distance:10, focused:false, previous:64, maximum:2048, ...extra });
 const resident = (key, width, terrain='rock') => ({key,width,terrain});
-const generous = textureLodBudget(false,false);
+const generous = textureLodBudget(false);
 
 test('foreground moon is upgraded even when the larger parent is already detailed', () => {
   const plan = planTextureLod([demand('planet',200),demand('moon',70,{distance:2})],generous);
@@ -31,12 +31,12 @@ test('hysteresis, invalid radius and device limits', () => {
   assert.equal(desiredTextureLod(7,128,2048),64);
   assert.equal(desiredTextureLod(999,2048,512),512);
   for (const radius of [0,-1,NaN,Infinity]) assert.equal(desiredTextureLod(radius,2048,2048),baseTextureWidth);
-  assert.equal(maximumTextureLod(4096,4096,false,false),2048);
-  assert.equal(maximumTextureLod(4096,4096,true,false),1024);
-  assert.equal(maximumTextureLod(4096,4096,false,true),1024);
-  assert.equal(maximumTextureLod(512,4096,false,false),512);
-  assert.equal(maximumTextureLod(4096,80,false,false),256);
-  assert.equal(maximumTextureLod(1,1,false,false),64);
+  assert.equal(maximumTextureLod(4096,4096,false),2048);
+  assert.equal(maximumTextureLod(2048,640,false),2048);
+  assert.equal(maximumTextureLod(4096,4096,true),1024);
+  assert.equal(maximumTextureLod(512,4096,false),512);
+  assert.equal(maximumTextureLod(4096,80,false),256);
+  assert.equal(maximumTextureLod(1,1,false),64);
 });
 
 test('byte accounting includes cube mips and liquid maps, gas has no mips', () => {
@@ -46,8 +46,8 @@ test('byte accounting includes cube mips and liquid maps, gas has no mips', () =
   assert.equal(terrainTextureBytes('ocean',64),terrainTextureBytes('rock',64)*1.5);
   assert.equal(terrainTextureBytes('gas',512),512*512*2);
   assert.equal(extraTextureBytes('rock',64),0);
-  assert.ok(textureLodBudget(true,false)<generous);
-  assert.ok(textureLodBudget(false,true)<textureLodBudget(true,false));
+  assert.equal(generous,32*1024*1024);
+  assert.equal(textureLodBudget(true),4*1024*1024);
 });
 
 test('small budget gives both surfaces a tier before spending on refinement', () => {
@@ -80,7 +80,7 @@ test('focus and distance break allocation contention without eliminating other s
 });
 
 test('mixed terrains never exceed planned or installed budget under repeated changes', () => {
-  for (const budget of [0,textureLodBudget(false,true),textureLodBudget(true,false),generous]) {
+  for (const budget of [0,textureLodBudget(true),8*1024*1024,generous]) {
     let current=[resident('p',64,'ocean'),resident('m',64),resident('g',64,'gas'),resident('s',64,'ice')];
     for (let t=0;t<24;t++) {
       const demands=current.filter((_,i)=>(t+i)%5!==0).map((r,i)=>demand(r.key,20+(t*37+i*61)%260,{terrain:r.terrain,previous:r.width,focused:i===1}));
@@ -158,7 +158,7 @@ test('pruned tier planning exactly matches previous allocation policy under mixe
      terrain:terrains[(i+t)%5],distance:(i+t)%7,focused:(i+t)%11===0,
      previous:widths[(i+t)%6],resident:widths[(i*3+t)%6],maximum:widths[(i*7+t)%6],
    }));
-   for(const budget of [0,100000,textureLodBudget(false,true),generous])
+   for(const budget of [0,100000,textureLodBudget(true),generous])
      assert.deepEqual(planTextureLod(demands,budget),unprunedPlan(demands,budget));
  }
 });

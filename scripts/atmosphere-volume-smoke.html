@@ -54,6 +54,25 @@ try{
   }
   // Verify actual nonuniform GPU texture sampling, not only the homogeneous slab.
   renderer.dispose();
+  // A radial ray stays at one fractional texel for its whole path.
+  // Compare manual R32F filtering against the CPU, including the seam.
+  const cloudAtlas={...atlas,cloudDetail:{width:4,height:3,
+    data:new Float32Array([1,1,1,1, .2,2,.4,1.8, 1,1,1,1])}};
+  const clouds=createVolumeRenderer(gl,cloudAtlas);
+  try{
+    for(const lon of [-.6,.6]){
+      const lat=.32,n=[Math.cos(lat)*Math.cos(lon),Math.sin(lat),Math.cos(lat)*Math.sin(lon)];
+      const beta=sampleNormalizedOpticalAtlas(cloudAtlas,n.map(x=>1.1*x)).extinction;
+      clouds.render({origin:n.map(x=>3*x),target:[0,0,0],verticalFovDegrees:30,sunDirection:sun,mode:'transmission',viewSteps:64});
+      const pixel=new Uint8Array(4);
+      gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+      for(let c=0;c<3;c++){
+        const err=Math.abs(pixel[c]/255-Math.exp(-beta[c]*atlas.radii.at(-1)));
+        assert(err<.003,'cloud interpolation '+lon+' channel '+c+': '+err);
+        errors.push(err);
+      }
+    }
+  }finally{clouds.dispose()}
   for(let i=0;i<volume.cellCount;i++){
     const k=Math.floor(i/volume.mesh.count),p=volume.mesh.points[i%volume.mesh.count];
     particle.massKg[i]*=(.3+.7*(p[0]+1)/2)*(k<6?1:.2);

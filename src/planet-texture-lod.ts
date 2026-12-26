@@ -8,8 +8,8 @@ const MiB = 1024 * 1024;
 // Extra resident surface bytes above the mandatory low-resolution maps.
 // Includes all six cube faces, liquid channels and the generated mip chain.
 // Does not claim to measure driver overhead, optical LUTs or total VRAM.
-export function textureLodBudget(coarse: boolean, constrained: boolean) {
-  return (constrained ? 4 : coarse ? 8 : 32) * MiB;
+export function textureLodBudget(constrained: boolean) {
+  return (constrained ? 4 : 32) * MiB;
 }
 
 export function terrainTextureBytes(terrain: Terrain, width: number, mipmaps = true) {
@@ -29,8 +29,8 @@ export function extraTextureBytes(terrain: Terrain, width: number) {
   return Math.max(0, terrainTextureBytes(terrain, width) - terrainTextureBytes(terrain, baseTextureWidth));
 }
 
-export function maximumTextureLod(maxTexture: number, maxCube: number, coarse: boolean, constrained: boolean) {
-  const cap = coarse || constrained ? 1024 : 2048;
+export function maximumTextureLod(maxTexture: number, maxCube: number, constrained: boolean) {
+  const cap = constrained ? 1024 : 2048;
   return [...textureLodWidths].reverse().find(width => width <= cap && width <= maxTexture
     && Math.round(width * 5 / 16) <= maxCube) ?? baseTextureWidth;
 }

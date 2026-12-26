@@ -1,5 +1,5 @@
 import { BufferGeometry, Float32BufferAttribute, DataArrayTexture, DataTexture,
-  FloatType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, RepeatWrapping, RawShaderMaterial, GLSL3,
+  FloatType, RGBAFormat, RedFormat, NearestFilter, RawShaderMaterial, GLSL3,
   Mesh, Scene, OrthographicCamera, Vector2, Vector3, NoBlending,
   type CubeTexture, type WebGLRenderer } from 'three';
 import type { Vec3 } from '../../space-scene';
@@ -43,7 +43,7 @@ export function createThreeVolumePass(renderer:WebGLRenderer,atlas:OpticalVolume
   const radii=new DataTexture(atlas.radii,atlas.depth,1,RedFormat,FloatType);
   radii.minFilter=radii.magFilter=NearestFilter;radii.generateMipmaps=false;radii.needsUpdate=true;
   const detail=atlas.cloudDetail?new DataTexture(atlas.cloudDetail.data,atlas.cloudDetail.width,atlas.cloudDetail.height,RedFormat,FloatType):null;
-  if(detail){detail.minFilter=detail.magFilter=renderer.extensions.has('OES_texture_float_linear')?LinearFilter:NearestFilter;detail.wrapS=RepeatWrapping;detail.needsUpdate=true;}
+  if(detail){detail.minFilter=detail.magFilter=NearestFilter;detail.needsUpdate=true;}
   const uniforms={
     uSceneCloudDetail:{value:detail},
     uExtinction:{value:extinction},uScattering:{value:scattering},uRayleigh:{value:rayleigh},

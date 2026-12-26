@@ -122,13 +122,12 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   }
   if (!context) throw new WebGLUnavailableError(status);
   const gl = context;
-  const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
   let recoveryPending = false;
   try {
     recoveryPending = sessionStorage.getItem(recoveryPendingKey) === '1';
     if (recoveryPending) sessionStorage.removeItem(recoveryPendingKey);
   } catch { /* Storage may be unavailable in embedded browsers. */ }
-  const compatibilityMode = coarsePointer || recoveryPending;
+  const compatibilityMode = recoveryPending;
   const renderer = new WebGLRenderer({ canvas, context: gl, ...contextOptions });
   renderer.autoClear = false;
   let shaderFailed = false;
@@ -288,8 +287,7 @@ export function createSpaceRenderer(canvas: HTMLCanvasElement, events: {
   const appearances = [...(initialAppearance ? [initialAppearance] : []),
     ...systems.flatMap(system => system.planets.map(planetAppearance))];
   const initialDetail = initialAppearance && !recoveryPending ? { appearance: initialAppearance,
-    width: Math.min(textureWidth, renderer.capabilities.maxTextureSize,
-      coarsePointer ? 1024 : textureWidth) } : undefined;
+    width: Math.min(textureWidth, renderer.capabilities.maxTextureSize) } : undefined;
   let assetProgress: StartupProgress = { label: '행성 지형 및 대기 데이터 준비' };
   let showingAssetProgress = false;
   const assetsReady = startupAssets.prepare(appearances, (completed, total) => {

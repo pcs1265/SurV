@@ -46,8 +46,7 @@ export function createBlackHoleSky(
   });
   const packedSky = { value: !halfFloat };
   const viewportSize = new Vector2();
-  const maxSkyWidth = Math.min(window.matchMedia('(pointer: coarse)').matches ? 2048 : 3072,
-    renderer.capabilities.maxTextureSize);
+  const maxSkyWidth = Math.min(3072, renderer.capabilities.maxTextureSize);
   const projectionToView = new Matrix4();
   const viewToSky = new Matrix3();
   const perspective = { value: true };
