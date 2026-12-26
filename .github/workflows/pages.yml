@@ -30,6 +30,32 @@ jobs:
       # scalar and SIMD WASM automatically, using the runner's Rust toolchain.
       - run: npm run build
       - run: node scripts/check-pages-build.mjs
+      # Experimental renderer preview. Pin the reviewed commit so unverified
+      # branch updates cannot silently change the public test build.
+      # Build it independently; failure must not block the stable site.
+      - name: Checkout atmosphere preview
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: preview_checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: 7cba639e41cd140ba581ee14010ee7315aaeed10
+          path: .preview-source
+          persist-credentials: false
+      - name: Build isolated atmosphere preview
+        if: steps.preview_checkout.outcome == 'success'
+        continue-on-error: true
+        working-directory: .preview-source
+        env:
+          SURV_BASE_PATH: /SurV/preview/
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          node scripts/check-pages-build.mjs
+          mkdir -p ../dist/preview
+          cp -a dist/. ../dist/preview/
+          echo "Atmosphere test build: https://pcs1265.github.io/SurV/preview/?volumeAtmosphere=selene" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:
