@@ -48,9 +48,10 @@ export function createCloudColumn(layers: readonly Layer[], seed: number, planet
   let age = 0;
   return {
     // Export physical initialization inputs, never the rendered opacity atlas.
-    initialVolumeForcing(){
+    initialVolumeForcing(detailWidth=0,detailHeight=0){
       updateWind(true,0);
-      return {mesh:circulation.mesh,species:fields.map(field=>field.volumeForcing())};
+      return {mesh:circulation.mesh,species:fields.map(field=>field.volumeForcing()),
+        detail:detailWidth>0&&detailHeight>0?fields[order[0]]?.volumeDetail(detailWidth,detailHeight):undefined};
     },
     step(tick: number) {
       if (age % windInterval === 0) updateWind(age === 0,tick);
@@ -289,6 +290,11 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
   let lastTick=0;
   return {
     addPotential, stream, eddyScale, updateSupply,
+    volumeDetail(width:number,height:number){
+      // Export the same rotational/sheared density anomaly used by the
+      // weather reconstruction, before any opacity or reflectance mapping.
+      return cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep).fineA;
+    },
     volumeForcing(){
       return {species:p.species,
         activity:Float64Array.from(ascentField,(lift,i)=>clamp(lift*humidityField[i]*clamp(.72+.14*surfaceSupply[i]))),
