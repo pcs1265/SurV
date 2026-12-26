@@ -52,6 +52,37 @@ vec3 angularSample(sampler2DArray tex,Address a,int k){
 vec3 field(sampler2DArray tex,Address a){
   return mix(angularSample(tex,a,a.k0),angularSample(tex,a,a.k1),a.t.z);
 }
+#ifdef SURV_VOLUME_DENSITY_DETAIL
+uniform highp sampler2D uSceneCloudDetail;
+float cloudDensityFactor(Address a){
+  vec2 angular=(vec2(a.lo)+a.t.xy)/vec2(float(uSize.x),float(uSize.y-1));
+  ivec2 size=textureSize(uSceneCloudDetail,0);
+  vec2 uv=(angular*vec2(float(size.x),float(size.y-1))+.5)/vec2(size);
+  return max(0.0,textureLod(uSceneCloudDetail,uv,0.0).r);
+}
+#endif
+struct VolumeOptics {vec3 beta;vec3 scattering;vec3 molecular;vec3 moment;};
+VolumeOptics volumeOptics(Address a){
+  vec3 beta=field(uExtinction,a),scatter=field(uScattering,a);
+  vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter),moment=field(uParticleMoment,a);
+  #ifdef SURV_VOLUME_DENSITY_DETAIL
+    // The current condensate populations are conservative scatterers.
+    // Keep gaseous absorption and Rayleigh scattering unchanged.
+    float factor=cloudDensityFactor(a);
+    vec3 particles=max(vec3(0.0),scatter-molecular);
+    beta=max(vec3(0.0),beta+(factor-1.0)*particles);
+    scatter=molecular+factor*particles;moment*=factor;
+  #endif
+  return VolumeOptics(beta,scatter,molecular,moment);
+}
+vec3 volumeExtinction(Address a){
+  #ifdef SURV_VOLUME_DENSITY_DETAIL
+    vec3 particles=max(vec3(0.0),field(uScattering,a)-field(uRayleigh,a));
+    return max(vec3(0.0),field(uExtinction,a)+(cloudDensityFactor(a)-1.0)*particles);
+  #else
+    return field(uExtinction,a);
+  #endif
+}
 // Intersections relative to the closest point, avoiding subtraction of
 // large nearly equal quadratic roots. Distances use reference-radius units.
 bool clipRay(vec3 origin,vec3 dir,out float start,out float end,out float closest,out bool ground){
@@ -83,7 +114,7 @@ vec3 lightInterval(vec3 origin,vec3 dir,float a,float b,float pivot){
     float l=sampleBoundary(a,b,pivot,float(i)/float(uLightSteps));
     float h=sampleBoundary(a,b,pivot,float(i+1)/float(uLightSteps));
     vec3 p=origin+dir*(0.5*(l+h));
-    tau+=field(uExtinction,addressOf(p))*(h-l);
+    tau+=volumeExtinction(addressOf(p))*(h-l);
     if(min(tau.r,min(tau.g,tau.b))>14.0)break;
   }
   return tau;
@@ -143,14 +174,14 @@ vec3 sceneDiffuseMeanAddress(Address a,int source){
 }
 vec3 sceneDiffuseMean(vec3 p,int source){return sceneDiffuseMeanAddress(addressOf(p),source);}
 #endif
-vec3 directionalScatterFrom(Address a,float mu,vec3 scatter){
-  vec3 molecular=clamp(field(uRayleigh,a),vec3(0.0),scatter);
-  vec3 particles=max(vec3(0.0),scatter-molecular);
-  vec3 g=clamp(field(uParticleMoment,a)/max(particles,vec3(1e-30)),vec3(-0.95),vec3(0.95));
+vec3 directionalScatterFrom(VolumeOptics m,float mu){
+  vec3 molecular=m.molecular;
+  vec3 particles=max(vec3(0.0),m.scattering-molecular);
+  vec3 g=clamp(m.moment/max(particles,vec3(1e-30)),vec3(-0.95),vec3(0.95));
   vec3 hg=(1.0-g*g)/(4.0*volumePI*pow(max(vec3(1e-6),1.0+g*g-2.0*g*mu),vec3(1.5)));
   return molecular*(3.0*(1.0+mu*mu)/(16.0*volumePI))+particles*hg;
 }
-vec3 directionalScatter(Address a,float mu){return directionalScatterFrom(a,mu,field(uScattering,a));}
+vec3 directionalScatter(Address a,float mu){return directionalScatterFrom(volumeOptics(a),mu);}
 void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,vec3 irradiance,bool cached,int sourceIndex,inout vec3 tr,inout vec3 L){
   if(b<=a)return;
   for(int i=0;i<MAX_VIEW;i++){
@@ -160,13 +191,14 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
     float ds=h-l;
     vec3 p=origin+dir*(0.5*(l+h));
     Address addr=addressOf(p);
-    vec3 beta=field(uExtinction,addr),tau=beta*ds;
+    VolumeOptics m=volumeOptics(addr);
+    vec3 tau=m.beta*ds;
     vec3 through=exp(-tau);
     // Stable thin-segment evaluation of (1-exp(-tau))/tau.
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-0.5*tau,lessThan(tau,vec3(1e-3)));
     if(uMode!=1){
-      vec3 localScatter=field(uScattering,addr);
-      vec3 scatter=directionalScatterFrom(addr,clamp(dot(dir,sun),-1.0,1.0),localScatter);
+      vec3 localScatter=m.scattering;
+      vec3 scatter=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0));
       vec3 source=vec3(0.0);
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
         #ifdef SURV_VOLUME_SCENE_CACHE
@@ -225,9 +257,10 @@ void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,fl
     float ds=h-l;
     vec3 p=origin+dir*(.5*(l+h));
     Address addr=addressOf(p);
-    vec3 tau=field(uExtinction,addr)*ds,through=exp(-tau);
+    VolumeOptics m=volumeOptics(addr);
+    vec3 tau=m.beta*ds,through=exp(-tau);
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
-    vec3 sourceRadiance=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
+    vec3 sourceRadiance=directionalScatterFrom(m,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLightAddress(p,sun,source,addr);
     L+=tr*sourceRadiance*w*ds;tr*=through;
     if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
   }
