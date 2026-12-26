@@ -29,6 +29,8 @@ try {
       const match=url.match(/^data:image\/(png|jpeg);base64,(.+)$/);
       if(match)await writeFile(out+'/'+name+'.'+(match[1]==='jpeg'?'jpg':'png'),Buffer.from(match[2],'base64'));
     }
+    const metrics=await browser.evaluate('window.planetVisualMetrics ?? null');
+    if(metrics)await writeFile(out+'/atmosphere-comparison.json',JSON.stringify(metrics,null,2));
     const dom = await browser.evaluate('document.documentElement.outerHTML');
     await writeFile(out+'/result.html',dom??'');
     await writeFile(out+'/browser-events.json',JSON.stringify(browser.events,null,2));
