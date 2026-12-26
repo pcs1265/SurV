@@ -35,3 +35,22 @@ export function conservativeSlab(total:number,depth:number,mu:number){
   const up=Math.max(0,down-net);
   return {down,up,direct:mu*Math.exp(-depth/mu),mean:(down+up)/(4*Math.PI*m)};
 }
+
+export function meanCloudHeight(a:OpticalVolumeAtlas){
+  let weight=0,moment=0;
+  const stride=a.width*a.height*4;
+  for(let k=1;k<a.depth;k++){
+    const h=(a.radii[k-1]+a.radii[k])*.5,dr=a.radii[k]-a.radii[k-1];
+    for(let y=1;y<a.height-1;y++){
+      const area=Math.sin(Math.PI*y/(a.height-1));
+      for(let x=0;x<a.width;x++){
+        const i=k*stride+(y*a.width+x)*4+1,j=i-stride;
+        const p=Math.max(0,a.scattering[i]-a.rayleighScattering[i]);
+        const q=Math.max(0,a.scattering[j]-a.rayleighScattering[j]);
+        const w=.5*(p+q)*dr*area*(1+h)**2;
+        weight+=w;moment+=w*h;
+      }
+    }
+  }
+  return weight>0?moment/weight:0;
+}
