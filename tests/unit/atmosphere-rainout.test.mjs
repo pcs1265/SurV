@@ -38,3 +38,27 @@ test('Selene: quantify the whole-column condensate regression before and after r
     assert.ok(Math.abs(cellThermodynamics(next,i).temperatureK-initialTemperature[i])<1e-8);
   assert.throws(()=>initializeRainoutColumns(next),/fresh atmosphere/);
 });
+
+test('Selene scene atlas preserves clear paths as well as optically thick clouds',async()=>{
+  const {createSceneVolume}=await import('../../src/engine/atmosphere/scene-volume.ts');
+  const a=createSceneVolume({atmosphere:selene.atmosphere,radiusKm:selene.radiusKm,gravity:surfaceGravity(selene),
+    temperatureC:selene.temperatureC,rotationHours:selene.spin.periodHours,seed:selene.seed});
+  let clear=0,cloudy=0,area=0,min=Infinity,max=0;
+  // Integrate the actual reconstructed texture along radial rays, not the
+  // raw particle masses. This includes gas extinction and interpolation.
+  for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
+    const weight=Math.sin(Math.PI*y/(a.height-1));if(weight<1e-9)continue;
+    let tau=0;
+    for(let k=1;k<a.depth;k++){
+      const i=((k*a.height+y)*a.width+x)*4+1,j=i-a.width*a.height*4;
+      tau+=(a.extinction[i]+a.extinction[j])*.5*(a.radii[k]-a.radii[k-1]);
+    }
+    const tr=Math.exp(-tau);
+    min=Math.min(min,tau);max=Math.max(max,tau);area+=weight;
+    if(tr>.5)clear+=weight;
+    if(tr<.1)cloudy+=weight;
+  }
+  console.log('Selene atlas green optical depth range '+min+'..'+max+'; clear area '+clear/area+'; cloudy area '+cloudy/area);
+  assert.ok(clear/area>.20,'no adequate clear transmission paths');
+  assert.ok(cloudy/area>.03,'clouds disappeared entirely');
+});
