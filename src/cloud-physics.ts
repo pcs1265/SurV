@@ -69,9 +69,19 @@ export function particleOptics(species: Volatile, temperature: number, pressureB
   const nuclei = 5e7 * clamp(density, .001, 5);
   const radius = clamp(Math.cbrt(3 * density * condensedMassFraction / (4 * Math.PI * materialDensity * nuclei)), 1e-6, 60e-6);
   const viscosity = 1.7e-5 * (Math.max(20, temperature) / 280) ** .7;
-  const settlingMps = 2 * materialDensity * gravity * radius ** 2 / (9 * viscosity);
+  // Interpolate the Stokes and free-molecular (Epstein) limits. In a
+  // tenuous gas a grain can cross a scale height before reaching terminal
+  // velocity. Bound its speed by free fall through that distance.
+  const thermalSpeed = Math.sqrt(1000 * R * temperature / molarMass);
+  const stokes = 2 * materialDensity * gravity * radius ** 2 / (9 * viscosity);
+  const epstein = materialDensity * gravity * radius / (density * Math.sqrt(8 / Math.PI) * thermalSpeed);
+  const settlingMps = Math.min(Math.SQRT2 * thermalSpeed, Math.hypot(stokes, epstein));
+  // Reduced steady residence model. Mixing and sedimentation compete
+  // over the same length. The assumed plume speed is one percent of the
+  // isothermal sound speed, independent of optical depth and grid spacing.
+  const suspendedFraction = 1 / (1 + settlingMps / (.01 * thermalSpeed));
   const opticalDepth = 3 * 2 * density * condensedMassFraction * thicknessM / (4 * materialDensity * radius);
-  return { particleRadiusM: radius, particleDensity: materialDensity, settlingMps, opticalDepth };
+  return { particleRadiusM: radius, particleDensity: materialDensity, settlingMps, suspendedFraction, opticalDepth };
 }
 
 // A local phase transfer is exactly conservative. Latent heating/cooling
@@ -189,9 +199,11 @@ export function liftedCloudColumn(species: Volatile, temperatureK: number, press
     // Representative suspended fraction across the unresolved air column.
     // Particle size and density follow the same material optics as the shell.
     const optics=particleOptics(species,temperature,pressure,molarMass,gravity,cloud*.035,dh*scaleHeightM);
-    if(optics.opticalDepth<=0)continue;
-    totalTau+=optics.opticalDepth;
-    rows.push({height,temperature,pressure,condensed:cloud,tau:optics.opticalDepth});
+
+    const tau=optics.opticalDepth*optics.suspendedFraction;
+    if(tau<=0)continue;
+    totalTau+=tau;
+    rows.push({height,temperature,pressure,condensed:cloud*optics.suspendedFraction,tau});
   }
   if(totalTau<=1e-5||!rows.length)return;
   let accumulated=0,base=rows[0].height-dh/2,top=rows[rows.length-1].height+dh/2;

@@ -28,12 +28,14 @@ export function initializeRainoutColumns(state:AtmosphericState,activity?:Float6
   // to observations; must be validated before this path becomes default.
   const plumeFraction=.035;
   for(const c of state.condensates){
-    let suspendedMass=0,areaMoment=0;
+    let suspendedMass=0,areaMoment=0,settlingMoment=0;
     const driver=forcing?.get(c.species);
     for(let j=0;j<n;j++){
       const referenceVapor=c.vapor.massKg[j]/v.gasMassKg[j];
       const boundary=driver?Math.min(referenceVapor,driver.boundaryVapor[j]):(activity||forcing)?boundaryVaporAvailable(c.species,temperature[j],initialPressure[j],p.input.molarMassKg*1000,referenceVapor,0):referenceVapor;
-      const fraction=plumeFraction*(driver?.activity[j]??(forcing?0:activity?.[j]??1));
+      // A missing weather layer is not evidence of zero ascent. Species
+      // without a driver retain the volume's own circulation forcing.
+      const fraction=plumeFraction*(driver?.activity[j]??activity?.[j]??1);
       let vapor=boundary,cloud=0;
       for(let k=0;k<nz;k++){
         const i=k*n+j,referenceMass=v.gasMassKg[i],inventory=c.vapor.massKg[i];
@@ -54,17 +56,19 @@ export function initializeRainoutColumns(state:AtmosphericState,activity?:Float6
           meanVapor+=vapor/steps;meanCloud+=cloud/steps;
         }
         const retainedVapor=Math.min(inventory,referenceMass*((1-fraction)*ambient+fraction*meanVapor));
-        const suspended=Math.min(inventory-retainedVapor,referenceMass*fraction*meanCloud);
-        const rainout=inventory-retainedVapor-suspended;
-        c.vapor.massKg[i]=retainedVapor;c.particles.massKg[i]=suspended;
-        if((activity||forcing)&&suspended>0){
-          // Nuclei grow inside the moist parcel, not in the dilute grid-cell
-          // average. The mass-weighted inverse radius preserves integrated
-          // geometric particle cross section for this frozen species field.
+        let suspended=Math.min(inventory-retainedVapor,referenceMass*fraction*meanCloud);
+        if(suspended>0){
+          // Evaluate drag within the plume. Return settled mass to the
+          // same deposit budget as precipitation, including sensible heat.
           const optics=particleOptics(c.species,temperature[i],pressure,p.input.molarMassKg*1000,p.input.gravity,meanCloud,
             p.boundaryRadiusM[k+1]-p.boundaryRadiusM[k]);
-          suspendedMass+=suspended;areaMoment+=suspended/optics.particleRadiusM;
+          suspended*=optics.suspendedFraction;
+          suspendedMass+=suspended;
+          areaMoment+=suspended/optics.particleRadiusM;
+          settlingMoment+=suspended*optics.settlingMps;
         }
+        const rainout=inventory-retainedVapor-suspended;
+        c.vapor.massKg[i]=retainedVapor;c.particles.massKg[i]=suspended;
         c.depositedKg[j]+=rainout;
         const sensible=rainout*state.heatCapacityJkgK*temperature[i];
         c.depositedSensibleJ[j]+=sensible;
@@ -73,8 +77,7 @@ export function initializeRainoutColumns(state:AtmosphericState,activity?:Float6
     }
     if(areaMoment>0){
       c.particles.radiusM=suspendedMass/areaMoment;
-      const viscosity=1.7e-5*(Math.max(20,p.input.temperatureK)/280)**.7;
-      c.settlingMps=2*c.particles.materialDensity*p.input.gravity*c.particles.radiusM**2/(9*viscosity);
+      c.settlingMps=settlingMoment/suspendedMass;
     }
   }
   syncGasMass(state);

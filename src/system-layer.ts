@@ -805,7 +805,10 @@ function createPlanetMesh(
       if (!atlas || optics.scatteringShellCount.value <= 0) return;
       if(volumeSnapshot){
         const [lightWidth,lightHeight,depth]=optics.uLightSize.value;
-        const height=lightHeight*depth*2;
+        // Packed rows are addressed by actual stellar source index.
+        // Keep one valid black slice for starless scenes.
+        const sources=Math.max(1,optics.uSceneSunCount.value);
+        const height=lightHeight*depth*sources;
         volumeLightTarget??=new WebGLRenderTarget(lightWidth,height,{
           depthBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,wrapS:RepeatWrapping,
           ...(halfFloat?{type:HalfFloatType}:{})
@@ -814,7 +817,7 @@ function createPlanetMesh(
           volumeLightTarget.setSize(lightWidth,height);volumeLightKey=undefined;
         }
         const [diffuseWidth,diffuseHeight,diffuseDepth]=optics.uSceneDiffuseSize.value;
-        const diffuseRows=diffuseHeight*diffuseDepth*2;
+        const diffuseRows=diffuseHeight*diffuseDepth*sources;
         const diffuseTarget=()=>new WebGLRenderTarget(diffuseWidth,diffuseRows,{
           depthBuffer:false,minFilter:LinearFilter,magFilter:LinearFilter,wrapS:RepeatWrapping,
           ...(halfFloat?{type:HalfFloatType}:{})

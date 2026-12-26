@@ -220,3 +220,19 @@ test('ammonia condensate follows rising zones in the same circulation as the dee
   const b = field.massBudget();
   assert.ok(Math.abs(b.residual) < 1e-9*Math.max(1,b.initialMass,Math.abs(b.suppliedMass)));
 });
+
+test('rarefied drag limits suspended ice and stays finite in the vacuum limit',async()=>{
+  const {particleOptics}=await import('../../src/cloud-physics.ts');
+  const ice=pressure=>particleOptics('water',150,pressure,31.6,1.36,1e-10,1000);
+  const dense=ice(1),thin=ice(1e-7),vacuum=ice(0);
+  assert.equal(dense.particleRadiusM,thin.particleRadiusM);
+  assert.ok(dense.settlingMps<thin.settlingMps && thin.settlingMps<=vacuum.settlingMps);
+  assert.ok(Number.isFinite(vacuum.settlingMps));
+  // Epstein limit for 1 µm ice at 0.01 Pa. In v_settle / v_mix
+  // the thermal speed cancels, leaving the particle weight per area.
+  const ratio=940*1e-6*1.36/(.01*.01*Math.sqrt(8/Math.PI));
+  assert.ok(Math.abs(thin.suspendedFraction-1/(1+ratio))<1e-9);
+  assert.ok(dense.suspendedFraction>.99);
+  assert.ok(ice(1e-9).suspendedFraction<.01);
+  assert.equal(vacuum.opticalDepth,0);
+});

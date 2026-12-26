@@ -1,6 +1,8 @@
 # Volumetric planetary atmosphere — foundation, reduced circulation and experimental scene transport (phases 1–7)
 
-Status: physical volume transport is the default for catalog planets and moons; the legacy path remains a temporary diagnostic option.
+The catalog uses the stable renderer by default. Select one body with
+`?volumeAtmosphere=selene-moon-1#system/orion/moon/selene-moon-1` for
+experimental transport. The phases below record earlier development stages.
 
 The existing cloud layers, weather replay, Bruneton LUT and WebGL atmosphere
 passes are unchanged. This parallel implementation is intended to establish
@@ -439,3 +441,20 @@ This cache can still blur terminator and cloud shadows; no convergence
 or mobile speedup has been measured. No worker migration, higher-order
 scattering integration, or default switch is included. The scene smoke
 requires actual cache submission and reuse across a camera move.
+
+
+## Sedimentation and grazing rays
+
+Both column models estimate settling from Stokes and Epstein drag, bounded
+by free fall across one scale height. The steady residence approximation
+assumes a mixing speed of 1% of the local isothermal sound speed. This is
+an illustrative closure. Suspended material removed in the volume enters
+the deposit and sensible energy budgets. The uniform Selene test column
+now gives mean condensate optical depth 15.123. Check the spatial test too,
+since a mean alone cannot establish visible terrain coverage.
+
+The Selene I tests integrate grazing chords through the 3D atlas and check
+the final HDR image at impact parameters 1.15–1.22. Both the day and
+crescent views require lit terrain and a dark annulus. Single-star scenes
+allocate one packed layer stack per lighting target. Binary systems keep
+two. SwiftShader validates these draws without measuring mobile GPU cost.

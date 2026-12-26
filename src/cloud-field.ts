@@ -254,7 +254,7 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
   const sedimentation=p.settlingMps/Math.max(1,(layer.thickness??.012)*radius);
   const fallout=clamp(1-Math.exp(-cloudStepSeconds*(sedimentation+1/45000)),0,.5);
   const freezing=substances[p.species].triple,solidLatent=latentHeatJkg(p.species,freezing-1)*qScale/p.heatCapacity,liquidLatent=latentHeatJkg(p.species,freezing+1)*qScale/p.heatCapacity;
-  const opticalScale=Math.max(.05,p.opticalDepth)/Math.max(.025,p.condensedMassFraction/qScale);
+  const opticalScale=p.opticalDepth/Math.max(.025,p.condensedMassFraction/qScale);
   const opacity=Math.max(1e-5,layer.opacity),subgridScale=.055+.14*p.condensedMassFraction/qScale;
   const initialMass=vapor.reduce((sum,value,i)=>sum+value*mesh.area[i],0);
   let suppliedMass=0,precipitatedMass=0;

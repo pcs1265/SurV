@@ -96,14 +96,39 @@ try{
     captures[name+'-review']=copy.toDataURL('image/jpeg',.88);
     console.log('VISUAL_CAPTURE '+name);
   }
+  // On this thin moon any detached, bright cloud band in the former
+  // 1.17–1.21 radius ice layer is a regression. Measure actual HDR output
+  // after tone mapping, including bloom. Require a lit disk as a control.
+  function checkMoonLimb(camera=view){
+    if(id!=='selene-moon-1')return;
+    const pixels=new Uint8Array(w*h*4);
+    gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    const focal=h/(2*Math.tan(view.verticalFov*Math.PI/360));
+    let peak=0,lit=0,count=0;
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const r=Math.hypot(x+.5-w/2,y+.5-h/2);
+      const impact=Math.hypot(...camera.position)*r/Math.hypot(focal,r);
+      const i=4*(y*w+x),value=Math.max(pixels[i],pixels[i+1],pixels[i+2]);
+      if(impact<.95&&value>48)lit++;
+      if(impact>=1.15&&impact<=1.22){count++;peak=Math.max(peak,value);}
+    }
+    console.log('Selene I limb peak',peak,'lit pixels',lit);
+    if(count<1000||lit<1000||peak>32)throw Error('Invalid Selene I disk or detached bright limb: '+[count,lit,peak]);
+  }
   if(volumeReview){
     capture(id+'-volume-day',view,true);
+    checkMoonLimb();
     const firstBakes=lightBakes,expectedDiffuse=mobileReview?2:3;
     if(firstBakes!==1||diffuseBakes!==expectedDiffuse)throw Error('Expected one direct and diffuse cache bake, got '+firstBakes+'/'+diffuseBakes);
     const start=performance.now();
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
     if(lightBakes!==firstBakes||diffuseBakes!==expectedDiffuse)throw Error('Camera move invalidated stellar cache');
     const cameraCaptureMs=performance.now()-start;
+    if(id==='selene-moon-1'){
+      const crescent={...view,position:[3.1,-.4,.2]};
+      capture(id+'-volume-crescent',crescent,true);
+      checkMoonLimb(crescent);
+    }
     let surfaceFraction=1,volumeDayPixels;
     const readPixels=()=>{const data=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
     if(id==='selene'){
@@ -191,10 +216,15 @@ try{
     if(id==='selene'&&surfaceFraction<.12)throw Error('Selene terrain has negligible contribution: '+surfaceFraction);
     status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+cameraCaptureMs.toFixed(1)+' ms');
   }else if(geology){
+    if(id==='selene-moon-1'){draw(view,true);checkMoonLimb();}
     for(const [name,position] of Object.entries({
       front:[-2.14,.856,2.14],side:[2.2,0,2.2],back:[3.1,-.4,.2],
       close:[1.09,0,1.09],far:[-4,1,4],pole:[0,3.2,.01]
-    }))capture(id+'-'+name,{...view,position},true);
+    })){
+      const camera={...view,position};
+      capture(id+'-'+name,camera,true);
+      if(name==='back')checkMoonLimb(camera);
+    }
     status('PASS: geology');
   }else{
   capture(id+'-day',view,true);

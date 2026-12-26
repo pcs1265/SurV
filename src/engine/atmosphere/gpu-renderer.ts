@@ -98,8 +98,9 @@ VolumeOptics volumeOptics(Address a){
   #ifdef SURV_VOLUME_DENSITY_DETAIL
     // The current condensate populations are conservative scatterers.
     // Keep gaseous absorption and Rayleigh scattering unchanged.
-    float factor=cloudDensityFactor(a);
     vec3 particles=max(vec3(0.0),scatter-molecular);
+    if(!any(greaterThan(particles,vec3(0.0))))return VolumeOptics(beta,scatter,molecular,moment);
+    float factor=cloudDensityFactor(a);
     beta=max(vec3(0.0),beta+(factor-1.0)*particles);
     scatter=molecular+factor*particles;moment*=factor;
     #ifdef SURV_VOLUME_COLUMN_CLOSURE
@@ -114,6 +115,7 @@ VolumeOptics volumeOptics(Address a){
 vec3 volumeExtinction(Address a){
   #ifdef SURV_VOLUME_DENSITY_DETAIL
     vec3 particles=max(vec3(0.0),field(uScattering,a)-field(uRayleigh,a));
+    if(!any(greaterThan(particles,vec3(0.0))))return field(uExtinction,a);
     float factor=cloudDensityFactor(a);
     #ifdef SURV_VOLUME_COLUMN_CLOSURE
       factor*=1.0-cloudForwardFraction;
@@ -281,6 +283,7 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
     vec3 p=origin+dir*(0.5*(l+h));
     Address addr=addressOf(p);
     VolumeOptics m=volumeOptics(addr);
+    if(!any(greaterThan(m.beta,vec3(0.0))))continue;
     vec3 tau=m.beta*ds;
     vec3 through=exp(-tau);
     // Stable thin-segment evaluation of (1-exp(-tau))/tau.
@@ -355,6 +358,7 @@ void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,fl
     vec3 p=origin+dir*(.5*(l+h));
     Address addr=addressOf(p);
     VolumeOptics m=volumeOptics(addr);
+    if(!any(greaterThan(m.beta,vec3(0.0))))continue;
     vec3 tau=m.beta*ds,through=exp(-tau);
     vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
     vec3 sourceRadiance;

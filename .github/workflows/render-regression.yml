@@ -173,6 +173,16 @@ jobs:
             budget: 60000
             timeout: 180
             gpu: true
+          - name: selene-limb
+            page: selene-limb
+            budget: 60000
+            timeout: 180
+            gpu: true
+          - name: selene-limb-volume
+            page: selene-limb-volume
+            budget: 60000
+            timeout: 180
+            gpu: true
           - name: atmosphere-mobile
             page: atmosphere-mobile-comparison
             budget: 60000
@@ -215,6 +225,9 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           url="http://127.0.0.1:4173/scripts/$PAGE.html"
           case "$PAGE" in
+            selene-limb|selene-limb-volume)
+              url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=selene-moon-1&system=%EC%98%A4%EB%A6%AC%EC%98%A8&geology=1&optics=review"
+              if [ "$PAGE" = selene-limb-volume ]; then url="$url&volume=1"; fi ;;
             atmosphere-mobile-comparison) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=selene&volume=1&optics=review&mobile=1&compare=1" ;;
             atmosphere-scene-smoke) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=selene&volume=1&optics=review" ;;
             atmosphere-gas-smoke) url="http://127.0.0.1:4173/scripts/planet-visual-review.html?planet=nereid&volume=1&optics=review" ;;
@@ -231,7 +244,7 @@ jobs:
           if [ "$GPU" = true ]; then
             flags+=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
           fi
-          if [ "$PAGE" = planet-texture-lod-smoke ] || [ "$PAGE" = atmosphere-volume-smoke ] || [ "$PAGE" = atmosphere-scene-smoke ] || [ "$PAGE" = atmosphere-gas-smoke ] || [ "$PAGE" = atmosphere-moon-smoke ] || [ "$PAGE" = atmosphere-mobile-comparison ]; then
+          if [[ "$PAGE" == selene-limb* ]] || [ "$PAGE" = planet-texture-lod-smoke ] || [ "$PAGE" = atmosphere-volume-smoke ] || [ "$PAGE" = atmosphere-scene-smoke ] || [ "$PAGE" = atmosphere-gas-smoke ] || [ "$PAGE" = atmosphere-moon-smoke ] || [ "$PAGE" = atmosphere-mobile-comparison ]; then
             # Worker/IndexedDB or CPU/GPU comparison requires real time.
             timeout "${TIMEOUT}s" env CHROME_BIN="$chrome" SURV_TEST_URL="$url" node tests/browser/planet-texture-lod.mjs
           else
