@@ -17,6 +17,7 @@ export interface OpticalVolumeAtlas {
   particleMoment:Float32Array;
   // Optional factorized, mass-normalized fine angular condensate density.
   cloudDetail?:CloudDensityDetail;
+  verticalColumns?:Float32Array;
 }
 export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalProperties,
   width=96,height=49):OpticalVolumeAtlas {
