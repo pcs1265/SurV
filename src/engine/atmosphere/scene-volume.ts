@@ -55,17 +55,18 @@ export function createSceneVolume(input:SceneVolumeInput){
   relaxRadiativeTemperature(circulation,1800,1800,(d,_r,ref)=>Math.max(1,ref+contrast*d[2]));
   const activity=initialAscentActivity(volume.mesh,volume.profile.input.radiusM,input.rotationHours,
     thermo.gasConstant,contrast,input.seed??Math.round(input.radiusKm*1000));
-  let detail:Float32Array|undefined;
+  let detail:{anomaly:Float32Array;sourceDirections:Float32Array}|undefined;
+  const detailWidth=512,detailHeight=257;
   if(input.appearance){
     const layers=input.appearance.atmosphere?.layers?.filter(layer=>layer.kind==='cloud')??[];
-    const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing(256,129):undefined;
+    const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing(detailWidth,detailHeight):undefined;
     detail=column?.detail;
     if(column&&column.mesh!==volume.mesh)throw new Error('Physical cloud forcing grid mismatch');
     const forcing=new Map(column?.species.map(driver=>[driver.species,driver] as const)??[]);
     initializeRainoutColumns(state,activity,forcing);
   }else initializeRainoutColumns(state,activity);
   const atlas=buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
-  if(detail)atlas.cloudDetail=buildCloudDensityDetail(atlas,256,129,detail);
+  if(detail)atlas.cloudDetail=buildCloudDensityDetail(atlas,detailWidth,detailHeight,detail.anomaly,detail.sourceDirections);
   if(detail){atlas.verticalColumns=buildVerticalOpticalColumns(atlas);atlas.meanCloudHeight=meanCloudHeight(atlas);}
   return atlas;
 }
