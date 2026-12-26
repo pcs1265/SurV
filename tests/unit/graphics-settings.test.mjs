@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultGraphicsSettings, graphicsPresets, graphicsQuality, readGraphicsSettings, saveGraphicsSettings } from '../../src/graphics-settings.ts';
+import { defaultGraphicsSettings, graphicsPresets, readGraphicsSettings, saveGraphicsSettings } from '../../src/graphics-settings.ts';
 
-test('stored settings migrate preset names, preserve custom quality and validate values', () => {
+test('stored settings migrate preset names, keep only resolution and validate values', () => {
   const descriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
   let raw=null;
   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
@@ -16,21 +16,16 @@ test('stored settings migrate preset names, preserve custom quality and validate
     const expected={quality:graphicsPresets.medium,exposureMode:'manual',exposureEV:-8,performanceOverlay:true};
     assert.deepEqual(readGraphicsSettings(),expected);
     saveGraphicsSettings(readGraphicsSettings());
-    assert.deepEqual(JSON.parse(raw),expected);
+    assert.deepEqual(JSON.parse(raw),{...expected,quality:{renderScale:75}});
     assert.deepEqual(readGraphicsSettings(),expected);
     for(const [name,quality] of Object.entries(graphicsPresets)){
       raw=JSON.stringify({...expected,quality:name});
-      assert.deepEqual(readGraphicsSettings(),{...expected,quality});
-      assert.equal(graphicsQuality(readGraphicsSettings().quality),name);
+      assert.deepEqual(readGraphicsSettings(),{...expected,quality:{...graphicsPresets.medium,renderScale:quality.renderScale}});
     }
-    const custom={...graphicsPresets.medium,renderScale:90,atmosphere:'high',galaxyVolume:'low',
-      multisample:true,bloom:false,cloudDetail:true};
-    saveGraphicsSettings({...expected,quality:custom});
-    assert.deepEqual(readGraphicsSettings(),{...expected,quality:custom});
-    assert.equal(graphicsQuality(readGraphicsSettings().quality),'custom');
-    raw=JSON.stringify({...expected,quality:{renderScale:90,atmosphere:'auto',galaxyVolume:'invalid',
-      multisample:1,bloom:'false',cloudDetail:null}});
+    raw=JSON.stringify({...expected,quality:{...graphicsPresets.high,renderScale:90,bloom:false}});
     assert.deepEqual(readGraphicsSettings().quality,{...graphicsPresets.medium,renderScale:90});
+    raw=JSON.stringify({...expected,quality:{renderScale:91}});
+    assert.deepEqual(readGraphicsSettings().quality,graphicsPresets.medium);
     for(const value of ['{','null','"text"','42']){
       raw=value;assert.deepEqual(readGraphicsSettings(),defaultGraphicsSettings);
     }

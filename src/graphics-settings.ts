@@ -17,12 +17,6 @@ export const graphicsPresets = {
   high: { renderScale: 100, atmosphere: 'high', galaxyVolume: 'high', multisample: true, bloom: true, cloudDetail: true },
 } as const satisfies Record<GraphicsQuality, GraphicsQualityOptions>;
 
-export function graphicsQuality(options: GraphicsQualityOptions): GraphicsQuality | 'custom' {
-  const levels = Object.keys(graphicsPresets) as GraphicsQuality[];
-  const keys = Object.keys(graphicsPresets.medium) as (keyof GraphicsQualityOptions)[];
-  return levels.find(level => keys.every(key => options[key] === graphicsPresets[level][key])) ?? 'custom';
-}
-
 export interface GraphicsSettings {
   quality: GraphicsQualityOptions;
   exposureMode: 'hdr' | 'auto' | 'manual';
@@ -36,23 +30,13 @@ export const defaultGraphicsSettings: GraphicsSettings = {
 
 const storageKey = 'space-graphics-settings';
 
-function isGraphicsQuality(value: unknown): value is GraphicsQuality {
-  return value === 'low' || value === 'medium' || value === 'high';
-}
-
+// Legacy presets and custom settings contribute only their resolution.
 function readQuality(value: unknown): GraphicsQualityOptions {
-  if (isGraphicsQuality(value)) return graphicsPresets[value];
-  const fallback = graphicsPresets.medium;
-  if (!value || typeof value !== 'object') return fallback;
-  const { renderScale, atmosphere, galaxyVolume, multisample, bloom, cloudDetail } = value as Partial<GraphicsQualityOptions>;
-  return {
-    renderScale: renderScales.find(scale => scale === renderScale) ?? fallback.renderScale,
-    atmosphere: isGraphicsQuality(atmosphere) ? atmosphere : fallback.atmosphere,
-    galaxyVolume: isGraphicsQuality(galaxyVolume) ? galaxyVolume : fallback.galaxyVolume,
-    multisample: typeof multisample === 'boolean' ? multisample : fallback.multisample,
-    bloom: typeof bloom === 'boolean' ? bloom : fallback.bloom,
-    cloudDetail: typeof cloudDetail === 'boolean' ? cloudDetail : fallback.cloudDetail,
-  };
+  const scale = value === 'low' || value === 'medium' || value === 'high'
+    ? graphicsPresets[value].renderScale
+    : (value as Partial<GraphicsQualityOptions> | null)?.renderScale;
+  const renderScale = renderScales.find(candidate => candidate === scale) ?? graphicsPresets.medium.renderScale;
+  return { ...graphicsPresets.medium, renderScale };
 }
 
 export function readGraphicsSettings(): GraphicsSettings {
@@ -73,6 +57,6 @@ export function readGraphicsSettings(): GraphicsSettings {
 
 export function saveGraphicsSettings(settings: GraphicsSettings) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(settings));
+    localStorage.setItem(storageKey, JSON.stringify({ ...settings, quality: { renderScale: settings.quality.renderScale } }));
   } catch { /* The current session can still use these settings. */ }
 }

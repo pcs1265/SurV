@@ -9,7 +9,7 @@ try {
   const {createRoot}=await import('react-dom/client');
   const {flushSync}=await import('react-dom');
   const {GraphicsPanel}=await import('/src/GraphicsPanel.tsx');
-  const {defaultGraphicsSettings,graphicsQuality,graphicsPresets,readGraphicsSettings,saveGraphicsSettings}=await import('/src/graphics-settings.ts');
+  const {defaultGraphicsSettings,renderScales,readGraphicsSettings,saveGraphicsSettings}=await import('/src/graphics-settings.ts');
   const container=document.getElementById('root');
   root=createRoot(container);
   let settings={...defaultGraphicsSettings,exposureMode:'manual',exposureEV:3,performanceOverlay:true};
@@ -23,34 +23,20 @@ try {
     element.dispatchEvent(new Event('change',{bubbles:true}));
   });
   flushSync(render);
-  const details=container.querySelector('.graphics-quality-details');
-  assert(select('graphics-preset')&&select('render-scale')&&details&&!details.open,'primary and detail controls');
-  assert(details.contains(select('render-scale')),'resolution belongs to quality details');
-  for(const preset of Object.keys(graphicsPresets)){
-    change('graphics-preset',preset);
-    assert(graphicsQuality(settings.quality)===preset,'preset identity '+preset);
-    assert(JSON.stringify(settings.quality)===JSON.stringify(graphicsPresets[preset]),'preset options '+preset);
+  assert(select('render-scale')&&!container.querySelector('details'),'visible resolution');
+  for(const name of ['graphics-preset','atmosphere-detail','galaxy-volume','multisample','bloom','cloud-detail']){
+    assert(!container.querySelector('[name="'+name+'"]'),'obsolete control '+name);
+  }
+  for(const scale of renderScales){
+    change('render-scale',String(scale));
+    assert(settings.quality.renderScale===scale,'resolution '+scale);
     assert(settings.exposureMode==='manual'&&settings.exposureEV===3&&settings.performanceOverlay,'independent settings changed');
     saveGraphicsSettings(settings);
-    assert(JSON.stringify(readGraphicsSettings())===JSON.stringify(settings),'preference roundtrip '+preset);
+    assert(JSON.stringify(readGraphicsSettings())===JSON.stringify(settings),'preference roundtrip '+scale);
   }
-  change('graphics-preset','low');
-  assert(settings.quality.renderScale===50&&!settings.quality.bloom&&!settings.quality.cloudDetail&&settings.quality.galaxyVolume==='low'&&!settings.quality.multisample,'low preset');
-  details.open=true;
-  change('atmosphere-detail','high');
-  assert(graphicsQuality(settings.quality)==='custom'&&select('graphics-preset').value==='custom','custom detail detection');
-  change('render-scale','90');
-  assert(settings.quality.renderScale===90&&graphicsQuality(settings.quality)==='custom'&&settings.exposureEV===3,'custom resolution');
-  change('graphics-preset','high');
-  assert(graphicsQuality(settings.quality)==='high'&&settings.quality.renderScale===100&&settings.quality.galaxyVolume==='high'&&settings.quality.bloom&&settings.quality.cloudDetail&&settings.quality.multisample,'high preset');
-  assert(details.open,'details unexpectedly collapsed');
   flushSync(()=>container.querySelector('.graphics-reset').click());
   assert(JSON.stringify(settings)===JSON.stringify(defaultGraphicsSettings),'reset');
-  saveGraphicsSettings({...defaultGraphicsSettings,quality:{...graphicsPresets.low,bloom:true}});
-  assert(graphicsQuality(readGraphicsSettings().quality)==='custom','custom settings lost');
-  localStorage.setItem('space-graphics-settings',JSON.stringify({...defaultGraphicsSettings,quality:'high'}));
-  assert(graphicsQuality(readGraphicsSettings().quality)==='high','legacy named preset lost');
-  result.textContent='PASS: three presets, nested resolution, custom edits, independent exposure, storage and reset';
+  result.textContent='PASS: resolution, independent exposure, storage and reset';
 }catch(error){result.textContent='FAIL: '+(error.stack||String(error));}
 finally{root?.unmount();localStorage.removeItem('space-graphics-settings');}
 </script></body></html>

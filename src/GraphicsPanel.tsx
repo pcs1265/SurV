@@ -1,69 +1,23 @@
 import { useEffect, useState } from 'react';
-import { defaultGraphicsSettings, graphicsPresets, graphicsQuality, renderScales,
-  type GraphicsQuality, type GraphicsQualityOptions, type GraphicsSettings } from './graphics-settings';
+import { defaultGraphicsSettings, renderScales, type GraphicsSettings } from './graphics-settings';
 import type { SpaceRenderer } from './space-renderer';
-
-const qualityLabels = { low: '낮음', medium: '중간', high: '높음' } as const;
-const qualityLevels = Object.keys(qualityLabels) as GraphicsQuality[];
 
 export function GraphicsPanel({ settings, onChange }: {
   settings: GraphicsSettings;
   onChange: (settings: GraphicsSettings) => void;
 }) {
-  const quality = settings.quality;
-  const preset = graphicsQuality(quality);
-  const updateQuality = (changes: Partial<GraphicsQualityOptions>) =>
-    onChange({ ...settings, quality: { ...quality, ...changes } });
-
   return (
     <>
       <label className="graphics-option">
-        <span>그래픽 품질</span>
-        <select name="graphics-preset" value={preset}
-          onChange={event => updateQuality(graphicsPresets[event.currentTarget.value as GraphicsQuality])}>
-          {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
-          {preset === 'custom' && <option value="custom" disabled>사용자 지정</option>}
+        <span>해상도<small>네이티브 너비와 높이 기준</small></span>
+        <select name="render-scale" value={settings.quality.renderScale}
+          onChange={event => {
+            const renderScale = Number(event.currentTarget.value) as typeof renderScales[number];
+            onChange({ ...settings, quality: { ...settings.quality, renderScale } });
+          }}>
+          {renderScales.map(scale => <option key={scale} value={scale}>{scale}%</option>)}
         </select>
       </label>
-      <details className="graphics-quality-details">
-        <summary>그래픽 품질 상세 설정</summary>
-        <label className="graphics-option">
-          <span>해상도<small>네이티브 너비와 높이 기준</small></span>
-          <select name="render-scale" value={quality.renderScale}
-            onChange={event => updateQuality({ renderScale: Number(event.currentTarget.value) as GraphicsQualityOptions['renderScale'] })}>
-            {renderScales.map(scale => <option key={scale} value={scale}>{scale}%</option>)}
-          </select>
-        </label>
-        <label className="graphics-option">
-          <span>렌더링 디테일<small>대기·블랙홀 광선 샘플</small></span>
-          <select name="atmosphere-detail" value={quality.atmosphere}
-            onChange={event => updateQuality({ atmosphere: event.currentTarget.value as GraphicsQuality })}>
-            {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
-          </select>
-        </label>
-        <label className="graphics-option">
-          <span>은하 볼륨 품질<small>은하의 확산광과 먼지층</small></span>
-          <select name="galaxy-volume" value={quality.galaxyVolume}
-            onChange={event => updateQuality({ galaxyVolume: event.currentTarget.value as GraphicsQuality })}>
-            {qualityLevels.map(level => <option key={level} value={level}>{qualityLabels[level]}</option>)}
-          </select>
-        </label>
-        <label className="graphics-option">
-          <span>안티앨리어싱<small>지원되는 장면의 가장자리 보정</small></span>
-          <input name="multisample" type="checkbox" checked={quality.multisample}
-            onChange={event => updateQuality({ multisample: event.currentTarget.checked })} />
-        </label>
-        <label className="graphics-option">
-          <span>블룸<small>밝은 부분의 빛 번짐</small></span>
-          <input name="bloom" type="checkbox" checked={quality.bloom}
-            onChange={event => updateQuality({ bloom: event.currentTarget.checked })} />
-        </label>
-        <label className="graphics-option">
-          <span>구름 세부 무늬</span>
-          <input name="cloud-detail" type="checkbox" checked={quality.cloudDetail}
-            onChange={event => updateQuality({ cloudDetail: event.currentTarget.checked })} />
-        </label>
-      </details>
       <label className="graphics-option">
         <span>성능 오버레이<small>프레임 시간과 그래픽 상태</small></span>
         <input type="checkbox" checked={settings.performanceOverlay}
@@ -178,7 +132,7 @@ export function PerformanceOverlay({ renderer, settings, target, scene }: {
       `추적 상한으로 생략한 제출 — ${completion?.skipped ?? '—'}`,
       `GPU 측정 프레임 경과 — ${milliseconds(sample && gpu ? Math.max(0, sample.now - gpu.frameTime) : undefined)}`,
       `장면 상태 — ${snapshot?.flying ? '비행' : snapshot?.realtimePlayback ? '실시간 재생' : idle ? '대기' : '관측'}`,
-      `설정 — 품질 ${graphicsQuality(settings.quality)} · 노출 ${settings.exposureMode}`,
+      `설정 — 해상도 ${settings.quality.renderScale}% · 노출 ${settings.exposureMode}`,
       `카메라 거리 — ${snapshot?.cameraDistance?.toPrecision(4) ?? '—'} (장면 단위)`,
       `WebGL — ${snapshot?.renderer ?? '—'}`,
     ].join('\n');

@@ -193,17 +193,13 @@ test('production application navigation and rendering', {timeout:900000}, async(
       await waitFor(visible(selector),selector);
       await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     }
-    assert.equal(await evaluate(selected(preset)),'medium');
+    assert.equal(await evaluate(selected(resolution)),'75');
     assert.equal(await evaluate(selected(exposure)),'hdr');
-    await select(preset,'low');
-    await waitFor(`${qualityValue('renderScale')}===50&&${canvasScale(.5)}`,'low quality');
-    await click('.graphics-quality-details summary');
-    await select(resolution,'90');
-    await waitFor(`${qualityValue('renderScale')}===90&&${canvasScale(.9)}&&${selected(preset)}==='custom'`,'custom resolution');
-    await click('#explorer-graphics input[name="bloom"]');
-    await waitFor(`${qualityValue('bloom')}===true`,'custom bloom persisted');
-    await select(preset,'medium');
-    await waitFor(`${qualityValue('renderScale')}===75&&${canvasScale(.75)}`,'medium quality restored');
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(preset)})===null`),true);
+    for(const scale of [50,90,75]){
+      await select(resolution,String(scale));
+      await waitFor(`${qualityValue('renderScale')}===${scale}&&${canvasScale(scale/100)}`,`resolution ${scale}%`);
+    }
     await select(exposure,'manual');
     await waitFor("JSON.parse(localStorage.getItem('space-graphics-settings')).exposureMode==='manual'",'manual exposure persisted');
     await waitFor(visible('#explorer-graphics input[type="range"]'),'exposure compensation');
@@ -213,11 +209,11 @@ test('production application navigation and rendering', {timeout:900000}, async(
     await waitFor(visible('#explorer-settings'),'return to menu');
     await click(graphicsEntry);
     await waitFor(visible('#explorer-graphics'),'reopen graphics submenu');
-    assert.equal(await evaluate(selected(preset)),'medium');
+    assert.equal(await evaluate(selected(resolution)),'75');
     await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
     await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
     await waitFor(visible('#explorer-settings'),'Escape returns to menu');
-    report.checks.push('graphics submenu, manual presets, custom quality and exposure persistence');
+    report.checks.push('graphics submenu, resolution and exposure persistence');
 
     stage='scale flight markers';
     await call('Emulation.setDeviceMetricsOverride',{width:360,height:320,deviceScaleFactor:1,mobile:false});
