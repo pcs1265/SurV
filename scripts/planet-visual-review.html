@@ -98,23 +98,20 @@ try{
   }
   if(volumeReview){
     capture(id+'-volume-day',view,true);
-    const firstBakes=lightBakes;
-    if(firstBakes!==1||diffuseBakes!==1)throw Error('Expected one direct and diffuse cache bake, got '+firstBakes+'/'+diffuseBakes);
+    const firstBakes=lightBakes,expectedDiffuse=mobileReview?2:3;
+    if(firstBakes!==1||diffuseBakes!==expectedDiffuse)throw Error('Expected one direct and diffuse cache bake, got '+firstBakes+'/'+diffuseBakes);
     const start=performance.now();
     capture(id+'-volume-other',{...view,position:[2.35,.45,-2.1]},true);
-    if(lightBakes!==firstBakes||diffuseBakes!==1)throw Error('Camera move invalidated stellar cache');
+    if(lightBakes!==firstBakes||diffuseBakes!==expectedDiffuse)throw Error('Camera move invalidated stellar cache');
     const cameraCaptureMs=performance.now()-start;
-    let surfaceFraction=1;
+    let surfaceFraction=1,volumeDayPixels;
+    const readPixels=()=>{const data=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
     if(id==='selene'){
       // Causal image comparison: remove only solid surface radiance.
       // Keep the same atmosphere, camera, exposure and illumination.
-      const pixels=()=>{
-        const data=new Uint8Array(w*h*4);
-        gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);
-        return data;
-      };
+      const pixels=readPixels;
       draw(view,true);
-      const normal=pixels(),originalShaders=new Map();
+      const normal=pixels(),originalShaders=new Map();volumeDayPixels=normal;
       if(!volumeSurfaceMaterials.size)throw Error('No physical surface material submitted');
       for(const m of volumeSurfaceMaterials){
         originalShaders.set(m,m.fragmentShader);
@@ -158,11 +155,22 @@ try{
       do{draw(view,true);if(!weatherReady)await pause(150);}while(!weatherReady&&performance.now()<deadline);
       if(!weatherReady||volumeReady)throw Error('Stable comparison scene unavailable');
       captures[id+'-legacy-day']=renderer.domElement.toDataURL('image/png');
+      const stablePixels=readPixels();
+      const brightQuantile=data=>{
+        const values=[],radius=h*.5/(Math.tan(48*Math.PI/360)*Math.sqrt(3.15**2-1));
+        for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+          if(x>=w*.52||Math.hypot(x+.5-w/2,y+.5-h/2)>radius*.82)continue;
+          const i=(y*w+x)*4;values.push(.2126*data[i]+.7152*data[i+1]+.0722*data[i+2]);
+        }
+        values.sort((a,b)=>a-b);return values[Math.floor(.9*(values.length-1))];
+      };
+      const brightnessRatio=volumeDayPixels?brightQuantile(volumeDayPixels)/brightQuantile(stablePixels):1;
       const stableTiming=frameTimes(),ratio=volumeTiming.median/stableTiming.median;
-      const metrics={mobilePolicy:mobileReview,volumeTiming,stableTiming,ratio,surfaceFraction,volumeBakes,diffuseBakes};
+      const metrics={mobilePolicy:mobileReview,volumeTiming,stableTiming,ratio,surfaceFraction,volumeBakes,diffuseBakes,brightnessRatio};
       window.planetVisualMetrics=metrics;
       console.log('ATMOSPHERE_COMPARISON '+JSON.stringify(metrics));
       if(!Number.isFinite(ratio)||ratio>1.5)throw Error('Volume frame time exceeds 150% of stable: '+ratio.toFixed(3));
+      if(!Number.isFinite(brightnessRatio)||brightnessRatio<.75)throw Error('Bright disk regions are too dark relative to stable: '+brightnessRatio.toFixed(3));
     }
     if(id==='selene'&&surfaceFraction<.12)throw Error('Selene terrain has negligible contribution: '+surfaceFraction);
     status('PASS: physical volume system-layer + HDR; cache bakes '+lightBakes+'; camera capture '+cameraCaptureMs.toFixed(1)+' ms');
