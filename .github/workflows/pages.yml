@@ -39,7 +39,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@v4
         with:
-          ref: 7738e407b6ad13e2a0d8649fb5a56efea1ae6218
+          ref: 3757b10c953f088704d16c93d4a664bb83ad0d2e
           path: .preview-source
           persist-credentials: false
       - name: Build isolated atmosphere preview
@@ -55,7 +55,7 @@ jobs:
           node scripts/check-pages-build.mjs
           mkdir -p ../dist/preview
           cp -a dist/. ../dist/preview/
-          echo "Atmosphere test build: https://pcs1265.github.io/SurV/preview/?volumeAtmosphere=selene" >> "$GITHUB_STEP_SUMMARY"
+          echo "Atmosphere preview at https://pcs1265.github.io/SurV/preview/#system/orion/planet/selene" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:
