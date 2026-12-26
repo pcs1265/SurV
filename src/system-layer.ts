@@ -1,5 +1,5 @@
 import { volumeSceneLightBakeGLSL } from './engine/atmosphere/gpu-renderer';
-import { createSceneVolume } from './engine/atmosphere/scene-volume';
+import { prepareSceneVolume } from './engine/atmosphere/scene-volume-client';
 import type { OpticalVolumeAtlas } from './engine/atmosphere/optical-atlas';
 import { deckReflectance } from './cloud-climate';
 import { hasDeepAtmosphere } from './air-column';
@@ -509,16 +509,16 @@ function createPlanetMesh(
       optics.terrainPagesHaveLiquid.value=Boolean(pages?.liquidAtlas);
       optics.terrainPageTable.value=pages?.pages??null;
     },
-    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false) {
+    update(planet: ScenePlanet, texture: GlobeTextures, layers: readonly AtmosphereLayer[],virtualTerrain=false,preparedVolume?:OpticalVolumeAtlas) {
       atlasKey = undefined;
       const previouslyVolume=!!volumeSnapshot;
       releaseVolume();
       if(previouslyVolume)optics.scatteringShellCount.value=0;
-      const physicalVolume=planet.volumeAtmosphere!==undefined;
-      if(planet.volumeAtmosphere && planet.volumeAtmosphere.atmosphere.pressureBar>0){
-        try{installVolume(createSceneVolume(planet.volumeAtmosphere));}
-        catch(error){releaseVolume();console.warn('No bound continuum volume for '+planet.id,error);}
+      if(preparedVolume){
+        try{installVolume(preparedVolume);}
+        catch(error){releaseVolume();console.warn('Volume GPU unavailable; using stable renderer for '+planet.id,error);}
       }
+      const physicalVolume=volumeSnapshot!==undefined;
       // Do not resurrect detached legacy cloud shells for an unbound column.
       if(physicalVolume)layers=[];
       patchLayer.clear();
@@ -895,6 +895,7 @@ export function createSystemLayer(
   let width = 1, height = 1;
   let preparedView: SpaceCamera | undefined;
   let sceneRevision = 0;
+  let volumePreparation:AbortController|undefined;
   let resourceFrame = 0;
   const resourceLastUsed = new WeakMap<ReturnType<typeof createPlanetMesh>,number>();
 
@@ -1174,6 +1175,7 @@ export function createSystemLayer(
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
+      volumePreparation?.abort();volumePreparation=undefined;
       suspendTextureWork();
       resourceTasks.reset();
       stopTextureUpgrade();
@@ -1223,6 +1225,8 @@ export function createSystemLayer(
         work();
       }) {
       const revision = ++sceneRevision;
+      volumePreparation?.abort();
+      const volumeController=new AbortController();volumePreparation=volumeController;
       localMeshes.cancelAssetRequests();
       suspendTextureWork();
       // Batch only a few unique cold base maps at a time. This overlaps
@@ -1234,6 +1238,15 @@ export function createSystemLayer(
         await Promise.all(cold.slice(offset, offset + 4).map(appearance => startupAssets.loadBase(appearance)));
         if (revision !== sceneRevision) return;
       }
+      const volumeAtlases=new Map<string,OpticalVolumeAtlas>();
+      // Keep only one expensive physical build in flight and abandon stale scenes.
+      for(const planet of world.planets){
+        if(!planet.volumeAtmosphere||!(planet.volumeAtmosphere.atmosphere.pressureBar>0))continue;
+        try{volumeAtlases.set(planet.id,await prepareSceneVolume(planet.volumeAtmosphere,volumeController.signal));}
+        catch(error){if(!volumeController.signal.aborted)console.warn('Volume build unavailable; using stable renderer for '+planet.id,error);}
+        if(revision!==sceneRevision)return;
+      }
+      if(revision!==sceneRevision)return;
       suspendTextureWork();
       desiredWidths.clear();
       failedWidths.clear();
@@ -1275,7 +1288,7 @@ export function createSystemLayer(
           bodies.set(planet.id, body);
           scene.add(body.group);
         }
-        body.update(planet, entry.globe, layers,virtualTerrain);
+        body.update(planet, entry.globe, layers,virtualTerrain,volumeAtlases.get(planet.id));
       }
       for (const [id, body] of bodies) {
         if (bodyTextures.has(id)) continue;
@@ -1614,6 +1627,7 @@ export function createSystemLayer(
       graph.reset();
       transportBodies.length = 0;
       sceneRevision++;
+      volumePreparation?.abort();volumePreparation=undefined;
       coarsePointer.removeEventListener('change', onDeviceChange);
       suspendTextureWork();
       resourceTasks.reset();
