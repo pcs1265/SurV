@@ -293,7 +293,18 @@ function createTracer(layer: Layer, seed: number, planet: PlanetAppearance, widt
     volumeDetail(width:number,height:number){
       // Export the same rotational/sheared density anomaly used by the
       // weather reconstruction, before any opacity or reflectance mapping.
-      return cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep).fineA;
+      const shear=cloudShear(mesh,stream,width,height,speed*.87,radius,1/(sedimentation+1/45000),eddyScale,seed,deep);
+      const sourceDirections=new Float32Array(width*height*3);
+      for(let i=0;i<width*height;i++){
+        let x=0,y=0,z=0;
+        for(let j=0;j<4;j++){
+          const p=mesh.points[shear.indices[4*i+j]],w=shear.weights[4*i+j];
+          x+=p[0]*w;y+=p[1]*w;z+=p[2]*w;
+        }
+        const inv=1/Math.max(1e-12,Math.hypot(x,y,z));
+        sourceDirections.set([x*inv,y*inv,z*inv],3*i);
+      }
+      return {anomaly:shear.fineA,sourceDirections};
     },
     volumeForcing(){
       return {species:p.species,
