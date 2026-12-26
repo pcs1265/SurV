@@ -767,7 +767,7 @@ function createPlanetMesh(
           depthBuffer:false,minFilter:NearestFilter,magFilter:NearestFilter,
           ...(halfFloat?{type:HalfFloatType}:{})
         });
-        const lightKey=JSON.stringify([optics.uSceneSunCount.value,...optics.uSceneSun.value.slice(0,optics.uSceneSunCount.value).map(v=>v.toArray())]);
+        const lightKey=JSON.stringify([optics.uSceneSunCount.value,...optics.uSceneSun.value.slice(0,optics.uSceneSunCount.value).map(v=>v.toArray().map(x=>Math.round(x*1e5)))]);
         if(lightKey!==volumeLightKey||targets.version(volumeLightTarget)===undefined){
           drawAtlas(volumeLightMaterial,volumeLightTarget);
           volumeLightKey=lightKey;
