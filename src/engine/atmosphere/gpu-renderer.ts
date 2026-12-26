@@ -94,20 +94,31 @@ vec3 directLightFor(vec3 p,vec3 sun,bool cached){
 vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
 #ifdef SURV_VOLUME_SCENE_CACHE
 uniform highp sampler2D uSceneDirect;
-vec3 packedLightLayer(Address a,int layer,int source){
-  int offset=(source*uLightSize.z+layer)*uLightSize.y;
-  vec3 p=texelFetch(uSceneDirect,ivec2(a.lo.x,a.lo.y+offset),0).rgb;
-  vec3 q=texelFetch(uSceneDirect,ivec2(a.hi.x,a.lo.y+offset),0).rgb;
-  vec3 r=texelFetch(uSceneDirect,ivec2(a.lo.x,a.hi.y+offset),0).rgb;
-  vec3 s=texelFetch(uSceneDirect,ivec2(a.hi.x,a.hi.y+offset),0).rgb;
+vec3 packedSceneLayer(sampler2D tex,ivec3 size,Address a,int layer,int source){
+  int offset=(source*size.z+layer)*size.y;
+  vec3 p=texelFetch(tex,ivec2(a.lo.x,a.lo.y+offset),0).rgb;
+  vec3 q=texelFetch(tex,ivec2(a.hi.x,a.lo.y+offset),0).rgb;
+  vec3 r=texelFetch(tex,ivec2(a.lo.x,a.hi.y+offset),0).rgb;
+  vec3 s=texelFetch(tex,ivec2(a.hi.x,a.hi.y+offset),0).rgb;
   return mix(mix(p,q,a.t.x),mix(r,s,a.t.x),a.t.y);
+}
+vec3 packedSceneField(sampler2D tex,ivec3 size,vec3 p,int source){
+  Address a=addressFor(p,size);
+  return mix(packedSceneLayer(tex,size,a,a.k0,source),packedSceneLayer(tex,size,a,a.k1,source),a.t.z);
 }
 vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
   float a,b,pivot;bool ground;
   if(!clipRay(p,sun,a,b,pivot,ground))return vec3(1.0);
   if(ground)return vec3(0.0);
-  Address addr=addressFor(p,uLightSize);
-  return clamp(mix(packedLightLayer(addr,addr.k0,source),packedLightLayer(addr,addr.k1,source),addr.t.z),vec3(0.0),vec3(1.0));
+  return clamp(packedSceneField(uSceneDirect,uLightSize,p,source),vec3(0.0),vec3(1.0));
+}
+#endif
+#ifdef SURV_VOLUME_SCENE_DIFFUSE
+uniform highp sampler2D uSceneDiffuse;
+uniform ivec3 uSceneDiffuseSize;
+vec3 sceneDiffuseMean(vec3 p,int source){
+  vec3 encoded=clamp(packedSceneField(uSceneDiffuse,uSceneDiffuseSize,p,source),vec3(0.0),vec3(.9999));
+  return encoded/(1.0-encoded);
 }
 #endif
 vec3 directionalScatter(Address a,float mu){
@@ -137,6 +148,9 @@ void viewIntervalFor(vec3 origin,vec3 dir,float a,float b,float pivot,vec3 sun,v
       if(max(scatter.r,max(scatter.g,scatter.b))>0.0){
         #ifdef SURV_VOLUME_SCENE_CACHE
           source=scatter*sceneDirectLight(p,sun,sourceIndex);
+          #ifdef SURV_VOLUME_SCENE_DIFFUSE
+            source+=field(uScattering,addr)*sceneDiffuseMean(p,sourceIndex);
+          #endif
         #else
           source=scatter*directLightFor(p,sun,cached);
         #endif
@@ -169,6 +183,57 @@ void main(){
   float cy=(y==0||y==uLightSize.y-1)?0.0:cos(lat);
   vec3 p=(1.0+altitude(k))*vec3(cy*cos(lon),sin(lat),cy*sin(lon));
   volumeLightOut=vec4(directLightFor(p,uSceneSun[source],false),1.0);
+}
+`;
+// One additional scattering order. Integrate first-order radiance over
+// eight equal-weight cube-corner directions; mean intensity is then used
+// as the isotropic second-order source. Not a converged cloud solution.
+export const volumeSceneDiffuseBakeGLSL=`
+#define SURV_VOLUME_SCENE_CACHE 1
+${volumeTransportGLSL}
+uniform vec3 uSceneSun[2];
+uniform int uSceneSunCount;
+uniform ivec3 uSceneDiffuseSize;
+out vec4 volumeDiffuseOut;
+void diffuseInterval(vec3 origin,vec3 dir,vec3 sun,int source,float a,float b,float pivot,inout vec3 tr,inout vec3 L){
+  if(b<=a)return;
+  for(int i=0;i<4;i++){
+    float l=sampleBoundary(a,b,pivot,float(i)*.25),h=sampleBoundary(a,b,pivot,float(i+1)*.25);
+    float ds=h-l;
+    vec3 p=origin+dir*(.5*(l+h));
+    Address addr=addressOf(p);
+    vec3 tau=field(uExtinction,addr)*ds,through=exp(-tau);
+    vec3 w=mix((1.0-through)/max(tau,vec3(1e-20)),1.0-.5*tau,lessThan(tau,vec3(1e-3)));
+    vec3 sourceRadiance=directionalScatter(addr,clamp(dot(dir,sun),-1.0,1.0))*sceneDirectLight(p,sun,source);
+    L+=tr*sourceRadiance*w*ds;tr*=through;
+    if(max(tr.r,max(tr.g,tr.b))<1e-5)break;
+  }
+}
+void main(){
+  int x=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
+  int source=row/(uSceneDiffuseSize.y*uSceneDiffuseSize.z);
+  int k=(row/uSceneDiffuseSize.y)%uSceneDiffuseSize.z,y=row%uSceneDiffuseSize.y;
+  if(source>=uSceneSunCount){volumeDiffuseOut=vec4(0.0);return;}
+  float lat=(float(y)/float(uSceneDiffuseSize.y-1)-.5)*volumePI;
+  float lon=float(x)/float(uSceneDiffuseSize.x)*2.0*volumePI;
+  float cy=(y==0||y==uSceneDiffuseSize.y-1)?0.0:cos(lat);
+  vec3 n=vec3(cy*cos(lon),sin(lat),cy*sin(lon));
+  // Small positive offset at the solid boundary prevents a numerical
+  // self-hit, while downward rays still terminate at the lower boundary.
+  float h=clamp(altitude(k),min(uTop*.001,2e-7),uTop);
+  vec3 p=(1.0+h)*n,sun=uSceneSun[source],mean=vec3(0.0);
+  for(int i=0;i<8;i++){
+    vec3 dir=vec3((i&1)==0?-1.0:1.0,(i&2)==0?-1.0:1.0,(i&4)==0?-1.0:1.0)*.57735026919;
+    float a,b,pivot;bool ground;
+    if(!clipRay(p,dir,a,b,pivot,ground))continue;
+    float split=clamp(pivot,a,b);
+    vec3 tr=vec3(1.0),L=vec3(0.0);
+    diffuseInterval(p,dir,sun,source,a,split,pivot,tr,L);
+    diffuseInterval(p,dir,sun,source,split,b,pivot,tr,L);
+    mean+=L*.125;
+  }
+  // Bounded rational encoding also works in RGBA8 fallback targets.
+  volumeDiffuseOut=vec4(mean/(1.0+mean),1.0);
 }
 `;
 export const volumeFragmentSource=`#version 300 es
