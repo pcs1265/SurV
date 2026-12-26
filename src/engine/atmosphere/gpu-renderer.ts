@@ -95,7 +95,7 @@ vec3 directLight(vec3 p){return directLightFor(p,uSun,uCachedLight);}
 #ifdef SURV_VOLUME_SCENE_CACHE
 uniform highp sampler2D uSceneDirect;
 vec3 packedLightLayer(Address a,int layer,int source){
-  int offset=(source*uSize.z+layer)*uSize.y;
+  int offset=(source*uLightSize.z+layer)*uLightSize.y;
   vec3 p=texelFetch(uSceneDirect,ivec2(a.lo.x,a.lo.y+offset),0).rgb;
   vec3 q=texelFetch(uSceneDirect,ivec2(a.hi.x,a.lo.y+offset),0).rgb;
   vec3 r=texelFetch(uSceneDirect,ivec2(a.lo.x,a.hi.y+offset),0).rgb;
@@ -106,7 +106,7 @@ vec3 sceneDirectLight(vec3 p,vec3 sun,int source){
   float a,b,pivot;bool ground;
   if(!clipRay(p,sun,a,b,pivot,ground))return vec3(1.0);
   if(ground)return vec3(0.0);
-  Address addr=addressOf(p);
+  Address addr=addressFor(p,uLightSize);
   return clamp(mix(packedLightLayer(addr,addr.k0,source),packedLightLayer(addr,addr.k1,source),addr.t.z),vec3(0.0),vec3(1.0));
 }
 #endif
@@ -161,12 +161,12 @@ uniform int uSceneSunCount;
 out vec4 volumeLightOut;
 void main(){
   int x=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
-  int source=row/(uSize.y*uSize.z);
-  int k=(row/uSize.y)%uSize.z,y=row%uSize.y;
+  int source=row/(uLightSize.y*uLightSize.z);
+  int k=(row/uLightSize.y)%uLightSize.z,y=row%uLightSize.y;
   if(source>=uSceneSunCount){volumeLightOut=vec4(0.0);return;}
-  float lat=(float(y)/float(uSize.y-1)-0.5)*volumePI;
-  float lon=float(x)/float(uSize.x)*2.0*volumePI;
-  float cy=(y==0||y==uSize.y-1)?0.0:cos(lat);
+  float lat=(float(y)/float(uLightSize.y-1)-0.5)*volumePI;
+  float lon=float(x)/float(uLightSize.x)*2.0*volumePI;
+  float cy=(y==0||y==uLightSize.y-1)?0.0:cos(lat);
   vec3 p=(1.0+altitude(k))*vec3(cy*cos(lon),sin(lat),cy*sin(lon));
   volumeLightOut=vec4(directLightFor(p,uSceneSun[source],false),1.0);
 }
