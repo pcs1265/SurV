@@ -43,21 +43,33 @@ test('Selene scene atlas preserves clear paths as well as optically thick clouds
   const {createSceneVolume}=await import('../../src/engine/atmosphere/scene-volume.ts');
   const a=createSceneVolume({atmosphere:selene.atmosphere,radiusKm:selene.radiusKm,gravity:surfaceGravity(selene),
     temperatureC:selene.temperatureC,rotationHours:selene.spin.periodHours,seed:selene.seed,appearance:planetAppearance(selene)});
-  let clear=0,cloudy=0,area=0,min=Infinity,max=0;
-  // Integrate the actual reconstructed texture along radial rays, not the
-  // raw particle masses. This includes gas extinction and interpolation.
-  for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
-    const weight=Math.sin(Math.PI*y/(a.height-1));if(weight<1e-9)continue;
-    let tau=0;
+  assert.ok(a.cloudDetail,'catalog turbulence reconstruction missing');
+  const {sampleNormalizedOpticalAtlas}=await import('../../src/engine/atmosphere/optical-atlas.ts');
+  let clear=0,cloudy=0,area=0,min=Infinity,max=0,baseCrossSection=0,detailCrossSection=0;
+  // Integrate the actual reconstructed optical field on a finer angular
+  // grid. Separate the undistributed coarse field for the conservation check.
+  const coarse={...a,cloudDetail:undefined},width=a.cloudDetail.width,height=a.cloudDetail.height;
+  for(let y=1;y<height-1;y+=2)for(let x=0;x<width;x+=2){
+    const lat=(y/(height-1)-.5)*Math.PI,lon=x/width*Math.PI*2,weight=Math.cos(lat);
+    const d=[Math.cos(lat)*Math.cos(lon),Math.sin(lat),Math.cos(lat)*Math.sin(lon)];
+    let tau=0,base=0,fine=0;
+    const at=(grid,k)=>{const r=1+grid.radii[k];return sampleNormalizedOpticalAtlas(grid,d.map(v=>v*r));};
+    let prev=at(a,0),prevBase=at(coarse,0);
     for(let k=1;k<a.depth;k++){
-      const i=((k*a.height+y)*a.width+x)*4+1,j=i-a.width*a.height*4;
-      tau+=(a.extinction[i]+a.extinction[j])*.5*(a.radii[k]-a.radii[k-1]);
+      const m=at(a,k),mBase=at(coarse,k),dr=a.radii[k]-a.radii[k-1],r0=(1+a.radii[k-1])**2,r1=(1+a.radii[k])**2;
+      tau+=(m.extinction[1]+prev.extinction[1])*.5*dr;
+      const particle=m=>m.scattering[1]-m.rayleighScattering[1];
+      base+=(particle(prevBase)*r0+particle(mBase)*r1)*.5*dr;
+      fine+=(particle(prev)*r0+particle(m)*r1)*.5*dr;
+      prev=m;prevBase=mBase;
     }
     const tr=Math.exp(-tau);
     min=Math.min(min,tau);max=Math.max(max,tau);area+=weight;
+    baseCrossSection+=weight*base;detailCrossSection+=weight*fine;
     if(tr>.5)clear+=weight;
     if(tr<.1)cloudy+=weight;
   }
+  assert.ok(Math.abs(detailCrossSection/baseCrossSection-1)<.10,'fine quadrature cross section drift');
   console.log('Selene atlas green optical depth range '+min+'..'+max+'; clear area '+clear/area+'; cloudy area '+cloudy/area);
   assert.ok(clear/area>.20,'no adequate clear transmission paths');
   assert.ok(cloudy/area>.03,'clouds disappeared entirely');
