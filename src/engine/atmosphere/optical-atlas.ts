@@ -1,5 +1,5 @@
 import type { AirSampler } from './parcel-air';
-import type { CloudMotion } from './cloud-motion';
+import type { CloudMotion,BoundaryFlow } from './cloud-motion';
 import { sampleCloudDensityFactor,type CloudDensityDetail } from './cloud-density-detail';
 import type { Vec3 } from '../../space-scene';
 import { sampleMedium, type AtmosphereVolume, type GasOpticalProperties, type MediumSample } from './volume';
@@ -19,6 +19,7 @@ export interface OpticalVolumeAtlas {
   particleMoment:Float32Array;
   // Optional factorized, mass-normalized fine angular condensate density.
   motion?:CloudMotion;
+  boundary?:BoundaryFlow;
   gasExtinction?:Float32Array;
   cloudDetail?:CloudDensityDetail;
   verticalColumns?:Float32Array;

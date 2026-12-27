@@ -1,3 +1,4 @@
+import { interactVortices } from './vortex-interaction';
 import type { PhysicalSurface } from './planet-formation';
 import type { CloudSphere } from './cloud-sphere';
 import { hash, TAU } from './spherical-noise';
@@ -12,7 +13,9 @@ export interface Vortex {
   south: readonly [number,number,number];
   aspect: number;
   extent: number; // 1 - cos(angular support)
+  rate: number; // full core rotation before the grid split
   spin: number; // resolved radians per second
+  rotation: number; // total rotation for a reconstruction without grid advection
   twist: number; // radians over the lifetime of visible filaments
 }
 
@@ -60,7 +63,8 @@ export function createVortexField(model: PhysicalSurface, seed: number, cellsPer
         track.longitude=longitude;
         track.drift=jet(latitude)*speed*coupling/(radius*Math.cos(latitude));
         track.spin=-Math.sign(shear)*excess*coupling;
-        const support=Math.min(.25,halfWidth*(1.25+2.8*random(7)));
+        // Include the slower outer circulation that entrains nearby belts.
+        const support=Math.min(.36,halfWidth*(1.25+2.8*random(7))*1.5);
         track.aspect=1+flow.coherence*(.25+1.35*random(8));
         track.extent=1-Math.cos(support);
       }
@@ -81,13 +85,16 @@ export function createVortexField(model: PhysicalSurface, seed: number, cellsPer
       const rate=track.spin*envelope;
       const spin=rate*resolved;
       const memory=turnover*10;
-      const twist=(rate-spin)*memory*(-Math.expm1(-age*track.lifetime/memory));
+      const duration=memory*(-Math.expm1(-age*track.lifetime/memory));
+      const rotation=rate*duration,twist=(rate-spin)*duration;
       const lon=track.longitude+track.drift*age*track.lifetime;
       const r=Math.cos(track.latitude), y=Math.sin(track.latitude),c=Math.cos(lon),s=Math.sin(lon);
       active.push({slot:i,generation,birth:(generation-track.offset)*track.lifetime,lifetime:track.lifetime,
         x:r*c,y,z:r*s,east:[-s,0,c],south:[-y*c,r,-y*s],
-        aspect:track.aspect,extent,spin,twist});
+        aspect:track.aspect,extent,rate,spin,rotation,twist});
     }
+    // Limit the interaction horizon to the lifetime of a coherent eddy.
+    interactVortices(active,2*turnover*coupling);
     return active;
   };
 }
@@ -103,7 +110,18 @@ function local(storm:Vortex,x:number,y:number,z:number) {
   const b=(x*s[0]+y*s[1]+z*s[2])*scale;
   const q=(a*a+aspect*aspect*b*b)/(2*storm.extent);
   if (q>=1) return;
-  return {a,b,weight:(1-q)**2};
+  return {a,b,weight:(1-q)**2/(1+1.5*q)};
+}
+
+// Opposing circulation cancels locally. The signed angle accumulated
+// during tracer memory sets how much ambient air can enter a rotating core.
+export function parcelRotation(x:number,y:number,z:number,vortices:readonly Vortex[]){
+  let angle=0;
+  for(const storm of vortices){
+    const point=local(storm,x,y,z);
+    if(point)angle+=storm.rotation*point.weight;
+  }
+  return angle;
 }
 
 export function addVortexWind(mesh: CloudSphere, vortices: readonly Vortex[], radius: number,
@@ -134,14 +152,14 @@ export function addVortexWind(mesh: CloudSphere, vortices: readonly Vortex[], ra
   }
 }
 
-// Backtrace only unresolved material structure. The finite-volume solver
-// already transports the resolved mass, heat and deep albedo correction.
-export function parcelOrigin(x:number,y:number,z:number,vortices:readonly Vortex[]) {
+// The finite-volume column solver already advects the resolved part.
+// Absolute-time volume replay starts from the original fields and needs both.
+export function parcelOrigin(x:number,y:number,z:number,vortices:readonly Vortex[],fullRotation=false) {
   for (const storm of vortices) {
     const point=local(storm,x,y,z);
     if (!point) continue;
     const {a,b,weight}=point, {east:e,south:n,aspect}=storm;
-    const angle=-storm.twist*weight;
+    const angle=-(fullRotation?storm.rotation:storm.twist)*weight;
     const s=Math.sin(angle),c=Math.cos(angle);
     const u=c*a-s*b*aspect, v=c*b+s*a/aspect;
     const d=1-(u*u+v*v)/2,scale=Math.sqrt((1+d)/2);

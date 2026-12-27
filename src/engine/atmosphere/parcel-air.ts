@@ -13,6 +13,7 @@ export interface ParcelAir {
   referenceK:Float64Array;
   radiusM:number;
   illumination:Float32Array;
+  replacement?:Float32Array;
 }
 
 export function incidentFlux(model:PhysicalSurface,w:number,h:number){

@@ -323,9 +323,19 @@ const mediaOptics = /* glsl */ `
   }
 
   vec3 deepAlbedo(vec3 direction) {
-    vec2 uv = terrainUv(direction);
     vec2 size = vec2(textureSize(terrain, 0));
-    vec2 origin = terrainUv(parcelDirection(direction,uv));
+    #ifdef SURV_VOLUME_GAS_BOUNDARY
+      // Both the weather volume and deckPoint use longitude from +X
+      // toward +Z and latitude increasing along +Y.
+      vec2 origin=terrainUv(vec3(direction.z,-direction.y,direction.x));
+      if(weatherReady){
+        vec3 source=normalize(textureLod(weatherMap,weatherUv(origin,0.0),0.0).xyz);
+        origin=terrainUv(vec3(source.z,-source.y,source.x));
+      }
+    #else
+      vec2 uv = terrainUv(direction);
+      vec2 origin = terrainUv(parcelDirection(direction,uv));
+    #endif
     vec2 center = (origin * vec2(size.x, size.y-1.0) + 0.5) / size;
     vec3 base = sRGBTransferEOTF(textureLod(terrain, center, 0.0)).rgb;
     if (weatherReady && deckWeatherRow >= 0.0) {

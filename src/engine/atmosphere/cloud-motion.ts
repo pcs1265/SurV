@@ -1,3 +1,4 @@
+import { halfUnit } from '../../half-unit';
 import { layerDrift,moveCloudStrata,parcelRow,type CloudStrata,type LayerFrame } from './cloud-strata';
 import { createVortexField } from '../../atmospheric-vortices';
 import type { PhysicalSurface } from '../../planet-formation';
@@ -11,9 +12,17 @@ export interface CloudMotion {
   resolution:number;
   strata?:CloudStrata;
   cloudHeight?:number;
+  movingBoundary?:boolean;
 }
 
-export interface CloudFrame extends CloudDensityDetail { layers?:LayerFrame; }
+export interface BoundaryFlow {width:number;height:number;data:Uint16Array}
+export interface CloudFrame extends CloudDensityDetail { layers?:LayerFrame; boundary?:BoundaryFlow; }
+
+// A unit direction remains continuous across the antimeridian and poles.
+// RGBA16F supports linear filtering in WebGL2 without extensions.
+function signedHalf(value:number){
+  return value<0?32768+halfUnit(-value):halfUnit(value);
+}
 
 // Reconstruct from the original parcel field at absolute simulation time.
 // Repeated sampling of the previous frame would diffuse the filaments and
@@ -29,6 +38,11 @@ export function createCloudMotion(source:CloudMotion,model:PhysicalSurface,seed:
     const drift=layerDrift(model,seconds);
     const layers=source.strata&&moveCloudStrata(source.strata,w,h,field,drift,seconds);
     const data=new Float32Array(base.data.length);
+    const step=width%2===0&&height%2===1?2:1;
+    const boundary=source.movingBoundary?{
+      width:width/step,height:(height-1)/step+1,
+      data:new Uint16Array(4*(width/step)*((height-1)/step+1)),
+    }:undefined;
     let before=0,after=0;
     for(let j=0;j<height;j++){
       const v=j/(height-1),y=Math.sin(Math.PI*(v-.5)),r=j===0||j===height-1?0:Math.sin(Math.PI*v);
@@ -44,6 +58,15 @@ export function createCloudMotion(source:CloudMotion,model:PhysicalSurface,seed:
         const origin=originAt(cos[i],sin[i]);
         const u=origin?origin.u-drift(origin.y,source.cloudHeight??1):i/width-offset;
         data[index]=sampleCloudDensityFactor(base,u,origin?.v??v);
+        if(boundary&&j%step===0&&i%step===0){
+          const latitude=origin?.y??y;
+          const radius=origin?Math.sqrt(Math.max(0,1-latitude*latitude)):r;
+          const lon=2*Math.PI*((origin?.u??i/width)-drift(latitude,0));
+          const p=4*((j/step)*boundary.width+i/step);
+          boundary.data[p]=signedHalf(radius*Math.cos(lon));
+          boundary.data[p+1]=signedHalf(latitude);
+          boundary.data[p+2]=signedHalf(radius*Math.sin(lon));
+        }
         after+=weight(layers?.columns??columns)*data[index];
       }
     }
@@ -52,6 +75,6 @@ export function createCloudMotion(source:CloudMotion,model:PhysicalSurface,seed:
       const scale=before/after;
       for(let i=0;i<data.length;i++)data[i]*=scale;
     }
-    return {width,height,data,layers};
+    return {width,height,data,layers,boundary};
   };
 }

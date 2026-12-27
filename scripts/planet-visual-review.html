@@ -58,7 +58,7 @@ try{
   const light=createStellarLight(star,[-100,40,100]);
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
-  let cloudTexture,extinctionTexture,rayleighTexture;
+  let cloudTexture,extinctionTexture,rayleighTexture,boundaryTexture;
   let weatherReady=false,volumeReady=false,lightBakes=0,diffuseBakes=0;
   const volumeSurfaceMaterials=new Set();
   renderer.render=(scene,camera)=>{
@@ -70,7 +70,10 @@ try{
         extinctionTexture=u.uExtinction.value;
         rayleighTexture=u.uRayleigh.value;
       }
-      if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
+      if(u?.weatherReady?.value&&u.weatherMap?.value){
+        weatherReady=true;
+        if(object.material.defines?.SURV_VOLUME_GAS_BOUNDARY)boundaryTexture=u.weatherMap.value;
+      }
       if(object.material?.fragmentShader?.includes('volumeLightOut=vec4(directLightFor'))lightBakes++;
       if(object.material?.fragmentShader?.includes('volumeDiffuseOut=vec4(mean/(1.0+mean)'))diffuseBakes++;
       if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&object.material?.defines?.SURV_VOLUME_SCENE_CACHE===1&&object.material?.defines?.SURV_VOLUME_SCENE_DIFFUSE===1&&u?.uSceneDiffuse?.value&&u?.uSceneDirect?.value&&u?.uExtinction?.value&&u.uTop.value>0&&u.atmosphereLayerCount.value===0&&!u.scatteringAtlas.value)volumeReady=true;
@@ -234,6 +237,8 @@ try{
       if(!cloudTexture)throw Error('Missing physical cloud texture');
       const initial=cloudTexture.image.data.slice(),version=cloudTexture.version;
       const firstGas=rayleighTexture.image.data.slice(),gasVersion=rayleighTexture.version;
+      if(id==='nereid'&&!boundaryTexture)throw Error('Missing deep parcel map');
+      const initialBoundary=boundaryTexture?.image.data.slice(),boundaryVersion=boundaryTexture?.version;
       const firstExtinction=extinctionTexture.image.data.slice();
       draw(view,true,24);
       const deadline=performance.now()+15000;
@@ -241,6 +246,9 @@ try{
       if(!cloudTexture.image.data.some((value,i)=>value!==initial[i]))throw Error('Cloud field did not advance');
       if(rayleighTexture.version===gasVersion||!rayleighTexture.image.data.some((value,i)=>value!==firstGas[i]))
         throw Error('Molecular scattering did not advance');
+      if(boundaryTexture&&(boundaryTexture.version===boundaryVersion||
+        !boundaryTexture.image.data.some((value,i)=>value!==initialBoundary[i])))
+        throw Error('Deep boundary did not advance');
       const current=extinctionTexture.image.data;
       if(!current.some((value,i)=>value!==firstExtinction[i]))throw Error('Static volume extinction');
       if(id==='nereid'&&!current.some((value,i)=>i%4===0&&

@@ -16,6 +16,20 @@ Vortex footprints grow and contract over each storm lifetime. A reduced
 zonal flow varies with height in reference scale heights. Differential
 displacement is bounded by a periodic shear term.
 
+Nearby storm centers advect each other over two turnover times scaled
+by boundary coupling. The symmetric pair update rotates both centers
+around their circulation-weighted axis, preserving separation and angular
+impulse for each pair. Tracks are reconstructed from absolute time. Storm
+birth and decay remain prescribed and the model does not merge or split
+cores. The replay includes the full parcel rotation because it starts
+from the initial atmosphere. Only the unresolved fraction is applied
+to fields already transported by the finite-volume wind solver.
+
+A cloudy gas body's reference pressure surface samples the same flow
+at zero height. Its 512 × 257 RGBA16F map stores unit departure vectors
+so linear filtering crosses the longitude seam continuously. The map
+takes about 1 MiB and updates together with the volume texture.
+
 At every radial sample the worker transports each gas density, sensible
 energy density, heat capacity per volume, grey cloud scattering and trace
 absorption along the same parcel paths. It normalizes the spherical
@@ -30,6 +44,10 @@ in addition to the 2 MiB fine reference and worker copies.
 
 The initial pigment inventory requires methane and ammonia condensate.
 Overhead shielding and dilution by fresh particles limit its abundance.
+A reduced mixing model suppresses dilution by a factor of 1/(1+θ²),
+where θ is the net signed rotation in radians over tracer memory.
+Counter-rotating cores can cancel locally. The undiluted yield bounds
+the enhancement for each initial replacement rate.
 An illustrative first-order reaction changes the colored fraction with
 exposure and thermal loss. Exposure uses the annual latitude profile or
 the fixed stellar direction for a locked body. The solution holds the

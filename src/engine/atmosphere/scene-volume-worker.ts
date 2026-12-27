@@ -6,7 +6,7 @@ self.addEventListener('message',({data}:MessageEvent<SceneVolumeInput>)=>{
   try{
     const atlas=createSceneVolume(data);
     const result:SceneVolumeResult={atlas};
-    self.postMessage(result,{transfer:[atlas.radii.buffer,atlas.extinction.buffer,atlas.scattering.buffer,
+    self.postMessage(result,{transfer:[...(atlas.boundary?[atlas.boundary.data.buffer]:[]),atlas.radii.buffer,atlas.extinction.buffer,atlas.scattering.buffer,
       atlas.rayleighScattering.buffer,atlas.particleMoment.buffer,
       ...(atlas.motion?[atlas.motion.base.data.buffer,atlas.motion.columns.buffer]:[]),
       ...(atlas.gasExtinction?[atlas.gasExtinction.buffer]:[]),

@@ -566,6 +566,10 @@ function createPlanetMesh(
                   if(field.value)field.value.needsUpdate=true;
                 }
               }
+              if(frame.boundary&&preparedVolume.boundary&&optics.weatherMap.value){
+                preparedVolume.boundary.data.set(frame.boundary.data);
+                optics.weatherMap.value.needsUpdate=true;
+              }
               density.data.set(frame.data);
               texture.needsUpdate=true;
               volumeLightKey=undefined;
@@ -619,6 +623,16 @@ function createPlanetMesh(
       weather?.dispose();
       optics.weatherMap.value = null;
       optics.weatherReady.value = false;
+      if(gasBoundary&&volumeSnapshot?.boundary){
+        const {data,width,height}=volumeSnapshot.boundary;
+        const map=new DataTexture(data,width,height,RGBAFormat,HalfFloatType);
+        map.wrapS=RepeatWrapping;
+        map.minFilter=map.magFilter=LinearFilter;
+        map.needsUpdate=true;
+        optics.weatherMap.value=map;
+        optics.weatherGrid.value.set(width,height,height);
+        optics.weatherReady.value=true;
+      }
       optics.atmosphereLayerCount.value = layers.length;
       optics.weatherRows.value = padAtmosphereLayers(layers.map(() => 0), () => 0);
       weather = !physicalVolume&&(layers.length || hasDeepAtmosphere(planet.appearance)) ? atmosphereUpdates.create({ layers, appearance: planet.appearance }, atlas => {
