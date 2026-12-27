@@ -54,8 +54,19 @@ the fixed stellar direction for a locked body. The solution holds the
 destination exposure and parcel temperature constant over the elapsed
 time. It does not integrate the parcel's illumination history or consume
 bulk gas. The one-day timescale and activation temperature are uncalibrated.
-Playback uses prescribed horizontal flow. Vertical convection, latent heat
-exchange and pressure-driven wind evolution remain in the numerical solver.
+After horizontal transport, replay computes pressure from gas densities
+and temperature. Differences in hypsometric thickness between neighboring
+columns drive closed, equal-mass loops with drag and Coriolis damping.
+Superadiabatic layers also exchange parcels vertically. Each pass exports
+at most 9% of a cell per loop or exchange, with at most ten contributions.
+Volume-weighted totals are conserved across the whole grid before reactions.
+The renderer refreshes the mean cloud altitude with each frame.
+
+Two passes share a response interval that saturates at six hours. The
+second evaluates the adjusted pressure and temperature. This approximates
+local overturning for arbitrary seeks. The background jets remain prescribed.
+Continuous momentum evolution and latent heat exchange remain in the
+numerical solver.
 
 The volume omits the former aurora and airglow layers. If the hydrostatic model
 cannot represent a body or GPU preparation fails, the renderer logs a

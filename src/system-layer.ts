@@ -562,6 +562,7 @@ function createPlanetMesh(
             playback=createCloudPlayback(preparedVolume.motion,physical,seed,frame=>{
               if(frame.layers){
                 applyCloudStrata(preparedVolume,frame.layers);
+                optics.uSceneMeanCloudHeight.value=preparedVolume.meanCloudHeight??0;
                 for(const field of [optics.uExtinction,optics.uScattering,optics.uRayleigh,optics.uParticleMoment,optics.uSceneColumns]){
                   if(field.value)field.value.needsUpdate=true;
                 }

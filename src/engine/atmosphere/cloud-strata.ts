@@ -1,10 +1,11 @@
+import { overturn } from './overturning';
 import { airFields,parcelOptics,type ParcelAir } from './parcel-air';
 import { parcelOrigin,type Vortex } from '../../atmospheric-vortices';
 import { zonalFlow } from '../../zonal-flow';
 import type { PhysicalSurface } from '../../planet-formation';
 import type { OpticalVolumeAtlas } from './optical-atlas';
 import { traceSpectrum,retentionField,retainedPigment } from './trace-absorber';
-import { buildVerticalOpticalColumns } from './vertical-columns';
+import { buildVerticalOpticalColumns,meanCloudHeight } from './vertical-columns';
 
 export interface CloudStrata {
   scatter:Float32Array;
@@ -47,6 +48,7 @@ export function applyCloudStrata(a:OpticalVolumeAtlas,frame:LayerFrame){
     }
   }
   a.verticalColumns=buildVerticalOpticalColumns(a,a.verticalColumns);
+  a.meanCloudHeight=meanCloudHeight(a);
 }
 
 // Pressure-height shear with a finite mixing time. A persistent mean drift
@@ -89,6 +91,15 @@ export function moveCloudStrata(source:CloudStrata,w:number,h:number,storms:Vort
   const dilution=replacement&&source.trace?new Float32Array(source.scatter.length):undefined;
   const fields=transportShells(inputs,w,h,radii,scaleHeight,storms,drift,replacement,dilution);
   const scatter=fields[cloudIndex],trace=fields[cloudIndex+1];
+  if(source.air){
+    // Carry the dilution tag with its host, then recover the local ratio.
+    if(trace&&dilution){
+      for(let i=0;i<trace.length;i++)dilution[i]*=trace[i];
+      fields.push(dilution);
+    }
+    overturn(source.air,fields,w,h,radii,Math.max(0,seconds));
+    if(trace&&dilution)for(let i=0;i<trace.length;i++)dilution[i]=trace[i]>0?dilution[i]/trace[i]:0;
+  }
   const columns=new Float64Array(n);
   for(let k=0;k<radii.length;k++){
     const weight=.5*(radii[Math.min(k+1,radii.length-1)]-radii[Math.max(0,k-1)])*(1+radii[k])**2;

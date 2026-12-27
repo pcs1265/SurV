@@ -1,3 +1,4 @@
+import type { AirDynamics } from './overturning';
 import { annualMeanInsolation,latitudeInsolation } from '../../planet-insolation';
 import type { PhysicalSurface } from '../../planet-formation';
 import type { AtmosphericState } from './dynamics';
@@ -5,13 +6,12 @@ import type { GasOpticalProperties } from './volume';
 
 // Level-major SI densities. Use the same relative hydrostatic interpolation
 // for energy and total heat capacity so their ratio preserves temperature.
-export interface ParcelAir {
+export interface ParcelAir extends AirDynamics {
   gas:Float32Array[];
   optical:GasOpticalProperties[];
   sensible:Float32Array;
   capacity:Float32Array;
   referenceK:Float64Array;
-  radiusM:number;
   illumination:Float32Array;
   replacement?:Float32Array;
 }
@@ -34,6 +34,8 @@ export function createAirSampler(state:AtmosphericState,model:PhysicalSurface,w:
     return mass*state.heatCapacityJkgK;
   });
   const air:ParcelAir={
+    cv:state.heatCapacityJkgK,gravity:v.profile.input.gravity,omega:model.climate.omega,
+    gasConstants:state.gases.map(g=>8.314462618/g.molarMassKg),
     illumination:incidentFlux(model,w,h),
     gas:state.gases.map(()=>new Float32Array(size)),
     optical:v.gasComponents!.map(g=>g.optical),
