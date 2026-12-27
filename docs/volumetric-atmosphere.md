@@ -8,8 +8,25 @@ at least one pixel across, largest first. During preparation the lower
 boundary is visible. The renderer keeps visible volumes and up to three
 total when the camera moves away. A scene change cancels outstanding work.
 
-The volume is a frozen atmospheric snapshot. It does not advance weather
-or include the former aurora and airglow layers. If the hydrostatic model
+Cloud-bearing volumes reconstruct fine particle density from the same
+spherical vortex field on rocky and deep-atmosphere bodies. Each visible
+cloud texture samples absolute simulation time at one-minute intervals.
+A worker coalesces requests, always sampling the original field to avoid
+cumulative blur. The correction preserves the global integrated particle
+scattering cross section at the angular quadrature resolution. It does
+not conserve every altitude slice separately. Each resident cloud volume
+retains an additional 2 MiB reference texture plus a worker copy during
+playback. Lighting is invalidated when a new sample arrives.
+
+The coarse gas, heat and particle fields remain at their initial state
+during playback. In numerical tests, createSceneAtmosphere retains those
+fields across advance and snapshot calls. A passive trace absorber starts
+where methane and ammonia condensate coexist. Its initial abundance uses
+column shielding and an illustrative yield and absorption spectrum.
+The tracer follows bulk transport in the numerical solver. The model
+does not yet solve photochemical reactions or evolve the pigment on screen.
+
+The volume omits the former aurora and airglow layers. If the hydrostatic model
 cannot represent a body or GPU preparation fails, the renderer logs a
 warning and retains the earlier optical model. The standalone visual
 review fixture can still compare the two implementations.

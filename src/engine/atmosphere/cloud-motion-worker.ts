@@ -1,0 +1,11 @@
+import { createCloudMotion,type CloudMotion } from './cloud-motion';
+import type { PhysicalSurface } from '../../planet-formation';
+
+type Request={seconds:number;init?:{source:CloudMotion;model:PhysicalSurface;seed:number}};
+let sample:ReturnType<typeof createCloudMotion>|undefined;
+self.addEventListener('message',({data:{seconds,init}}:MessageEvent<Request>)=>{
+  if(init)sample=createCloudMotion(init.source,init.model,init.seed);
+  if(!sample)throw new Error('Missing cloud motion state');
+  const frame=sample(seconds);
+  self.postMessage(frame.data,{transfer:[frame.data.buffer]});
+});

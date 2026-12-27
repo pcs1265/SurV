@@ -1,0 +1,32 @@
+import type { AtmosphericState } from './dynamics';
+import { addParticlePopulation } from './volume';
+
+// Illustrative trace pigment on irradiated ammonia particles in methane-bearing
+// air. The tagged mass is part of the host inventory, never extra bulk mass.
+// The spectrum and yield are reduced-model parameters, not measured chemistry.
+export function initializeTraceAbsorber(state:AtmosphericState){
+  const methane=state.gases.find(g=>g.species==='methane');
+  const host=state.condensates.find(c=>c.species==='ammonia')?.particles;
+  if(!methane||!host||!host.massKg.some(m=>m>0))return;
+  const {volume:v}=state;
+  const tag=addParticlePopulation(v,{
+    radiusM:1e-7,materialDensity:1000,
+    extinctionEfficiency:[.025,.35,1],singleScatteringAlbedo:[0,0,0],
+  });
+  const n=v.mesh.count;
+  const crossSection=3/(2*host.radiusM*host.materialDensity);
+  for(let j=0;j<n;j++){
+    let overhead=0;
+    for(let k=v.profile.input.levels-1;k>=0;k--){
+      const i=k*n+j;
+      const area=v.mesh.area[j]*v.profile.centerRadiusM[k]**2;
+      const depth=crossSection*host.massKg[i]/area;
+      const exposed=Math.exp(-overhead)*(depth>0?-Math.expm1(-depth)/depth:1);
+      const precursor=methane.massKg[i]/(methane.massKg[i]+.01*v.gasMassKg[i]);
+      tag.massKg[i]=host.massKg[i]*.004*precursor*exposed;
+      overhead+=depth;
+    }
+  }
+  state.traceMassKg.push(tag.massKg);
+  return tag;
+}

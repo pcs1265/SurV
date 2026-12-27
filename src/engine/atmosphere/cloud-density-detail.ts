@@ -8,14 +8,7 @@ export function buildCloudDensityDetail(a:OpticalVolumeAtlas,width:number,height
   if(!Number.isInteger(width)||width<4||!Number.isInteger(height)||height<3||anomaly.length!==width*height||anomaly.some(x=>!Number.isFinite(x)))
     throw new RangeError('Invalid cloud density detail');
   if(sourceDirections&&(sourceDirections.length!==3*anomaly.length||sourceDirections.some(x=>!Number.isFinite(x))))throw new RangeError('Invalid cloud parcel directions');
-  const column=new Float64Array(a.width*a.height);
-  for(let k=1;k<a.depth;k++){
-    const dr=a.radii[k]-a.radii[k-1],r0=(1+a.radii[k-1])**2,r1=(1+a.radii[k])**2;
-    for(let j=0;j<column.length;j++){
-      const i=(k*column.length+j)*4+1,b=i-column.length*4;
-      column[j]+=.5*dr*(r0*Math.max(0,a.scattering[b]-a.rayleighScattering[b])+r1*Math.max(0,a.scattering[i]-a.rayleighScattering[i]));
-    }
-  }
+  const column=particleColumns(a);
   const sample=(data:Float64Array,x:number,y:number)=>{
     const u=x/width*a.width,v=y/(height-1)*(a.height-1);
     const i=Math.floor(u)%a.width,j=Math.floor(v),i1=(i+1)%a.width,j1=Math.min(j+1,a.height-1);
@@ -63,4 +56,16 @@ export function sampleCloudDensityFactor(detail:CloudDensityDetail,u:number,v:nu
   const i=Math.floor(x)%detail.width,j=Math.floor(y),i1=(i+1)%detail.width,j1=Math.min(j+1,detail.height-1),f=x-Math.floor(x),g=y-j;
   const a=detail.data[j*detail.width+i],b=detail.data[j*detail.width+i1],c=detail.data[j1*detail.width+i],d=detail.data[j1*detail.width+i1];
   return (1-g)*((1-f)*a+f*b)+g*((1-f)*c+f*d);
+}
+
+export function particleColumns(a:OpticalVolumeAtlas){
+  const column=new Float64Array(a.width*a.height);
+  for(let k=1;k<a.depth;k++){
+    const dr=a.radii[k]-a.radii[k-1],r0=(1+a.radii[k-1])**2,r1=(1+a.radii[k])**2;
+    for(let j=0;j<column.length;j++){
+      const i=(k*column.length+j)*4+1,b=i-column.length*4;
+      column[j]+=.5*dr*(r0*Math.max(0,a.scattering[b]-a.rayleighScattering[b])+r1*Math.max(0,a.scattering[i]-a.rayleighScattering[i]));
+    }
+  }
+  return column;
 }

@@ -1,3 +1,4 @@
+import { createCloudPlayback } from './engine/atmosphere/cloud-motion-client';
 import { volumeSceneLightBakeGLSL,volumeSceneDiffuseBakeGLSL } from './engine/atmosphere/gpu-renderer';
 import { createVolumeResidency } from './engine/atmosphere/volume-residency';
 import type { OpticalVolumeAtlas } from './engine/atmosphere/optical-atlas';
@@ -193,6 +194,7 @@ function createPlanetMesh(
   columnTables: ReturnType<typeof createAtmosphereColumnTables>,
   auroraIntegral: ReturnType<typeof createAuroraIntegralTable>,
   scatteringBaker: ReturnType<typeof createBrunetonBaker>,
+  invalidate: () => void,
   drawAtlas: (material: ShaderMaterial, target: WebGLRenderTarget) => void,
 ) {
   const halfFloat = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -343,7 +345,9 @@ function createPlanetMesh(
   }
 
   let volumeSnapshot:OpticalVolumeAtlas|undefined;
+  let playback:ReturnType<typeof createCloudPlayback>|undefined;
   function releaseVolume(){
+    playback?.dispose();playback=undefined;
     optics.uSceneCloudDetail.value?.dispose();optics.uSceneCloudDetail.value=null;
     optics.uSceneColumns.value?.dispose();optics.uSceneColumns.value=null;
     if(volumeLightTarget)targets.release(volumeLightTarget);
@@ -548,7 +552,20 @@ function createPlanetMesh(
       releaseVolume();
       if(previouslyVolume)optics.scatteringShellCount.value=0;
       if(preparedVolume){
-        try{installVolume(preparedVolume);}
+        try{
+          installVolume(preparedVolume);
+          const {physical,seed}=planet.appearance;
+          const texture=optics.uSceneCloudDetail.value;
+          const density=preparedVolume.cloudDetail;
+          if(texture&&density&&physical&&preparedVolume.motion){
+            playback=createCloudPlayback(preparedVolume.motion,physical,seed,data=>{
+              density.data.set(data);
+              texture.needsUpdate=true;
+              volumeLightKey=undefined;
+              invalidate();
+            });
+          }
+        }
         catch(error){releaseVolume();console.warn('Volume GPU unavailable; using stable renderer for '+planet.id,error);}
       }
       // Display the lower boundary during preparation without starting a
@@ -691,6 +708,7 @@ function createPlanetMesh(
       cameraToWorld: Matrix3, viewport: Vector2,
       version: number, bodies: Iterable<{ group: Group }>,
     ) {
+      if(screenRadius>=1)playback?.advance(elapsedHours);
       if (spin && lastSpinHours !== elapsedHours) {
         group.quaternion.copy(spinTransform(spin, elapsedHours));
         lastSpinHours = elapsedHours;
@@ -1389,7 +1407,7 @@ export function createSystemLayer(
         }
         let body = bodies.get(planet.id);
         if (!body) {
-          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, columnTables, auroraIntegral, scatteringBaker, drawAtlas);
+          body = createPlanetMesh(geometry, radianceScale, policy.planetGain, solarBaker, renderer, atmosphereUpdates, cloudNoise, horizonBaker, columnTables, auroraIntegral, scatteringBaker, invalidate, drawAtlas);
           bodies.set(planet.id, body);
           scene.add(body.group);
         }

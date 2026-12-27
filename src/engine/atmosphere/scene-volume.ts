@@ -1,5 +1,7 @@
+import { initializeTraceAbsorber } from './trace-absorber';
+import { createCloudMotion } from './cloud-motion';
 import { buildVerticalOpticalColumns,meanCloudHeight } from './vertical-columns';
-import { buildCloudDensityDetail } from './cloud-density-detail';
+import { buildCloudDensityDetail,particleColumns } from './cloud-density-detail';
 import { createCloudColumn } from '../../cloud-field';
 import type { PlanetAppearance } from '../../space-scene';
 import { gasThermodynamics,type PlanetAtmosphere } from '../../atmosphere';
@@ -7,7 +9,7 @@ import { volumeFromAtmosphere } from './volume';
 import { createAtmosphericState } from './dynamics';
 import { initialAscentActivity } from './initial-ascent';
 import { initializeRainoutColumns } from './rainout-initialization';
-import { createCirculation,relaxRadiativeTemperature } from './circulation';
+import { advanceCirculation,createCirculation,relaxRadiativeTemperature } from './circulation';
 import { buildOpticalVolumeAtlas } from './optical-atlas';
 
 export interface SceneVolumeInput {
@@ -22,9 +24,7 @@ export interface SceneVolumeInput {
   seed?:number;
   appearance?:PlanetAppearance;
 }
-// Frozen optical snapshot built in a scene worker. Time evolution is
-// deliberately separate from this initialization.
-export function createSceneVolume(input:SceneVolumeInput){
+export function createSceneAtmosphere(input:SceneVolumeInput){
   const ratio=input.topPressureRatio??.001,t=input.temperatureC+273.15;
   const contrast=input.temperatureContrastK??8;
   if(!Number.isFinite(ratio)||ratio<=0||ratio>=1||!Number.isFinite(contrast)||contrast<0||contrast>30)
@@ -67,8 +67,25 @@ export function createSceneVolume(input:SceneVolumeInput){
     const forcing=new Map(column?.species.map(driver=>[driver.species,driver] as const)??[]);
     initializeRainoutColumns(state,activity,forcing);
   }else initializeRainoutColumns(state,activity);
-  const atlas=buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
-  if(detail)atlas.cloudDetail=buildCloudDensityDetail(atlas,detailWidth,detailHeight,detail.anomaly,detail.sourceDirections);
-  if(detail){atlas.verticalColumns=buildVerticalOpticalColumns(atlas);atlas.meanCloudHeight=meanCloudHeight(atlas);}
-  return atlas;
+  initializeTraceAbsorber(state);
+  function snapshot(){
+    const atlas=buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
+    if(detail){
+      const base=buildCloudDensityDetail(atlas,detailWidth,detailHeight,detail.anomaly,detail.sourceDirections);
+      const appearance=input.appearance;
+      if(appearance?.physical){
+        const motion={base,columns:particleColumns(atlas),width:atlas.width,height:atlas.height,resolution};
+        atlas.motion=motion;
+        atlas.cloudDetail=createCloudMotion(motion,appearance.physical,appearance.seed)(state.timeSeconds);
+      }else atlas.cloudDetail=base;
+      atlas.verticalColumns=buildVerticalOpticalColumns(atlas);
+      atlas.meanCloudHeight=meanCloudHeight(atlas);
+    }
+    return atlas;
+  }
+  return {circulation,snapshot,advance:(seconds:number)=>advanceCirculation(circulation,seconds)};
+}
+
+export function createSceneVolume(input:SceneVolumeInput){
+  return createSceneAtmosphere(input).snapshot();
 }
