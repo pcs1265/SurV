@@ -16,21 +16,28 @@ Vortex footprints grow and contract over each storm lifetime. A reduced
 zonal flow varies with height in reference scale heights. Differential
 displacement is bounded by a periodic shear term.
 
-At every radial sample the worker transports grey cloud scattering and
-trace absorption along the same parcel paths. It normalizes their angular
-integrals separately. The fine texture follows the mean cloud altitude
-with a global cross-section correction. This final detail correction
-does not enforce conservation at each altitude. The renderer rebuilds
-vertical columns and invalidates lighting when a frame arrives. The
-96 × 49 × 33 atlas retains about 3 MiB of additional input fields for
-this reconstruction plus the 2 MiB fine reference and worker copies.
+At every radial sample the worker transports each gas density, sensible
+energy density, heat capacity per volume, grey cloud scattering and trace
+absorption along the same parcel paths. It normalizes the spherical
+integral of each field separately before reactions. Temperature is the
+ratio of transported energy to heat capacity. Species-specific coefficients
+reconstruct molecular scattering and absorption. The fine texture follows
+the mean cloud altitude with a global cross-section correction. This last
+correction does not enforce conservation at each altitude. The renderer
+rebuilds vertical columns and invalidates lighting when a frame arrives.
+Each retained scalar field on the 96 × 49 × 33 grid costs about 0.59 MiB
+in addition to the 2 MiB fine reference and worker copies.
 
-A passive trace absorber starts where methane and ammonia condensate
-coexist. Its illustrative abundance depends on overhead shielding and
-dilution by freshly lifted particles. Gas and heat remain fixed during
-playback. The numerical solver can advance gas, heat and condensates
-through createSceneAtmosphere, but playback does not integrate that
-solver or ongoing photochemistry.
+The initial pigment inventory requires methane and ammonia condensate.
+Overhead shielding and dilution by fresh particles limit its abundance.
+An illustrative first-order reaction changes the colored fraction with
+exposure and thermal loss. Exposure uses the annual latitude profile or
+the fixed stellar direction for a locked body. The solution holds the
+destination exposure and parcel temperature constant over the elapsed
+time. It does not integrate the parcel's illumination history or consume
+bulk gas. The one-day timescale and activation temperature are uncalibrated.
+Playback uses prescribed horizontal flow. Vertical convection, latent heat
+exchange and pressure-driven wind evolution remain in the numerical solver.
 
 The volume omits the former aurora and airglow layers. If the hydrostatic model
 cannot represent a body or GPU preparation fails, the renderer logs a

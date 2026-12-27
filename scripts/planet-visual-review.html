@@ -58,7 +58,7 @@ try{
   const light=createStellarLight(star,[-100,40,100]);
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
-  let cloudTexture,extinctionTexture;
+  let cloudTexture,extinctionTexture,rayleighTexture;
   let weatherReady=false,volumeReady=false,lightBakes=0,diffuseBakes=0;
   const volumeSurfaceMaterials=new Set();
   renderer.render=(scene,camera)=>{
@@ -68,6 +68,7 @@ try{
       if(u?.uSceneCloudDetail?.value){
         cloudTexture=u.uSceneCloudDetail.value;
         extinctionTexture=u.uExtinction.value;
+        rayleighTexture=u.uRayleigh.value;
       }
       if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
       if(object.material?.fragmentShader?.includes('volumeLightOut=vec4(directLightFor'))lightBakes++;
@@ -232,11 +233,14 @@ try{
     if(!compareReview&&(id==='nereid'||id==='selene')){
       if(!cloudTexture)throw Error('Missing physical cloud texture');
       const initial=cloudTexture.image.data.slice(),version=cloudTexture.version;
+      const firstGas=rayleighTexture.image.data.slice(),gasVersion=rayleighTexture.version;
       const firstExtinction=extinctionTexture.image.data.slice();
       draw(view,true,24);
       const deadline=performance.now()+15000;
       while(cloudTexture.version===version&&performance.now()<deadline)await pause(25);
       if(!cloudTexture.image.data.some((value,i)=>value!==initial[i]))throw Error('Cloud field did not advance');
+      if(rayleighTexture.version===gasVersion||!rayleighTexture.image.data.some((value,i)=>value!==firstGas[i]))
+        throw Error('Molecular scattering did not advance');
       const current=extinctionTexture.image.data;
       if(!current.some((value,i)=>value!==firstExtinction[i]))throw Error('Static volume extinction');
       if(id==='nereid'&&!current.some((value,i)=>i%4===0&&

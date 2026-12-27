@@ -1,3 +1,4 @@
+import type { AirSampler } from './parcel-air';
 import type { CloudMotion } from './cloud-motion';
 import { sampleCloudDensityFactor,type CloudDensityDetail } from './cloud-density-detail';
 import type { Vec3 } from '../../space-scene';
@@ -24,7 +25,7 @@ export interface OpticalVolumeAtlas {
   meanCloudHeight?:number;
 }
 export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalProperties,
-  width=96,height=49,trace?:Float32Array):OpticalVolumeAtlas {
+  width=96,height=49,trace?:Float32Array,sampler?:AirSampler):OpticalVolumeAtlas {
   if(!Number.isInteger(width)||width<4||width>512||!Number.isInteger(height)||height<3||height>257)
     throw new RangeError('Invalid optical atlas dimensions');
   const {profile:p}=volume,radiusM=p.input.radiusM,depth=2*p.input.levels+1;
@@ -47,7 +48,7 @@ export function buildOpticalVolumeAtlas(volume:AtmosphereVolume,gas:GasOpticalPr
         // Rounding a point exactly on a finite spherical boundary can move
         // it outside the volume. Evaluate just inside by a few ulps.
         const sampleR=k===0?r+radiusM*4*Number.EPSILON:k===depth-1?r-radiusM*4*Number.EPSILON:r;
-        const m=sampleMedium(volume,gas,[dir[0]*sampleR,dir[1]*sampleR,dir[2]*sampleR]);
+        const m=sampleMedium(volume,gas,[dir[0]*sampleR,dir[1]*sampleR,dir[2]*sampleR],sampler,(k*height+y)*width+x);
         const i=((k*height+y)*width+x)*4;
         if(trace)trace[i/4]=(m.traceExtinction??0)*radiusM;
         for(let c=0;c<3;c++){

@@ -1,3 +1,4 @@
+import { createAirSampler } from './parcel-air';
 import { applyCloudStrata,separateCloudStrata } from './cloud-strata';
 import { initializeTraceAbsorber } from './trace-absorber';
 import { createCloudMotion } from './cloud-motion';
@@ -74,13 +75,14 @@ export function createSceneAtmosphere(input:SceneVolumeInput){
   function snapshot(){
     const width=resolution*4,height=resolution*2+1;
     const trace=detail&&state.traceMassKg.length?new Float32Array(width*height*(2*volume.profile.input.levels+1)):undefined;
-    const atlas=buildOpticalVolumeAtlas(volume,optical,width,height,trace);
+    const air=detail&&input.appearance?.physical?createAirSampler(state,input.appearance.physical,width,height):undefined;
+    const atlas=buildOpticalVolumeAtlas(volume,optical,width,height,trace,air);
     if(detail){
       const base=buildCloudDensityDetail(atlas,detailWidth,detailHeight,detail.anomaly,detail.sourceDirections);
       const appearance=input.appearance;
       if(appearance?.physical){
         const scaleHeight=thermo.gasConstant*t/(input.gravity*volume.profile.input.radiusM);
-        const strata=separateCloudStrata(atlas,scaleHeight,trace);
+        const strata=separateCloudStrata(atlas,scaleHeight,trace,air?.air);
         const motion={base,columns:particleColumns(atlas),width,height,resolution,strata,
           cloudHeight:meanCloudHeight(atlas)/scaleHeight};
         atlas.motion=motion;

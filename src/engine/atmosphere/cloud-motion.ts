@@ -1,4 +1,4 @@
-import { layerDrift,moveCloudStrata,parcelRow,type CloudStrata } from './cloud-strata';
+import { layerDrift,moveCloudStrata,parcelRow,type CloudStrata,type LayerFrame } from './cloud-strata';
 import { createVortexField } from '../../atmospheric-vortices';
 import type { PhysicalSurface } from '../../planet-formation';
 import { sampleCloudDensityFactor, type CloudDensityDetail } from './cloud-density-detail';
@@ -13,7 +13,7 @@ export interface CloudMotion {
   cloudHeight?:number;
 }
 
-export interface CloudFrame extends CloudDensityDetail { layers?:Pick<CloudStrata,'scatter'|'trace'>; }
+export interface CloudFrame extends CloudDensityDetail { layers?:LayerFrame; }
 
 // Reconstruct from the original parcel field at absolute simulation time.
 // Repeated sampling of the previous frame would diffuse the filaments and
@@ -27,7 +27,7 @@ export function createCloudMotion(source:CloudMotion,model:PhysicalSurface,seed:
   return (seconds:number):CloudFrame=>{
     const field=storms(seconds);
     const drift=layerDrift(model,seconds);
-    const layers=source.strata&&moveCloudStrata(source.strata,w,h,field,drift);
+    const layers=source.strata&&moveCloudStrata(source.strata,w,h,field,drift,seconds);
     const data=new Float32Array(base.data.length);
     let before=0,after=0;
     for(let j=0;j<height;j++){

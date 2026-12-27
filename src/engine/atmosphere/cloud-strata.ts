@@ -1,3 +1,4 @@
+import { airFields,parcelOptics,type ParcelAir } from './parcel-air';
 import { parcelOrigin,type Vortex } from '../../atmospheric-vortices';
 import { zonalFlow } from '../../zonal-flow';
 import type { PhysicalSurface } from '../../planet-formation';
@@ -10,27 +11,36 @@ export interface CloudStrata {
   trace?:Float32Array;
   radii:Float32Array;
   scaleHeight:number;
+  air?:ParcelAir;
 }
 
-export function separateCloudStrata(a:OpticalVolumeAtlas,scaleHeight:number,trace?:Float32Array):CloudStrata{
+export function separateCloudStrata(a:OpticalVolumeAtlas,scaleHeight:number,trace?:Float32Array,air?:ParcelAir):CloudStrata{
   const scatter=new Float32Array(a.width*a.height*a.depth);
-  const gas=a.gasExtinction=new Float32Array(scatter.length*3);
+  const gas=air?undefined:new Float32Array(scatter.length*3);
+  a.gasExtinction=gas;
   for(let i=0;i<scatter.length;i++){
     // All current condensates have grey Q=2 and the same HG moment.
     scatter[i]=Math.max(0,a.scattering[4*i+1]-a.rayleighScattering[4*i+1]);
-    for(let c=0;c<3;c++)gas[i*3+c]=Math.max(0,a.extinction[i*4+c]-scatter[i]-(trace?.[i]??0)*traceSpectrum[c]);
+    if(gas)for(let c=0;c<3;c++)gas[i*3+c]=Math.max(0,a.extinction[i*4+c]-scatter[i]-(trace?.[i]??0)*traceSpectrum[c]);
   }
-  return {scatter,trace,radii:a.radii,scaleHeight};
+  return {scatter,trace,radii:a.radii,scaleHeight,air};
 }
 
-export function applyCloudStrata(a:OpticalVolumeAtlas,frame:Pick<CloudStrata,'scatter'|'trace'>){
-  const gas=a.gasExtinction;
+export interface LayerFrame {
+  scatter:Float32Array;
+  trace?:Float32Array;
+  molecular?:ReturnType<typeof parcelOptics>;
+}
+
+export function applyCloudStrata(a:OpticalVolumeAtlas,frame:LayerFrame){
+  const gas=frame.molecular?.extinction??a.gasExtinction;
   if(!gas)throw new Error('Missing molecular extinction');
   const {scatter,trace}=frame;
   for(let i=0;i<scatter.length;i++){
     const cloud=scatter[i],tag=trace?.[i]??0;
     for(let c=0;c<3;c++){
       const j=i*4+c;
+      if(frame.molecular)a.rayleighScattering[j]=frame.molecular.scattering[i*3+c];
       a.scattering[j]=a.rayleighScattering[j]+cloud;
       a.extinction[j]=Math.max(a.scattering[j],gas[i*3+c]+cloud+tag*traceSpectrum[c]);
       a.particleMoment[j]=.75*cloud;
@@ -69,11 +79,30 @@ export function parcelRow(storms:Vortex[],y:number,r:number){
 // Each level carries grey scattering and a spectrally selective absorber.
 // Both use the same departure point. Renormalize the two spherical integrals
 // separately after interpolation to avoid changing the pigment inventory.
-export function moveCloudStrata(source:CloudStrata,w:number,h:number,storms:Vortex[],drift:ReturnType<typeof layerDrift>){
+export function moveCloudStrata(source:CloudStrata,w:number,h:number,storms:Vortex[],drift:ReturnType<typeof layerDrift>,seconds=0){
   const {radii,scaleHeight}=source,n=w*h;
-  const scatter=new Float32Array(source.scatter.length);
-  const trace=source.trace&&new Float32Array(source.trace.length);
+  const inputs=source.air?airFields(source.air):[];
+  const cloudIndex=inputs.length;
+  inputs.push(source.scatter);
+  if(source.trace)inputs.push(source.trace);
+  const fields=transportShells(inputs,w,h,radii,scaleHeight,storms,drift);
+  const scatter=fields[cloudIndex],trace=fields[cloudIndex+1];
   const columns=new Float64Array(n);
+  for(let k=0;k<radii.length;k++){
+    const weight=.5*(radii[Math.min(k+1,radii.length-1)]-radii[Math.max(0,k-1)])*(1+radii[k])**2;
+    for(let i=0;i<n;i++)columns[i]+=weight*scatter[k*n+i];
+  }
+  const molecular=source.air&&parcelOptics(source.air,fields,w,h,seconds,trace);
+  return {scatter,trace,columns,molecular};
+}
+
+// All fields follow one backtrace. Interpolation error is corrected for
+// each independent inventory using its spherical area integral.
+export function transportShells(inputs:Float32Array[],w:number,h:number,radii:Float32Array,
+  scaleHeight:number,storms:Vortex[],drift:ReturnType<typeof layerDrift>){
+  const n=w*h;
+  const fields=inputs.map(field=>new Float32Array(field.length));
+  const original=new Float64Array(fields.length),moved=new Float64Array(fields.length);
   const origins=Array.from({length:h},(_,j)=>{
     const v=j/(h-1),r=j===0||j===h-1?0:Math.sin(Math.PI*v);
     const row=parcelRow(storms,Math.sin(Math.PI*(v-.5)),r);
@@ -81,8 +110,7 @@ export function moveCloudStrata(source:CloudStrata,w:number,h:number,storms:Vort
   });
   for(let k=0;k<radii.length;k++){
     const start=k*n;
-    const weight=.5*(radii[Math.min(k+1,radii.length-1)]-radii[Math.max(0,k-1)])*(1+radii[k])**2;
-    let mass=0,moved=0,pigment=0,carried=0;
+    original.fill(0);moved.fill(0);
     for(let j=0;j<h;j++){
       const v=j/(h-1),r=j===0||j===h-1?0:Math.sin(Math.PI*v),y=Math.sin(Math.PI*(v-.5));
       const offset=drift(y,radii[k]/scaleHeight);
@@ -96,20 +124,18 @@ export function moveCloudStrata(source:CloudStrata,w:number,h:number,storms:Vort
         const f=col-Math.floor(col),g=t-row;
         const sample=(data:Float32Array)=>(1-g)*((1-f)*data[a+left]+f*data[a+right])
           +g*((1-f)*data[b+left]+f*data[b+right]);
-        scatter[p]=sample(source.scatter);
-        mass+=r*source.scatter[p];moved+=r*scatter[p];
-        if(trace&&source.trace){
-          trace[p]=sample(source.trace);
-          pigment+=r*source.trace[p];carried+=r*trace[p];
+        for(let q=0;q<fields.length;q++){
+          fields[q][p]=sample(inputs[q]);
+          original[q]+=r*inputs[q][p];
+          moved[q]+=r*fields[q][p];
         }
       }
     }
-    for(let i=0;i<n;i++){
-      const p=start+i;
-      scatter[p]=moved>0?scatter[p]*mass/moved:source.scatter[p];
-      if(trace&&source.trace)trace[p]=carried>0?trace[p]*pigment/carried:source.trace[p];
-      columns[i]+=weight*scatter[p];
+    for(let q=0;q<fields.length;q++){
+      const field=fields[q];
+      const scale=moved[q]>0?original[q]/moved[q]:0;
+      for(let p=start;p<start+n;p++)field[p]=scale>0?field[p]*scale:inputs[q][p];
     }
   }
-  return {scatter,trace,columns};
+  return fields;
 }

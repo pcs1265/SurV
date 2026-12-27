@@ -1,3 +1,4 @@
+import type { AirSampler } from './parcel-air';
 import { cloudSphere, sphereSample, type CloudSphere } from '../../cloud-sphere';
 import { gases, gasThermodynamics, type PlanetAtmosphere } from '../../atmosphere';
 import { rgbWavelengths, type Vec3 } from '../../space-scene';
@@ -204,7 +205,7 @@ export interface MediumSample {
   particleMoment?: Vec3;
 }
 const zero = (): MediumSample => ({extinction:[0,0,0],scattering:[0,0,0],emission:[0,0,0]});
-export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties, positionM: Vec3): MediumSample {
+export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties, positionM: Vec3, sampler?:AirSampler,index=0): MediumSample {
   const {profile,mesh}=volume,r=Math.hypot(...positionM),n=profile.input.levels;
   if(!Number.isFinite(r)||r<profile.input.radiusM||r>profile.boundaryRadiusM[n]) return zero();
   const direction:Vec3=[positionM[0]/r,positionM[1]/r,positionM[2]/r];
@@ -235,8 +236,14 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
   // Resolve gas optics by species after phase transfer, rather than leaving
   // condensed vapor's absorption in a fixed-composition carrier.
   const components=volume.gasComponents??[{massKg:volume.gasMassKg,optical:gas}];
-  for(const component of components){
+  if(sampler){
+    sampler.air.sensible[index]=baseDensity*interpolate(sampler.sensibleJ,true);
+    sampler.air.capacity[index]=baseDensity*interpolate(sampler.capacity,true);
+  }
+  for(let g=0;g<components.length;g++){
+    const component=components[g];
     const density=baseDensity*interpolate(component.massKg,true);
+    if(sampler)sampler.air.gas[g][index]=density;
     for(let c=0;c<3;c++){
       const scatter=density*component.optical.scattering[c];
       scattering[c]+=scatter;
