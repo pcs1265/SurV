@@ -1,10 +1,10 @@
 import type { PhysicalSurface } from '../../planet-formation';
-import type { CloudMotion } from './cloud-motion';
+import type { CloudMotion,CloudFrame } from './cloud-motion';
 
 // One outstanding sample per visible volume. Coalesce fast-forward requests
 // and publish completed frames so continuous playback cannot starve the view.
 export function createCloudPlayback(source:CloudMotion,model:PhysicalSurface,seed:number,
-  publish:(data:Float32Array)=>void,
+  publish:(data:CloudFrame)=>void,
   makeWorker=()=>new Worker(new URL('./cloud-motion-worker.ts',import.meta.url),{type:'module'})){
   let worker:Worker|undefined;
   let wanted=0,displayed=0,pending:number|undefined,closed=false;
@@ -25,7 +25,7 @@ export function createCloudPlayback(source:CloudMotion,model:PhysicalSurface,see
         worker=makeWorker();
         worker.addEventListener('error',fail);
         worker.addEventListener('messageerror',fail);
-        worker.addEventListener('message',({data}:MessageEvent<Float32Array>)=>{
+        worker.addEventListener('message',({data}:MessageEvent<CloudFrame>)=>{
           if(closed||pending===undefined)return;
           const frame=pending;
           pending=undefined;

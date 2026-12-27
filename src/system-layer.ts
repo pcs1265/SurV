@@ -1,3 +1,4 @@
+import { applyCloudStrata } from './engine/atmosphere/cloud-strata';
 import { createCloudPlayback } from './engine/atmosphere/cloud-motion-client';
 import { volumeSceneLightBakeGLSL,volumeSceneDiffuseBakeGLSL } from './engine/atmosphere/gpu-renderer';
 import { createVolumeResidency } from './engine/atmosphere/volume-residency';
@@ -558,8 +559,14 @@ function createPlanetMesh(
           const texture=optics.uSceneCloudDetail.value;
           const density=preparedVolume.cloudDetail;
           if(texture&&density&&physical&&preparedVolume.motion){
-            playback=createCloudPlayback(preparedVolume.motion,physical,seed,data=>{
-              density.data.set(data);
+            playback=createCloudPlayback(preparedVolume.motion,physical,seed,frame=>{
+              if(frame.layers){
+                applyCloudStrata(preparedVolume,frame.layers);
+                for(const field of [optics.uExtinction,optics.uScattering,optics.uParticleMoment,optics.uSceneColumns]){
+                  if(field.value)field.value.needsUpdate=true;
+                }
+              }
+              density.data.set(frame.data);
               texture.needsUpdate=true;
               volumeLightKey=undefined;
               invalidate();

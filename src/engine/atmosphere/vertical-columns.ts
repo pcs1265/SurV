@@ -3,8 +3,8 @@ import type { OpticalVolumeAtlas } from './optical-atlas';
 // Cumulative vertical molecular extinction (RGB) and conservative particle
 // optical depth (A). Same quadrature and angular basis as the volume atlas.
 // Fine cloud density is applied at the point of use, not baked twice.
-export function buildVerticalOpticalColumns(a:OpticalVolumeAtlas){
-  const data=new Float32Array(a.extinction.length),stride=a.width*a.height*4;
+export function buildVerticalOpticalColumns(a:OpticalVolumeAtlas,data:Float32Array=new Float32Array(a.extinction.length)){
+  const stride=a.width*a.height*4;
   for(let k=a.depth-2;k>=0;k--){
     const dz=a.radii[k+1]-a.radii[k];
     for(let i=k*stride;i<(k+1)*stride;i+=4){

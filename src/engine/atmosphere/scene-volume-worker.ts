@@ -8,6 +8,9 @@ self.addEventListener('message',({data}:MessageEvent<SceneVolumeInput>)=>{
     self.postMessage(result,{transfer:[atlas.radii.buffer,atlas.extinction.buffer,atlas.scattering.buffer,
       atlas.rayleighScattering.buffer,atlas.particleMoment.buffer,
       ...(atlas.motion?[atlas.motion.base.data.buffer,atlas.motion.columns.buffer]:[]),
+      ...(atlas.gasExtinction?[atlas.gasExtinction.buffer]:[]),
+      ...(atlas.motion?.strata?[atlas.motion.strata.scatter.buffer]:[]),
+      ...(atlas.motion?.strata?.trace?[atlas.motion.strata.trace.buffer]:[]),
       ...(atlas.cloudDetail?[atlas.cloudDetail.data.buffer]:[]),
       ...(atlas.verticalColumns?[atlas.verticalColumns.buffer]:[])]});
   }catch(error){

@@ -7,5 +7,6 @@ self.addEventListener('message',({data:{seconds,init}}:MessageEvent<Request>)=>{
   if(init)sample=createCloudMotion(init.source,init.model,init.seed);
   if(!sample)throw new Error('Missing cloud motion state');
   const frame=sample(seconds);
-  self.postMessage(frame.data,{transfer:[frame.data.buffer]});
+  self.postMessage(frame,{transfer:[frame.data.buffer,...(frame.layers?[frame.layers.scatter.buffer]:[]),
+    ...(frame.layers?.trace?[frame.layers.trace.buffer]:[])]});
 });

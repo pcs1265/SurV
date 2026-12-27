@@ -117,6 +117,7 @@ export function referenceTemperature(profile:HydrostaticProfile,r:number){
 }
 
 export interface ParticlePopulation {
+  traceAbsorber?:boolean;
   // Absolute condensed/aerosol mass in kg, not an opacity mask.
   massKg: Float64Array;
   radiusM: number;
@@ -197,6 +198,7 @@ export interface MediumSample {
   extinction: Vec3;
   scattering: Vec3;
   emission: Vec3;
+  traceExtinction?:number;
   // Molecular scattering and particle scattering times HG asymmetry.
   rayleighScattering?: Vec3;
   particleMoment?: Vec3;
@@ -242,8 +244,10 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
       extinction[c]+=scatter+density*component.optical.absorption[c];
     }
   }
+  let traceExtinction=0;
   for(const p of volume.particles){
     const scale=3*interpolate(p.massKg,false)/(4*p.materialDensity*p.radiusM);
+    if(p.traceAbsorber)traceExtinction+=scale;
     for(let c=0;c<3;c++){
       const beta=scale*p.extinctionEfficiency[c];
       extinction[c]+=beta;
@@ -252,7 +256,7 @@ export function sampleMedium(volume: AtmosphereVolume, gas: GasOpticalProperties
       particleMoment[c]+=scatter*(p.asymmetry?.[c]??0);
     }
   }
-  return {extinction,scattering,rayleighScattering,particleMoment,emission:[0,0,0]};
+  return {extinction,scattering,rayleighScattering,particleMoment,traceExtinction,emission:[0,0,0]};
 }
 
 export interface RayIntegral { transmission: Vec3; radiance: Vec3; samples: number; }

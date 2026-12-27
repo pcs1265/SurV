@@ -8,23 +8,29 @@ at least one pixel across, largest first. During preparation the lower
 boundary is visible. The renderer keeps visible volumes and up to three
 total when the camera moves away. A scene change cancels outstanding work.
 
-Cloud-bearing volumes reconstruct fine particle density from the same
-spherical vortex field on rocky and deep-atmosphere bodies. Each visible
-cloud texture samples absolute simulation time at one-minute intervals.
-A worker coalesces requests, always sampling the original field to avoid
-cumulative blur. The correction preserves the global integrated particle
-scattering cross section at the angular quadrature resolution. It does
-not conserve every altitude slice separately. Each resident cloud volume
-retains an additional 2 MiB reference texture plus a worker copy during
-playback. Lighting is invalidated when a new sample arrives.
+Cloud-bearing volumes use the same spherical vortices on rocky and
+deep-atmosphere bodies. A worker samples absolute simulation time at
+one-minute intervals and coalesces requests. It always reconstructs
+from the initial fields so seeking and replay do not accumulate blur.
+Vortex footprints grow and contract over each storm lifetime. A reduced
+zonal flow varies with height in reference scale heights. Differential
+displacement is bounded by a periodic shear term.
 
-The coarse gas, heat and particle fields remain at their initial state
-during playback. In numerical tests, createSceneAtmosphere retains those
-fields across advance and snapshot calls. A passive trace absorber starts
-where methane and ammonia condensate coexist. Its initial abundance uses
-column shielding and an illustrative yield and absorption spectrum.
-The tracer follows bulk transport in the numerical solver. The model
-does not yet solve photochemical reactions or evolve the pigment on screen.
+At every radial sample the worker transports grey cloud scattering and
+trace absorption along the same parcel paths. It normalizes their angular
+integrals separately. The fine texture follows the mean cloud altitude
+with a global cross-section correction. This final detail correction
+does not enforce conservation at each altitude. The renderer rebuilds
+vertical columns and invalidates lighting when a frame arrives. The
+96 × 49 × 33 atlas retains about 3 MiB of additional input fields for
+this reconstruction plus the 2 MiB fine reference and worker copies.
+
+A passive trace absorber starts where methane and ammonia condensate
+coexist. Its illustrative abundance depends on overhead shielding and
+dilution by freshly lifted particles. Gas and heat remain fixed during
+playback. The numerical solver can advance gas, heat and condensates
+through createSceneAtmosphere, but playback does not integrate that
+solver or ongoing photochemistry.
 
 The volume omits the former aurora and airglow layers. If the hydrostatic model
 cannot represent a body or GPU preparation fails, the renderer logs a

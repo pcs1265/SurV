@@ -73,6 +73,9 @@ export function createVortexField(model: PhysicalSurface, seed: number, cellsPer
       // Split rotation between resolved flux and subgrid reconstruction.
       // A core needs several cell widths across its short axis to carry
       // material without strong upwind diffusion.
+      // Let the footprint grow and contract with the circulation. Keep
+      // the resolved fraction fixed so the decay cannot amplify twist.
+      const extent=track.extent*envelope;
       const cells=cellsPerFace*Math.sqrt(2*track.extent)/track.aspect;
       const resolved=cells*cells/(cells*cells+64);
       const rate=track.spin*envelope;
@@ -83,7 +86,7 @@ export function createVortexField(model: PhysicalSurface, seed: number, cellsPer
       const r=Math.cos(track.latitude), y=Math.sin(track.latitude),c=Math.cos(lon),s=Math.sin(lon);
       active.push({slot:i,generation,birth:(generation-track.offset)*track.lifetime,lifetime:track.lifetime,
         x:r*c,y,z:r*s,east:[-s,0,c],south:[-y*c,r,-y*s],
-        aspect:track.aspect,extent:track.extent,spin,twist});
+        aspect:track.aspect,extent,spin,twist});
     }
     return active;
   };

@@ -58,14 +58,17 @@ try{
   const light=createStellarLight(star,[-100,40,100]);
   const lighting={...light,irradiance:21600,radius:1};
   const original=renderer.render.bind(renderer);
-  let cloudTexture;
+  let cloudTexture,extinctionTexture;
   let weatherReady=false,volumeReady=false,lightBakes=0,diffuseBakes=0;
   const volumeSurfaceMaterials=new Set();
   renderer.render=(scene,camera)=>{
     scene.traverseVisible(object=>{
       const u=object.material?.uniforms;
       if(object.material?.defines?.SURV_VOLUME_TRANSPORT===1&&object.material.fragmentShader.includes('vec3 surface = albedo * illumination'))volumeSurfaceMaterials.add(object.material);
-      if(u?.uSceneCloudDetail?.value)cloudTexture=u.uSceneCloudDetail.value;
+      if(u?.uSceneCloudDetail?.value){
+        cloudTexture=u.uSceneCloudDetail.value;
+        extinctionTexture=u.uExtinction.value;
+      }
       if(u?.weatherReady?.value&&u.weatherMap?.value)weatherReady=true;
       if(object.material?.fragmentShader?.includes('volumeLightOut=vec4(directLightFor'))lightBakes++;
       if(object.material?.fragmentShader?.includes('volumeDiffuseOut=vec4(mean/(1.0+mean)'))diffuseBakes++;
@@ -229,10 +232,16 @@ try{
     if(!compareReview&&(id==='nereid'||id==='selene')){
       if(!cloudTexture)throw Error('Missing physical cloud texture');
       const initial=cloudTexture.image.data.slice(),version=cloudTexture.version;
+      const firstExtinction=extinctionTexture.image.data.slice();
       draw(view,true,24);
       const deadline=performance.now()+15000;
       while(cloudTexture.version===version&&performance.now()<deadline)await pause(25);
       if(!cloudTexture.image.data.some((value,i)=>value!==initial[i]))throw Error('Cloud field did not advance');
+      const current=extinctionTexture.image.data;
+      if(!current.some((value,i)=>value!==firstExtinction[i]))throw Error('Static volume extinction');
+      if(id==='nereid'&&!current.some((value,i)=>i%4===0&&
+        Math.abs((current[i+2]-value)-(firstExtinction[i+2]-firstExtinction[i]))>1e-3))
+        throw Error('Spectral absorption did not move');
       const before=lightBakes;
       draw(view,true,24);
       if(lightBakes!==before+1)throw Error('Cloud change did not refresh stellar illumination');

@@ -1,3 +1,4 @@
+import { applyCloudStrata,separateCloudStrata } from './cloud-strata';
 import { initializeTraceAbsorber } from './trace-absorber';
 import { createCloudMotion } from './cloud-motion';
 import { buildVerticalOpticalColumns,meanCloudHeight } from './vertical-columns';
@@ -59,26 +60,35 @@ export function createSceneAtmosphere(input:SceneVolumeInput){
   // The shortest density eddies span ~1/94 radian. Resolve them before
   // converting the anomaly to optical thickness in the worker.
   const detailWidth=1024,detailHeight=detailWidth/2+1;
+  let ammoniaAscent=activity;
   if(input.appearance){
     const layers=input.appearance.atmosphere?.layers?.filter(layer=>layer.kind==='cloud')??[];
     const column=layers.length?createCloudColumn(layers,input.appearance.seed,input.appearance,resolution*6,resolution*3+1).initialVolumeForcing(detailWidth,detailHeight):undefined;
     detail=column?.detail;
     if(column&&column.mesh!==volume.mesh)throw new Error('Physical cloud forcing grid mismatch');
     const forcing=new Map(column?.species.map(driver=>[driver.species,driver] as const)??[]);
+    ammoniaAscent=forcing.get('ammonia')?.activity??activity;
     initializeRainoutColumns(state,activity,forcing);
   }else initializeRainoutColumns(state,activity);
-  initializeTraceAbsorber(state);
+  initializeTraceAbsorber(state,ammoniaAscent);
   function snapshot(){
-    const atlas=buildOpticalVolumeAtlas(volume,optical,resolution*4,resolution*2+1);
+    const width=resolution*4,height=resolution*2+1;
+    const trace=detail&&state.traceMassKg.length?new Float32Array(width*height*(2*volume.profile.input.levels+1)):undefined;
+    const atlas=buildOpticalVolumeAtlas(volume,optical,width,height,trace);
     if(detail){
       const base=buildCloudDensityDetail(atlas,detailWidth,detailHeight,detail.anomaly,detail.sourceDirections);
       const appearance=input.appearance;
       if(appearance?.physical){
-        const motion={base,columns:particleColumns(atlas),width:atlas.width,height:atlas.height,resolution};
+        const scaleHeight=thermo.gasConstant*t/(input.gravity*volume.profile.input.radiusM);
+        const strata=separateCloudStrata(atlas,scaleHeight,trace);
+        const motion={base,columns:particleColumns(atlas),width,height,resolution,strata,
+          cloudHeight:meanCloudHeight(atlas)/scaleHeight};
         atlas.motion=motion;
-        atlas.cloudDetail=createCloudMotion(motion,appearance.physical,appearance.seed)(state.timeSeconds);
+        const {layers,...density}=createCloudMotion(motion,appearance.physical,appearance.seed)(state.timeSeconds);
+        atlas.cloudDetail=density;
+        if(layers)applyCloudStrata(atlas,layers);
       }else atlas.cloudDetail=base;
-      atlas.verticalColumns=buildVerticalOpticalColumns(atlas);
+      atlas.verticalColumns??=buildVerticalOpticalColumns(atlas);
       atlas.meanCloudHeight=meanCloudHeight(atlas);
     }
     return atlas;
